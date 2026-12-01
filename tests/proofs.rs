@@ -1,0 +1,348 @@
+//! End-to-end proofs of small statements under both profiles: completeness at the degrees 2, 3,
+//! 5, 8 and 16, embedded GF(2⁸) products, and the rejections that carry the weight of the tests
+//! of a proof system: a false statement proved by a prover that skips its own checks, a tampered
+//! proof (every field), another context, another statement, another profile, a proof of the
+//! wrong length, a challenge that is not ground and a malformed opening.
+
+use rand::{Rng, SeedableRng, rngs::StdRng};
+use voleith::{
+    Error, Eval, Gf128, Profile, Shape, Statement, cs::challenge_coefficients,
+    proof::prove_unchecked, prove, verify,
+};
+
+/// `groups` products of `degree` bits: witness group `g` is `x_{g,1}, …, x_{g,d}, y_g`, and the
+/// constraint `Π_j x_{g,j} + y_g = 0`, plus one constraint with NOT and a public bit per group:
+/// `(x_{g,1} + 1) · x_{g,2} + z_g = 0` with `z_g` the next bit. The witness is padded to bytes.
+struct Products {
+    degree: usize,
+    groups: usize,
+}
+
+impl Products {
+    fn group_bits(&self) -> usize {
+        self.degree + 2
+    }
+
+    fn witness<R: Rng>(&self, rng: &mut R) -> Vec<u8> {
+        let mut bits = vec![0u8; self.witness_bits()];
+        for g in 0..self.groups {
+            let base = g * self.group_bits();
+            let mut product = 1u8;
+            for j in 0..self.degree {
+                let b: u8 = rng.gen_range(0..2);
+                bits[base + j] = b;
+                product &= b;
+            }
+            bits[base + self.degree] = product;
+            bits[base + self.degree + 1] = (bits[base] ^ 1) & bits[base + 1];
+        }
+        pack(&bits)
+    }
+}
+
+fn pack(bits: &[u8]) -> Vec<u8> {
+    let mut out = vec![0u8; bits.len().div_ceil(8)];
+    for (i, &b) in bits.iter().enumerate() {
+        out[i / 8] |= b << (i % 8);
+    }
+    out
+}
+
+impl Statement for Products {
+    type Prepared = ();
+
+    fn witness_bits(&self) -> usize {
+        (self.groups * self.group_bits()).div_ceil(8) * 8
+    }
+
+    fn degree(&self) -> usize {
+        self.degree
+    }
+
+    fn write_public(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(b"test/products");
+        out.extend_from_slice(&(self.degree as u64).to_le_bytes());
+        out.extend_from_slice(&(self.groups as u64).to_le_bytes());
+    }
+
+    fn prepare(&self, _chall2: &[u8; 56]) {}
+
+    fn constraints<E: Eval>(&self, _: &(), e: &mut E) {
+        for g in 0..self.groups {
+            let base = g * self.group_bits();
+            let mut product = e.bit(base);
+            for j in 1..self.degree {
+                product = e.mul(product, e.bit(base + j));
+            }
+            let c = e.add(product, e.bit(base + self.degree));
+            e.constrain_zero(c);
+            let t = e.mul(e.not(e.bit(base)), e.bit(base + 1));
+            let c = e.add(t, e.bit(base + self.degree + 1));
+            e.constrain_zero(c);
+            // a public bit: x_{g,1} + x_{g,1} + 0 = 0
+            let zero = e.constant_bit(0);
+            let c = e.add(e.add(e.bit(base), e.bit(base)), zero);
+            e.constrain_zero(c);
+        }
+    }
+}
+
+/// `n` triples of committed bytes `(a, b, c)` with `c = a·b` in GF(2⁸), and their products
+/// combined with challenge coefficients into one constraint: `Σ_i γ_i (a_i b_i + c_i) = 0`.
+struct ByteProducts {
+    n: usize,
+}
+
+impl Statement for ByteProducts {
+    type Prepared = Vec<Gf128>;
+
+    fn witness_bits(&self) -> usize {
+        24 * self.n
+    }
+
+    fn degree(&self) -> usize {
+        2
+    }
+
+    fn write_public(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(b"test/byte-products");
+        out.extend_from_slice(&(self.n as u64).to_le_bytes());
+    }
+
+    fn prepare(&self, chall2: &[u8; 56]) -> Vec<Gf128> {
+        challenge_coefficients(chall2, b"test/byte-products", self.n)
+    }
+
+    fn constraints<E: Eval>(&self, gamma: &Vec<Gf128>, e: &mut E) {
+        let mut acc = e.constant(Gf128::ZERO);
+        for (i, &g) in gamma.iter().enumerate() {
+            let (a, b, c) = (e.byte(24 * i), e.byte(24 * i + 8), e.byte(24 * i + 16));
+            let t = e.add(e.mul(a, b), c);
+            acc = e.add(acc, e.scale(t, g));
+        }
+        e.constrain_zero(acc);
+        // and each product on its own
+        for i in 0..self.n {
+            let (a, b, c) = (e.byte(24 * i), e.byte(24 * i + 8), e.byte(24 * i + 16));
+            let t = e.add(e.mul(a, b), c);
+            e.constrain_zero(t);
+        }
+    }
+}
+
+fn byte_witness<R: Rng>(n: usize, rng: &mut R) -> Vec<u8> {
+    (0..n)
+        .flat_map(|_| {
+            let (a, b): (u8, u8) = (rng.r#gen(), rng.r#gen());
+            [a, b, uov::field::mul(a, b)]
+        })
+        .collect()
+}
+
+#[test]
+fn completeness_at_several_degrees() {
+    let mut rng = StdRng::seed_from_u64(0x636f_6d70);
+    for profile in Profile::ALL {
+        for degree in [2, 3, 5, 8, 16] {
+            let st = Products { degree, groups: 7 };
+            let w = st.witness(&mut rng);
+            let proof = prove(&profile, &st, &w, b"ctx", &mut rng).expect("prove");
+            let shape = Shape::new(profile, st.witness_bits(), degree).unwrap();
+            assert_eq!(proof.len(), shape.proof_bytes());
+            assert_eq!(
+                verify(&profile, &st, b"ctx", &proof),
+                Ok(()),
+                "{} d = {degree}",
+                profile.name()
+            );
+        }
+    }
+}
+
+#[test]
+fn embedded_bytes_and_challenge_coefficients() {
+    let mut rng = StdRng::seed_from_u64(0x6279_7465);
+    let st = ByteProducts { n: 20 };
+    for profile in Profile::ALL {
+        let w = byte_witness(st.n, &mut rng);
+        let proof = prove(&profile, &st, &w, b"", &mut rng).expect("prove");
+        assert_eq!(verify(&profile, &st, b"", &proof), Ok(()));
+    }
+}
+
+/// A false witness: the honest prover refuses it, and a prover that skips its checks produces a
+/// proof that the verifier rejects, for every degree, in a few positions of the violation.
+#[test]
+fn false_statements_are_rejected() {
+    let mut rng = StdRng::seed_from_u64(0x6661_6c73);
+    for profile in Profile::ALL {
+        for degree in [2, 3, 16] {
+            let st = Products { degree, groups: 5 };
+            // output bits only: flipping an input of a product can leave it satisfied
+            for flip in [
+                st.degree,
+                st.group_bits() * 2 + st.degree,
+                st.group_bits() * 4 + st.degree + 1,
+            ] {
+                let mut w = st.witness(&mut rng);
+                w[flip / 8] ^= 1 << (flip % 8);
+                assert!(matches!(
+                    prove(&profile, &st, &w, b"ctx", &mut rng),
+                    Err(Error::WitnessDoesNotSatisfy(_))
+                ));
+                let forged =
+                    prove_unchecked(&profile, &st, &w, b"ctx", &mut rng).expect("cheating prover");
+                assert_eq!(
+                    verify(&profile, &st, b"ctx", &forged),
+                    Err(Error::Rejected),
+                    "d = {degree}, bit {flip}"
+                );
+            }
+        }
+        // a wrong product of bytes, visible only through the combined constraint and its own
+        let st = ByteProducts { n: 8 };
+        let mut w = byte_witness(st.n, &mut rng);
+        w[3 * 5 + 2] ^= 0x10;
+        assert!(prove(&profile, &st, &w, b"", &mut rng).is_err());
+        let forged = prove_unchecked(&profile, &st, &w, b"", &mut rng).unwrap();
+        assert_eq!(verify(&profile, &st, b"", &forged), Err(Error::Rejected));
+    }
+}
+
+/// Every byte position class of the proof, flipped, is rejected: corrections, `ũ`, `d`, the
+/// `ã_k`, the leaf commitments, the nodes, `chall3`, `iv_pre` and the counter.
+#[test]
+fn tampered_proofs_are_rejected() {
+    let mut rng = StdRng::seed_from_u64(0x7461_6d70);
+    for profile in Profile::ALL {
+        let st = Products {
+            degree: 3,
+            groups: 9,
+        };
+        let w = st.witness(&mut rng);
+        let proof = prove(&profile, &st, &w, b"ctx", &mut rng).unwrap();
+        let n = proof.len();
+        // a sample of positions in every field, and the last byte of each field boundary
+        let mut positions: Vec<usize> = (0..n).step_by(97).collect();
+        positions.extend([0, n - 1, n - 4, n - 5, n - 20, n - 21, n - 36, n - 37]);
+        for pos in positions {
+            for flip in [1u8, 0x80] {
+                let mut t = proof.clone();
+                t[pos] ^= flip;
+                assert!(
+                    verify(&profile, &st, b"ctx", &t).is_err(),
+                    "{} byte {pos}",
+                    profile.name()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn proofs_are_bound_to_context_statement_and_profile() {
+    let mut rng = StdRng::seed_from_u64(0x6269_6e64);
+    let st = Products {
+        degree: 2,
+        groups: 4,
+    };
+    let w = st.witness(&mut rng);
+    let proof = prove(&Profile::FAST, &st, &w, b"session 1", &mut rng).unwrap();
+    assert_eq!(verify(&Profile::FAST, &st, b"session 1", &proof), Ok(()));
+    assert_eq!(
+        verify(&Profile::FAST, &st, b"session 2", &proof),
+        Err(Error::Rejected)
+    );
+    assert_eq!(
+        verify(&Profile::FAST, &st, b"", &proof),
+        Err(Error::Rejected)
+    );
+    // the same constraints under another public description
+    struct Renamed<'a>(&'a Products);
+    impl Statement for Renamed<'_> {
+        type Prepared = ();
+        fn witness_bits(&self) -> usize {
+            self.0.witness_bits()
+        }
+        fn degree(&self) -> usize {
+            self.0.degree()
+        }
+        fn write_public(&self, out: &mut Vec<u8>) {
+            self.0.write_public(out);
+            out.push(0);
+        }
+        fn prepare(&self, _c: &[u8; 56]) {}
+        fn constraints<E: Eval>(&self, p: &(), e: &mut E) {
+            self.0.constraints(p, e)
+        }
+    }
+    assert_eq!(
+        verify(&Profile::FAST, &Renamed(&st), b"session 1", &proof),
+        Err(Error::Rejected)
+    );
+    // another profile: another length
+    assert!(matches!(
+        verify(&Profile::SMALL, &st, b"session 1", &proof),
+        Err(Error::ProofLength { .. })
+    ));
+}
+
+#[test]
+fn malformed_encodings_are_rejected() {
+    let mut rng = StdRng::seed_from_u64(0x6d61_6c66);
+    let profile = Profile::FAST;
+    let st = Products {
+        degree: 2,
+        groups: 4,
+    };
+    let w = st.witness(&mut rng);
+    let proof = prove(&profile, &st, &w, b"", &mut rng).unwrap();
+    let n = proof.len();
+    assert!(matches!(
+        verify(&profile, &st, b"", &proof[..n - 1]),
+        Err(Error::ProofLength { .. })
+    ));
+    let mut longer = proof.clone();
+    longer.push(0);
+    assert!(matches!(
+        verify(&profile, &st, b"", &longer),
+        Err(Error::ProofLength { .. })
+    ));
+    // chall3 is the 16 bytes before iv_pre and the counter, and its top bits must be zero
+    let mut t = proof.clone();
+    t[n - 21] |= 0x80;
+    assert_eq!(
+        verify(&profile, &st, b"", &t),
+        Err(Error::ChallengeNotGround)
+    );
+    // the last node of the padding is zero in an honest proof (the opening uses fewer nodes
+    // than T_open with overwhelming probability): a non-zero byte there is refused
+    let nodes_end = n - 36;
+    let mut t = proof.clone();
+    t[nodes_end - 1] ^= 1;
+    assert!(matches!(
+        verify(&profile, &st, b"", &t),
+        Err(Error::MalformedOpening) | Err(Error::Rejected)
+    ));
+    // a witness of the wrong length
+    assert!(matches!(
+        prove(&profile, &st, &w[1..], b"", &mut rng),
+        Err(Error::WitnessLength { .. })
+    ));
+}
+
+/// Two proofs of one statement differ (fresh randomness) and both verify.
+#[test]
+fn proofs_are_randomized() {
+    let mut rng = StdRng::seed_from_u64(0x7261_6e64);
+    let st = Products {
+        degree: 2,
+        groups: 3,
+    };
+    let w = st.witness(&mut rng);
+    let a = prove(&Profile::FAST, &st, &w, b"", &mut rng).unwrap();
+    let b = prove(&Profile::FAST, &st, &w, b"", &mut rng).unwrap();
+    assert_ne!(a, b);
+    assert!(verify(&Profile::FAST, &st, b"", &a).is_ok());
+    assert!(verify(&Profile::FAST, &st, b"", &b).is_ok());
+}

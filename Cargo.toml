@@ -1,0 +1,76 @@
+[package]
+name = "voleith"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+authors = ["Votura <contact@votura.io>"]
+license = "Apache-2.0"
+description = "VOLE-in-the-head zero-knowledge proofs of polynomial constraints over committed bits, on the building blocks of FAEST (v2), with constraints of any degree and gadgets for SHAKE256 and UOV"
+repository = "https://github.com/votura-io/voleith"
+documentation = "https://docs.rs/voleith"
+readme = "README.md"
+keywords = ["cryptography", "zero-knowledge", "vole-in-the-head", "faest", "post-quantum"]
+categories = ["cryptography"]
+include = [
+    "/src",
+    "/tests",
+    "/benches",
+    "/examples",
+    "/docs/katex-header.html",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE",
+    "/NOTICE",
+]
+
+[dependencies]
+# AES-128 in counter mode: the PRG of FAEST (GGM tree, leaf commitments, VOLE expansion).
+aes = { version = "0.9", default-features = false }
+# SHAKE128: the random oracles H0 to H4 of FAEST at λ = 128. SHAKE256: the hash function of the
+# gadgets. With the feature `zeroize` (below), its own feature `zeroize` wipes the sponge on drop,
+# as `H3` absorbs the witness.
+shake = { version = "0.1", default-features = false }
+rand_core = { version = "0.6", default-features = false }
+zeroize = { version = "1", default-features = false, features = ["alloc", "derive"] }
+# The UOV public map, for its gadget, and the arithmetic of GF(256).
+uov = { package = "quadric-uov", version = "0.1", default-features = false }
+# Arm's DIT around a proof (with the feature `constant-time`), the hooks of the constant-time check
+# under Valgrind (`ctgrind`) and the wiping of secrets (`wipe`).
+side-channel-toolkit = { version = "0.1.1", default-features = false, features = ["std"] }
+
+[features]
+default = ["zeroize"]
+# Arm's DIT around a proof, and the constant-time measures of quadric-uov that cost time. The
+# prover's own constant-time code (the witness's bits, the products, the check of the witness)
+# costs nothing and stays.
+constant-time = ["uov/constant-time"]
+# The hooks of side-channel-toolkit's `ctgrind` as Valgrind's client requests, for the check of
+# `tests/ctgrind.rs`.
+ctgrind = ["side-channel-toolkit/ctgrind", "uov/ctgrind"]
+# The wiping that happens by itself: the drops of the secrets of a proof, the pool of the gadgets'
+# values, the stack after a proof, and the SHAKE sponges (and those of quadric-uov).
+zeroize = ["uov/zeroize", "shake/zeroize", "side-channel-toolkit/zeroize"]
+
+[dev-dependencies]
+# Keccak-f[1600] of RustCrypto, against which the plain rounds of the SHAKE256 gadget are tested
+# (already a dependency of `shake`).
+keccak = "0.2"
+rand = { version = "0.8", features = ["std", "std_rng"] }
+serde_json = "1"
+sha2 = "0.10"
+criterion = "0.8"
+
+[[bench]]
+name = "voleith"
+harness = false
+
+# The constant-time check under Valgrind's Memcheck, a program of its own (see the file).
+[[test]]
+name = "ctgrind"
+harness = false
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--html-in-header", "docs/katex-header.html"]
+
+[profile.test]
+opt-level = 3

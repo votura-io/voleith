@@ -1,0 +1,127 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # Weekly, since a new compiler can turn branch-free code into branches.
+  schedule:
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  clippy:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          components: clippy
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-targets --features constant-time -- -D warnings
+      - run: cargo clippy --locked --all-targets --no-default-features -- -D warnings
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+        toolchain: ["1.95", stable]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.toolchain }}
+      - run: cargo test --locked
+      - run: cargo test --locked --features constant-time
+      - run: cargo test --locked --no-default-features
+
+  # 32-bit x86, where the carry-less multiplication is the portable one: the test vectors of
+  # faest-rs and the proofs on that path.
+  i686:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          targets: i686-unknown-linux-gnu
+      - run: sudo apt-get update && sudo apt-get install -y gcc-multilib
+      - run: cargo test --locked --target i686-unknown-linux-gnu
+      - run: cargo test --locked --target i686-unknown-linux-gnu --features constant-time
+
+  # The constant-time check of the prover: with the features `constant-time` and `ctgrind` the
+  # witness and the prover's randomness are undefined to Valgrind's Memcheck, which then reports
+  # every branch and every memory address that depends on them in the release binary as built
+  # here, but for what the prover reveals on purpose and marks public. x86-64 runs PCLMULQDQ, arm64
+  # PMULL.
+  valgrind:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+      CTGRIND_REQUIRED: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - run: sudo apt-get update && sudo apt-get install -y valgrind
+      - run: cargo test --locked --release --features constant-time,ctgrind --test ctgrind --no-run
+      - name: valgrind --tool=memcheck
+        run: |
+          bin=$(cargo test --locked --release --features constant-time,ctgrind --test ctgrind --no-run \
+            --message-format=json \
+            | jq -r 'select(.executable != null and .target.name == "ctgrind") | .executable')
+          valgrind --error-exitcode=1 --track-origins=yes --num-callers=40 "$bin"
+
+  docs:
+    runs-on: ubuntu-latest
+    env:
+      RUSTDOCFLAGS: "-D warnings"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - run: cargo doc --locked --no-deps --all-features
+      # With the KaTeX header, as on docs.rs.
+      - run: cargo docs
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - run: cargo package --locked

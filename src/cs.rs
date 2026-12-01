@@ -1,0 +1,660 @@
+//! Constraint systems over committed bits, and their evaluation by the prover and the verifier.
+//!
+//! # The QuickSilver check, by evaluation
+//!
+//! A committed bit $`w_i`$ is a VOLE correlation $`q_i = v_i + w_i \Delta`$: to the prover the
+//! polynomial $`p_i(X) = w_i X + v_i`$, to the verifier its value at $`X = \Delta`$. A constraint
+//! of degree $`e`$ is a polynomial $`f`$ in the bits, written so that every term is *homogeneous*
+//! in $`X`$: a term of degree $`e' < e`$ is multiplied by $`X^{e - e'}`$ (constants have degree
+//! 0). Then $`C(X) = f(p(X), X)`$ has degree $`e`$ and leading coefficient $`f(w)`$, which is
+//! zero for a true constraint. Lifting every constraint to the degree $`d`$ of the statement and
+//! combining them with `ZKHash` gives one polynomial $`\sum_k A_k X^k`$ with $`A_d = 0`$. The
+//! prover sends its other coefficients masked, and the verifier, who can evaluate it at
+//! $`\Delta`$ only, checks them there (`crate::proof`).
+//!
+//! A statement writes its constraints ONCE, generically over an [`Eval`], with values of type
+//! [`Val`]: an evaluation of a homogeneous polynomial together with its degree, so that
+//! [`Eval::add`] lifts the lower degree. Three evaluators run the same code:
+//!
+//! * the verifier at $`X = \Delta`$ with $`q_i`$ ([`VerifierEval`]),
+//! * the prover at the $`d`$ points $`x_j = j`$, $`j < d`$, with $`v_i + w_i x_j`$
+//!   ([`ProverEval`], four points per pass), followed by interpolation of the polynomial of
+//!   degree at most $`d - 1`$ (its $`X^d`$ coefficient is zero for a satisfying witness):
+//!   evaluating is cheaper than multiplying polynomials above degree 4, and both sides share the
+//!   code of the constraints,
+//! * and a plain check at $`X = 1`$ with $`w_i`$, which gives every constraint's leading
+//!   coefficient $`f(w)`$ ([`CheckEval`]): the prover refuses a witness that does not satisfy the
+//!   statement.
+//!
+//! Embedded $`\mathrm{GF}(2^8)`$ values (the field of UOV) are linear in their bits, so they are
+//! [`Val`]s of degree 1 ([`Eval::byte`]).
+
+use side_channel_toolkit::wipe::Secret;
+
+use crate::{
+    field::Gf128,
+    uhash::{ZK_HASH_SEED_BYTES, ZkHasher},
+};
+
+/// A field element per evaluation point.
+pub trait Lanes: Copy + Default + Send + Sync + 'static {
+    /// The number of points.
+    const N: usize;
+    /// The same element at every point.
+    fn splat(x: Gf128) -> Self;
+    /// Lane-wise sum.
+    fn add(self, rhs: Self) -> Self;
+    /// Lane-wise product.
+    fn mul(self, rhs: Self) -> Self;
+    /// Every lane times `c`.
+    fn scale(self, c: Gf128) -> Self;
+    /// Lane `i`.
+    fn get(&self, i: usize) -> Gf128;
+    /// Every lane ANDed with `mask` (all ones or zero), so that a value can be kept or dropped
+    /// without a branch.
+    fn masked(self, mask: u128) -> Self;
+}
+
+impl Lanes for Gf128 {
+    const N: usize = 1;
+    #[inline(always)]
+    fn splat(x: Gf128) -> Self {
+        x
+    }
+    #[inline(always)]
+    fn add(self, rhs: Self) -> Self {
+        self + rhs
+    }
+    #[inline(always)]
+    fn mul(self, rhs: Self) -> Self {
+        self * rhs
+    }
+    #[inline(always)]
+    fn scale(self, c: Gf128) -> Self {
+        self * c
+    }
+    #[inline(always)]
+    fn get(&self, _i: usize) -> Gf128 {
+        *self
+    }
+    #[inline(always)]
+    fn masked(self, mask: u128) -> Self {
+        Gf128(self.0 & mask)
+    }
+}
+
+/// Four evaluation points: four independent multiplications per operation, which the processor
+/// overlaps.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct L4(pub [Gf128; 4]);
+
+impl Lanes for L4 {
+    const N: usize = 4;
+    #[inline(always)]
+    fn splat(x: Gf128) -> Self {
+        Self([x; 4])
+    }
+    #[inline(always)]
+    fn add(self, rhs: Self) -> Self {
+        Self(core::array::from_fn(|i| self.0[i] + rhs.0[i]))
+    }
+    #[inline(always)]
+    fn mul(self, rhs: Self) -> Self {
+        Self(core::array::from_fn(|i| self.0[i] * rhs.0[i]))
+    }
+    #[inline(always)]
+    fn scale(self, c: Gf128) -> Self {
+        Self(core::array::from_fn(|i| self.0[i] * c))
+    }
+    #[inline(always)]
+    fn get(&self, i: usize) -> Gf128 {
+        self.0[i]
+    }
+    #[inline(always)]
+    fn masked(self, mask: u128) -> Self {
+        Self(core::array::from_fn(|i| Gf128(self.0[i].0 & mask)))
+    }
+}
+
+/// A value of a constraint system: the evaluation `v` of a homogeneous polynomial of degree
+/// `deg` in the committed bits and $`X`$.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Val<L> {
+    v: L,
+    deg: u32,
+}
+
+impl<L: Lanes> Val<L> {
+    /// The degree.
+    #[inline(always)]
+    pub fn degree(&self) -> u32 {
+        self.deg
+    }
+}
+
+/// $`a + b`$, the lower degree lifted by the power of $`X`$ that matches.
+#[inline(always)]
+fn add_homogeneous<L: Lanes>(x_pows: &[L], a: Val<L>, b: Val<L>) -> Val<L> {
+    if a.deg == b.deg {
+        Val {
+            v: a.v.add(b.v),
+            deg: a.deg,
+        }
+    } else if a.deg < b.deg {
+        Val {
+            v: a.v.mul(x_pows[(b.deg - a.deg) as usize]).add(b.v),
+            deg: b.deg,
+        }
+    } else {
+        Val {
+            v: b.v.mul(x_pows[(a.deg - b.deg) as usize]).add(a.v),
+            deg: a.deg,
+        }
+    }
+}
+
+/// The evaluation of a constraint system: what a statement's constraints are written against.
+pub trait Eval {
+    /// The field elements of the evaluation points.
+    type L: Lanes;
+
+    /// Committed bit `i` of the witness (degree 1).
+    fn bit(&self, i: usize) -> Val<Self::L>;
+
+    /// The degree of the statement, the most a constraint may have.
+    fn degree(&self) -> u32;
+
+    /// The powers $`X^0, \dots, X^d`$ of the evaluation points.
+    fn x_powers(&self) -> &[Self::L];
+
+    /// Records the constraint $`a = 0`$ (of degree at most [`Self::degree`]).
+    fn constrain_zero(&mut self, a: Val<Self::L>);
+
+    /// An empty vector with room for `n` values, which an evaluator may take from a pool of the
+    /// vectors given back to it ([`Eval::give_vals`]): the prover's values are secret, and its
+    /// pool is wiped when its evaluation ends. By default, a new vector.
+    #[inline]
+    fn take_vals(&self, n: usize) -> Vec<Val<Self::L>> {
+        Vec::with_capacity(n)
+    }
+
+    /// Gives a vector of values back, for [`Eval::take_vals`]. By default, drops it.
+    #[inline]
+    fn give_vals(&self, v: Vec<Val<Self::L>>) {
+        drop(v);
+    }
+
+    /// The public constant `c` (degree 0).
+    #[inline(always)]
+    fn constant(&self, c: Gf128) -> Val<Self::L> {
+        Val {
+            v: Self::L::splat(c),
+            deg: 0,
+        }
+    }
+
+    /// The public bit `b` (degree 0).
+    #[inline(always)]
+    fn constant_bit(&self, b: u8) -> Val<Self::L> {
+        self.constant(Gf128::from_bit(b))
+    }
+
+    /// $`a + b`$ (homogeneous).
+    #[inline(always)]
+    fn add(&self, a: Val<Self::L>, b: Val<Self::L>) -> Val<Self::L> {
+        add_homogeneous(self.x_powers(), a, b)
+    }
+
+    /// $`a \cdot b`$.
+    #[inline(always)]
+    fn mul(&self, a: Val<Self::L>, b: Val<Self::L>) -> Val<Self::L> {
+        Val {
+            v: a.v.mul(b.v),
+            deg: a.deg + b.deg,
+        }
+    }
+
+    /// $`c \cdot a`$ for a public `c`.
+    #[inline(always)]
+    fn scale(&self, a: Val<Self::L>, c: Gf128) -> Val<Self::L> {
+        Val {
+            v: a.v.scale(c),
+            deg: a.deg,
+        }
+    }
+
+    /// $`a + 1`$ for a bit `a` of degree at least 1 (NOT): adds $`X^{\deg(a)}`$, without a
+    /// multiplication.
+    #[inline(always)]
+    fn not(&self, a: Val<Self::L>) -> Val<Self::L> {
+        Val {
+            v: a.v.add(self.x_powers()[a.deg as usize]),
+            deg: a.deg,
+        }
+    }
+
+    /// Lifts `a` to degree $`\mathit{deg} \ge \deg(a)`$.
+    #[inline(always)]
+    fn lift(&self, a: Val<Self::L>, deg: u32) -> Val<Self::L> {
+        debug_assert!(deg >= a.deg);
+        if deg == a.deg {
+            a
+        } else {
+            Val {
+                v: a.v.mul(self.x_powers()[(deg - a.deg) as usize]),
+                deg,
+            }
+        }
+    }
+
+    /// The embedded $`\mathrm{GF}(2^8)`$ element of the committed bits
+    /// $`\mathit{start}, \dots, \mathit{start} + 7`$, least significant first:
+    /// $`\sum_b \beta^b \mathrm{bit}(\mathit{start} + b)`$ (degree 1).
+    fn byte(&self, start: usize) -> Val<Self::L> {
+        let mut acc = self.bit(start);
+        for b in 1..8 {
+            let term = self.scale(self.bit(start + b), crate::field::ALPHA[b - 1]);
+            acc = Val {
+                v: acc.v.add(term.v),
+                deg: 1,
+            };
+        }
+        acc
+    }
+}
+
+/// A statement: a constraint system over a committed witness of `witness_bits` bits, with
+/// constraints of degree at most `degree`.
+pub trait Statement {
+    /// What the constraints need from the challenge `chall2` (for instance random coefficients
+    /// that combine many constraints into one), computed once per proof or verification.
+    type Prepared;
+
+    /// The number of committed bits, a multiple of 8.
+    fn witness_bits(&self) -> usize;
+
+    /// The degree $`d \ge 2`$ of the constraints.
+    fn degree(&self) -> usize;
+
+    /// The encoding of the relation and its public inputs, hashed into $`\mu`$, so that a proof
+    /// is bound to its statement. It must determine the constraints.
+    fn write_public(&self, out: &mut Vec<u8>);
+
+    /// What the constraints need from `chall2`, which the prover receives after it has committed
+    /// to the witness.
+    fn prepare(&self, chall2: &[u8; ZK_HASH_SEED_BYTES]) -> Self::Prepared;
+
+    /// Emits the constraints.
+    fn constraints<E: Eval>(&self, prepared: &Self::Prepared, e: &mut E);
+}
+
+/// `n` uniform field elements derived from `chall2` under `label`: SHAKE128 of a domain string,
+/// the label, `chall2` and the separator byte `0x20`, which no oracle of FAEST uses.
+pub fn challenge_coefficients(
+    chall2: &[u8; ZK_HASH_SEED_BYTES],
+    label: &[u8],
+    n: usize,
+) -> Vec<Gf128> {
+    use shake::{
+        Shake128,
+        digest::{ExtendableOutput, Update, XofReader},
+    };
+    let mut h = Shake128::default();
+    h.update(b"voleith/challenge-coefficients");
+    h.update(&(label.len() as u64).to_le_bytes());
+    h.update(label);
+    h.update(chall2);
+    h.update(&[0x20]);
+    let mut reader = h.finalize_xof();
+    (0..n)
+        .map(|_| {
+            let mut b = [0u8; 16];
+            reader.read(&mut b);
+            Gf128::from_le_bytes(b)
+        })
+        .collect()
+}
+
+/// The powers $`x^0, \dots, x^d`$.
+fn powers<L: Lanes>(x: L, d: u32) -> Vec<L> {
+    let mut p = Vec::with_capacity(d as usize + 1);
+    p.push(L::splat(Gf128::ONE));
+    for k in 1..=d as usize {
+        let next = p[k - 1].mul(x);
+        p.push(next);
+    }
+    p
+}
+
+/// The verifier's evaluation: $`X = \Delta`$, bit `i` is $`q_i`$ (with the witness correction
+/// applied).
+pub struct VerifierEval<'a> {
+    q: &'a [Gf128],
+    degree: u32,
+    x_pows: Vec<Gf128>,
+    hasher: ZkHasher,
+}
+
+impl<'a> VerifierEval<'a> {
+    /// The evaluation at `delta` of the keys `q`.
+    pub fn new(q: &'a [Gf128], delta: Gf128, degree: u32, hasher: ZkHasher) -> Self {
+        Self {
+            q,
+            degree,
+            x_pows: powers(delta, degree),
+            hasher,
+        }
+    }
+
+    /// The hash of the constraints so far (its linear part).
+    pub fn hash(&self) -> Gf128 {
+        self.hasher.linear()
+    }
+}
+
+impl Eval for VerifierEval<'_> {
+    type L = Gf128;
+
+    #[inline(always)]
+    fn bit(&self, i: usize) -> Val<Gf128> {
+        Val {
+            v: self.q[i],
+            deg: 1,
+        }
+    }
+
+    fn degree(&self) -> u32 {
+        self.degree
+    }
+
+    #[inline(always)]
+    fn x_powers(&self) -> &[Gf128] {
+        &self.x_pows
+    }
+
+    #[inline(always)]
+    fn constrain_zero(&mut self, a: Val<Gf128>) {
+        debug_assert!(
+            a.deg <= self.degree,
+            "a constraint of degree {} > {}",
+            a.deg,
+            self.degree
+        );
+        let lifted = self.lift(a, self.degree);
+        self.hasher.update(lifted.v);
+    }
+}
+
+/// The prover's evaluation at the points of `x` (one per lane): bit `i` is $`v_i + w_i x`$.
+pub struct ProverEval<'a, L: Lanes> {
+    v: &'a [Gf128],
+    w: &'a [u8],
+    x: L,
+    degree: u32,
+    x_pows: Vec<L>,
+    hashers: Vec<ZkHasher>,
+    /// The vectors of values given back, reused and wiped on drop ([`Eval::take_vals`]).
+    pool: core::cell::RefCell<Vec<Vec<Val<L>>>>,
+}
+
+impl<'a, L: Lanes> ProverEval<'a, L> {
+    /// The evaluation at `x` of the tags `v` of the witness `w` (bits, least significant first).
+    pub fn new(v: &'a [Gf128], w: &'a [u8], x: L, degree: u32, hasher: ZkHasher) -> Self {
+        Self {
+            v,
+            w,
+            x,
+            degree,
+            x_pows: powers(x, degree),
+            hashers: vec![hasher; L::N],
+            pool: core::cell::RefCell::new(Vec::new()),
+        }
+    }
+
+    /// The hashes of the constraints at each point (their linear parts): evaluations of the
+    /// constraints on the witness, in a buffer wiped on drop.
+    pub fn hashes(&self) -> Secret<Vec<Gf128>> {
+        Secret::new(self.hashers.iter().map(ZkHasher::linear).collect())
+    }
+}
+
+impl<L: Lanes> Drop for ProverEval<'_, L> {
+    /// Wipes the hashers, which have absorbed evaluations of the constraints on the witness, and
+    /// the vectors of values that the gadgets gave back, evaluations of the witness's bits.
+    fn drop(&mut self) {
+        if !cfg!(feature = "zeroize") {
+            return;
+        }
+        for h in &mut self.hashers {
+            h.wipe();
+        }
+        for v in self.pool.get_mut() {
+            side_channel_toolkit::wipe::wipe_vec(v);
+        }
+    }
+}
+
+impl<L: Lanes> Eval for ProverEval<'_, L> {
+    type L = L;
+
+    #[inline(always)]
+    fn bit(&self, i: usize) -> Val<L> {
+        // v_i + w_i·X, without a branch on the witness bit
+        let wi = ((self.w[i / 8] >> (i % 8)) & 1) as u128;
+        Val {
+            v: L::splat(self.v[i]).add(self.x.masked(wi.wrapping_neg())),
+            deg: 1,
+        }
+    }
+
+    fn degree(&self) -> u32 {
+        self.degree
+    }
+
+    #[inline(always)]
+    fn x_powers(&self) -> &[L] {
+        &self.x_pows
+    }
+
+    #[inline(always)]
+    fn constrain_zero(&mut self, a: Val<L>) {
+        debug_assert!(
+            a.deg <= self.degree,
+            "a constraint of degree {} > {}",
+            a.deg,
+            self.degree
+        );
+        let lifted = self.lift(a, self.degree);
+        for (lane, h) in self.hashers.iter_mut().enumerate() {
+            h.update(lifted.v.get(lane));
+        }
+    }
+
+    /// The smallest vector of the pool that holds `n` values, else a new one.
+    fn take_vals(&self, n: usize) -> Vec<Val<L>> {
+        let mut pool = self.pool.borrow_mut();
+        let best = pool
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.capacity() >= n)
+            .min_by_key(|(_, v)| v.capacity())
+            .map(|(i, _)| i);
+        match best {
+            Some(i) => pool.swap_remove(i),
+            None => Vec::with_capacity(n),
+        }
+    }
+
+    fn give_vals(&self, mut v: Vec<Val<L>>) {
+        v.clear();
+        self.pool.borrow_mut().push(v);
+    }
+}
+
+/// The plain evaluation on the witness: $`X = 1`$ and bit `i` is $`w_i`$, so that every value is
+/// the leading coefficient of its polynomial and a constraint is its value $`f(w)`$. Counts the
+/// constraints and finds the first that is not zero without a branch on their values: every
+/// constraint is evaluated, whether an earlier one failed or not, so that the time of the check
+/// does not depend on where a false witness fails.
+pub struct CheckEval<'a> {
+    w: &'a [u8],
+    degree: u32,
+    ones: Vec<Gf128>,
+    count: usize,
+    /// 1 once a constraint is not zero, else 0.
+    failed: usize,
+    /// The constraints before the first that is not zero.
+    leading: usize,
+}
+
+impl<'a> CheckEval<'a> {
+    /// The plain evaluation of the witness `w`.
+    pub fn new(w: &'a [u8], degree: u32) -> Self {
+        Self {
+            w,
+            degree,
+            ones: vec![Gf128::ONE; degree as usize + 1],
+            count: 0,
+            failed: 0,
+            leading: 0,
+        }
+    }
+
+    /// The number of constraints.
+    pub fn count(&self) -> usize {
+        self.count
+    }
+
+    /// The index of the first constraint that the witness violates, if any.
+    pub fn first_failure(&self) -> Option<usize> {
+        // whether the witness is false is the one public outcome of the check (`ctgrind`)
+        (side_channel_toolkit::ctgrind::declassify(self.failed) == 1).then_some(self.leading)
+    }
+}
+
+impl Eval for CheckEval<'_> {
+    type L = Gf128;
+
+    #[inline(always)]
+    fn bit(&self, i: usize) -> Val<Gf128> {
+        Val {
+            v: Gf128::from_bit((self.w[i / 8] >> (i % 8)) & 1),
+            deg: 1,
+        }
+    }
+
+    fn degree(&self) -> u32 {
+        self.degree
+    }
+
+    #[inline(always)]
+    fn x_powers(&self) -> &[Gf128] {
+        &self.ones
+    }
+
+    #[inline(always)]
+    fn constrain_zero(&mut self, a: Val<Gf128>) {
+        assert!(
+            a.deg <= self.degree,
+            "a constraint of degree {} > {}",
+            a.deg,
+            self.degree
+        );
+        // the top bit of `x | −x` is 1 exactly when `x ≠ 0`, and the constraints before the first
+        // failure are those counted while `failed` is still 0
+        let x = a.v.0;
+        self.failed |= ((x | x.wrapping_neg()) >> 127) as usize;
+        self.leading += 1 ^ self.failed;
+        self.count += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::uhash::ZkHashKey;
+
+    /// The first violated constraint, found without a branch: none, the first, a later one, the
+    /// first of several, and values whose only bit is the top one.
+    #[test]
+    fn check_finds_the_first_violated_constraint() {
+        let cases: [(&[u128], Option<usize>); 6] = [
+            (&[], None),
+            (&[0, 0, 0], None),
+            (&[5, 0, 0], Some(0)),
+            (&[0, 0, 7, 0], Some(2)),
+            (&[0, 1, 0, 1 << 127, 3], Some(1)),
+            (&[0, 0, 0, 0, 1 << 127], Some(4)),
+        ];
+        for (values, expected) in cases {
+            let mut check = CheckEval::new(&[], 1);
+            for &v in values {
+                check.constrain_zero(Val {
+                    v: Gf128(v),
+                    deg: 1,
+                });
+            }
+            assert_eq!(check.first_failure(), expected, "{values:?}");
+            assert_eq!(check.count(), values.len());
+        }
+    }
+
+    /// One constraint of each kind on three bits, evaluated by the three evaluators: the
+    /// verifier's value at Δ equals the prover's polynomial (interpolated from its points) at Δ,
+    /// and the leading coefficient is the plain value.
+    #[test]
+    fn evaluators_agree_on_a_small_system() {
+        // w = (1, 0, 1); f = w0 w2 + (w1 + 1) + w0 w1 w2 X^0 … mixed degrees
+        let w = [0b101u8];
+        let v = [Gf128(11), Gf128(22), Gf128(33)];
+        let delta = Gf128(0x1234_5678);
+        let q: Vec<Gf128> = v
+            .iter()
+            .enumerate()
+            .map(|(i, &vi)| if (w[0] >> i) & 1 == 1 { vi + delta } else { vi })
+            .collect();
+        let sd = [7u8; ZK_HASH_SEED_BYTES];
+        let key = ZkHashKey::new(&sd);
+        fn system<E: Eval>(e: &mut E) {
+            let (a, b, c) = (e.bit(0), e.bit(1), e.bit(2));
+            // a·c + not(b) + 1 = 1 + 1 + 1 ≠ 0 at w … build a true one instead:
+            // a·c − a = 0 for a = c = 1
+            let ac = e.mul(a, c);
+            let t = e.add(ac, a);
+            e.constrain_zero(t);
+            // a·b·c + b = 0 (b = 0)
+            let abc = e.mul(e.mul(a, b), c);
+            let t = e.add(abc, b);
+            e.constrain_zero(t);
+            // not(b) + a = 0  ((0 + 1) + 1)
+            let t = e.add(e.not(b), a);
+            e.constrain_zero(t);
+        }
+        let d = 3;
+        let mut check = CheckEval::new(&w, d);
+        system(&mut check);
+        assert_eq!(check.count(), 3);
+        assert_eq!(check.first_failure(), None);
+
+        let mut ver = VerifierEval::new(&q, delta, d, key.start());
+        system(&mut ver);
+        // the prover at x = 0, 1, 2, 3
+        let x = L4([Gf128(0), Gf128(1), Gf128(2), Gf128(3)]);
+        let mut pro = ProverEval::new(&v, &w, x, d, key.start());
+        system(&mut pro);
+        let z = pro.hashes();
+        // Lagrange interpolation at Δ
+        let xs = [Gf128(0), Gf128(1), Gf128(2), Gf128(3)];
+        let mut at_delta = Gf128::ZERO;
+        for j in 0..4 {
+            let mut l = Gf128::ONE;
+            for m in 0..4 {
+                if m != j {
+                    l *= (delta + xs[m]) * (xs[j] + xs[m]).inv();
+                }
+            }
+            at_delta += z[j] * l;
+        }
+        assert_eq!(at_delta, ver.hash());
+    }
+}

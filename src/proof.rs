@@ -1,0 +1,628 @@
+//! Non-interactive proofs: the protocol of FAEST v2 (specification §6, faest-rs `faest`) with
+//! the statement in place of the AES one-way function, constraints of any degree $`d \ge 2`$, and
+//! two changes of FAEST v3 (§1.1 of its specification):
+//!
+//! * `iv = H4(iv_pre ‖ µ)` instead of `H4(iv_pre)`, against a multi-target attack on the leaf
+//!   commitments,
+//! * and `chall1 = H2^1(µ ‖ com ‖ c ‖ iv_pre)` hashes `iv_pre`, against malleability through
+//!   collisions of the 128-bit IV.
+//!
+//! # The protocol
+//!
+//! With $`\ell`$ witness bits and degree $`d`$, $`\hat\ell = \ell + (d - 1)\lambda + \lambda + B`$:
+//!
+//! 1. `µ = H2^0(statement ‖ context)`, `(r, iv_pre) = H3(w ‖ µ ‖ ρ)` for fresh randomness
+//!    $`\rho`$, and `iv = H4(iv_pre ‖ µ)`.
+//! 2. $`\mathrm{VOLECommit}(r, \mathit{iv}, \hat\ell)`$: `com`, the corrections $`c`$, $`u`$
+//!    and $`V`$.
+//! 3. `chall1 = H2^1(µ ‖ com ‖ c ‖ iv_pre)`, `ũ = VOLEHash(chall1, u)`,
+//!    $`d = w \oplus u[0..\ell)`$ and `chall2 = H2^2(chall1 ‖ ũ ‖ VOLEHash(chall1, V_b)_b ‖ d)`.
+//! 4. QuickSilver ([`crate::cs`]): the constraints combined with `ZKHash(chall2, ·)` give
+//!    $`\sum_{k<d} A_k X^k`$, masked by $`M(X) = \sum_{k<d-1} (u^*_k X + v^*_k) X^k`$ from the
+//!    $`d - 1`$ masks $`u^*_k = \mathrm{ToField}(u[\ell + k\lambda..\ell + (k+1)\lambda))`$:
+//!    $`\tilde a_k = A_k + M_k`$.
+//! 5. `chall3 = H2^3(chall2 ‖ ã_0 ‖ … ‖ ã_{d−1} ‖ ctr)` for the least counter whose last
+//!    `w_grind` bits are zero and whose opening fits in `T_open` nodes, and
+//!    $`\Delta = \mathrm{ToField}(\mathit{chall}_3)`$.
+//!
+//! The proof is `(c, ũ, d, ã_1, …, ã_{d−1}, decom, chall3, iv_pre, ctr)`. The verifier
+//! reconstructs $`Q`$ from `chall3`, recomputes `chall1` and `chall2` (with
+//! $`\mathrm{VOLEHash}(Q_b) \oplus \Delta_b \tilde u`$ for $`V_b`$), evaluates the constraints at
+//! $`\Delta`$ and recovers
+//!
+//! ```math
+//! \tilde a_0 = \mathrm{ZKHash}(\dots) + \sum_k \Delta^k q^*_k
+//!   - \sum_{k \ge 1} \tilde a_k \Delta^k,
+//! ```
+//!
+//! and accepts iff the hash of the transcript is `chall3`.
+
+use rand_core::{CryptoRng, RngCore};
+use side_channel_toolkit::wipe::Secret;
+
+use crate::{
+    bavc::{self, LeafCommitment, Seed},
+    cs::{CheckEval, L4, ProverEval, Statement, VerifierEval},
+    field::Gf128,
+    oracle::{Hasher, Oracle},
+    profile::{LAMBDA, LAMBDA_BYTES, Profile},
+    uhash::{
+        B_BITS, VOLE_HASH_BYTES, VOLE_HASH_SEED_BYTES, VoleHasher, ZK_HASH_SEED_BYTES, ZkHashKey,
+    },
+    vole,
+};
+
+/// Phase timings on standard error when the environment variable `VOLEITH_TRACE` is set (a
+/// probe for the report, off by default, and then a check of one cached flag per phase).
+struct Trace {
+    on: bool,
+    start: std::time::Instant,
+    last: std::time::Instant,
+    what: &'static str,
+}
+
+impl Trace {
+    fn new(what: &'static str) -> Self {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let on = *ON.get_or_init(|| std::env::var_os("VOLEITH_TRACE").is_some());
+        let now = std::time::Instant::now();
+        Self {
+            on,
+            start: now,
+            last: now,
+            what,
+        }
+    }
+
+    fn phase(&mut self, name: &str) {
+        if self.on {
+            let now = std::time::Instant::now();
+            eprintln!("[voleith {}] {name}: {:?}", self.what, now - self.last);
+            self.last = now;
+        }
+    }
+
+    fn done(&self) {
+        if self.on {
+            eprintln!("[voleith {}] total: {:?}", self.what, self.start.elapsed());
+        }
+    }
+}
+
+/// The errors of proving and verifying.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// The witness does not have `witness_bits / 8` bytes.
+    WitnessLength {
+        /// The number of bytes the statement needs.
+        expected: usize,
+        /// The number of bytes received.
+        actual: usize,
+    },
+    /// The witness violates a constraint (the index of the first one).
+    WitnessDoesNotSatisfy(usize),
+    /// A statement with a degree below 2 or a witness length that is not a multiple of 8.
+    UnsupportedStatement,
+    /// The proof does not have the length of its statement and profile.
+    ProofLength {
+        /// The length of a proof.
+        expected: usize,
+        /// The length received.
+        actual: usize,
+    },
+    /// The last `w_grind` bits of `chall3` are not zero.
+    ChallengeNotGround,
+    /// The opening of the vector commitment is malformed (missing nodes, non-zero padding).
+    MalformedOpening,
+    /// The transcript does not hash to `chall3`.
+    Rejected,
+    /// No counter of 32 bits gives an admissible challenge (never observed).
+    GrindingFailed,
+}
+
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// The sizes of the proofs of a statement shape under a profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shape {
+    profile: Profile,
+    witness_bits: usize,
+    degree: usize,
+}
+
+impl Shape {
+    /// The shape of `witness_bits` committed bits and constraints of degree `degree`.
+    ///
+    /// # Errors
+    /// [`Error::UnsupportedStatement`] if `degree < 2` or `witness_bits` is not a multiple of 8.
+    pub fn new(profile: Profile, witness_bits: usize, degree: usize) -> Result<Self, Error> {
+        if degree < 2 || !witness_bits.is_multiple_of(8) {
+            return Err(Error::UnsupportedStatement);
+        }
+        Ok(Self {
+            profile,
+            witness_bits,
+            degree,
+        })
+    }
+
+    /// $`\hat\ell = \ell + (d - 1)\lambda + \lambda + B`$ in bytes.
+    pub fn lhat_bytes(&self) -> usize {
+        (self.witness_bits + (self.degree - 1) * LAMBDA + LAMBDA + B_BITS) / 8
+    }
+
+    /// The bytes of a proof.
+    pub fn proof_bytes(&self) -> usize {
+        let p = &self.profile;
+        (p.tau() - 1) * self.lhat_bytes()
+            + VOLE_HASH_BYTES
+            + self.witness_bits / 8
+            + (self.degree - 1) * LAMBDA_BYTES
+            + p.decommitment_bytes()
+            + LAMBDA_BYTES
+            + 16
+            + 4
+    }
+}
+
+/// The parts of an encoded proof.
+struct Parts<'a> {
+    c: &'a [u8],
+    u_tilde: &'a [u8],
+    d: &'a [u8],
+    a_tilde: &'a [u8],
+    coms: &'a [u8],
+    nodes: &'a [u8],
+    chall3: &'a [u8],
+    iv_pre: &'a [u8],
+    ctr: &'a [u8],
+}
+
+impl<'a> Parts<'a> {
+    fn split(shape: &Shape, proof: &'a [u8]) -> Self {
+        let p = &shape.profile;
+        let (c, rest) = proof.split_at((p.tau() - 1) * shape.lhat_bytes());
+        let (u_tilde, rest) = rest.split_at(VOLE_HASH_BYTES);
+        let (d, rest) = rest.split_at(shape.witness_bits / 8);
+        let (a_tilde, rest) = rest.split_at((shape.degree - 1) * LAMBDA_BYTES);
+        let (coms, rest) = rest.split_at(p.tau() * 3 * LAMBDA_BYTES);
+        let (nodes, rest) = rest.split_at(p.t_open() * LAMBDA_BYTES);
+        let (chall3, rest) = rest.split_at(LAMBDA_BYTES);
+        let (iv_pre, ctr) = rest.split_at(16);
+        Self {
+            c,
+            u_tilde,
+            d,
+            a_tilde,
+            coms,
+            nodes,
+            chall3,
+            iv_pre,
+            ctr,
+        }
+    }
+}
+
+/// `µ = H2^0(…)`: the domain, the profile, the shape, the statement and the context, each with
+/// its length, so that the encoding is injective.
+fn hash_mu<S: Statement>(shape: &Shape, statement: &S, ctx: &[u8]) -> [u8; 2 * LAMBDA_BYTES] {
+    let mut public = Vec::new();
+    statement.write_public(&mut public);
+    let mut h = Hasher::new(Oracle::H2_0);
+    for item in [
+        b"voleith-v1".as_slice(),
+        shape.profile.name().as_bytes(),
+        &(shape.witness_bits as u64).to_le_bytes(),
+        &(shape.degree as u64).to_le_bytes(),
+        &public,
+        ctx,
+    ] {
+        h.update(&(item.len() as u64).to_le_bytes());
+        h.update(item);
+    }
+    h.finish_array()
+}
+
+/// The masks $`(u^*_k)`$ or $`(v^*_k)`$ of the $`d - 1`$ blocks of $`\lambda`$ positions after
+/// the witness.
+fn mask_elements(columns: &[Gf128], witness_bits: usize, degree: usize) -> Vec<Gf128> {
+    (0..degree - 1)
+        .map(|k| {
+            Gf128::sum_poly(&columns[witness_bits + k * LAMBDA..witness_bits + (k + 1) * LAMBDA])
+        })
+        .collect()
+}
+
+/// The coefficients $`A_0, \dots, A_d`$ of the polynomial of degree at most $`d`$ through
+/// $`(x_j, z_j) = (j, z_j)`$, $`j = 0, \dots, d`$ (Lagrange interpolation).
+fn interpolate(z: &[Gf128]) -> Vec<Gf128> {
+    let n = z.len();
+    let xs: Vec<Gf128> = (0..n as u128).map(Gf128).collect();
+    let mut coeffs = vec![Gf128::ZERO; n];
+    for j in 0..n {
+        // the numerator Π_{m ≠ j} (X − x_m) as coefficients, and the denominator
+        let mut basis = vec![Gf128::ONE];
+        let mut denom = Gf128::ONE;
+        for m in 0..n {
+            if m == j {
+                continue;
+            }
+            let mut next = vec![Gf128::ZERO; basis.len() + 1];
+            for (k, &b) in basis.iter().enumerate() {
+                next[k + 1] += b;
+                next[k] += b * xs[m];
+            }
+            basis = next;
+            denom *= xs[j] + xs[m];
+        }
+        let factor = z[j] * denom.inv();
+        for (c, b) in coeffs.iter_mut().zip(&basis) {
+            *c += *b * factor;
+        }
+    }
+    coeffs
+}
+
+/// Proves `statement` for `witness` (its bits, least significant first) under the context
+/// `ctx`, with the VOLE parameters of `profile`. `rng` gives 32 bytes of fresh randomness $`\rho`$.
+///
+/// # Errors
+/// [`Error::WitnessLength`], [`Error::UnsupportedStatement`],
+/// [`Error::WitnessDoesNotSatisfy`] (checked before anything is committed),
+/// [`Error::GrindingFailed`].
+pub fn prove<S: Statement, R: RngCore + CryptoRng + ?Sized>(
+    profile: &Profile,
+    statement: &S,
+    witness: &[u8],
+    ctx: &[u8],
+    rng: &mut R,
+) -> Result<Vec<u8>, Error> {
+    let proof = prove_inner(profile, statement, witness, ctx, rng, true);
+    side_channel_toolkit::wipe::wipe_stack_after::<PROVER_STACK_WIPE>();
+    proof
+}
+
+/// The bytes of stack that [`prove`] overwrites after the proof: the key schedules of the PRGs of
+/// the tree and of the leaves, and the other copies of secrets that the prover's frames held
+/// (`side_channel_toolkit::wipe::wipe_stack`). About 1.5 times what a proof uses in an optimized build, at most
+/// 9.8 KiB on x86-64 Linux and 11 KiB on AArch64 macOS (rustc 1.100, 2026-11-27, measured as for
+/// quadric-uov's signing). A larger wipe would only cost stack, which a thread that proves then needs.
+const PROVER_STACK_WIPE: usize = 16 * 1024;
+
+/// [`prove`] without the checks of the witness: a cheating prover, for the tests that a proof of
+/// a false statement is rejected. Never use it otherwise.
+#[doc(hidden)]
+pub fn prove_unchecked<S: Statement, R: RngCore + CryptoRng + ?Sized>(
+    profile: &Profile,
+    statement: &S,
+    witness: &[u8],
+    ctx: &[u8],
+    rng: &mut R,
+) -> Result<Vec<u8>, Error> {
+    let proof = prove_inner(profile, statement, witness, ctx, rng, false);
+    side_channel_toolkit::wipe::wipe_stack_after::<PROVER_STACK_WIPE>();
+    proof
+}
+
+#[inline(never)]
+fn prove_inner<S: Statement, R: RngCore + CryptoRng + ?Sized>(
+    profile: &Profile,
+    statement: &S,
+    witness: &[u8],
+    ctx: &[u8],
+    rng: &mut R,
+    check: bool,
+) -> Result<Vec<u8>, Error> {
+    // the whole proof runs on the witness: with DIT set where the processor has it
+    #[cfg(feature = "constant-time")]
+    let _dit = side_channel_toolkit::dit::DitGuard::new();
+    let shape = Shape::new(*profile, statement.witness_bits(), statement.degree())?;
+    let (ell, d) = (shape.witness_bits, shape.degree);
+    if witness.len() != ell / 8 {
+        return Err(Error::WitnessLength {
+            expected: ell / 8,
+            actual: witness.len(),
+        });
+    }
+    let mut trace = Trace::new("prove");
+    // the plain evaluation: refuse a witness that violates a constraint
+    if check {
+        let zero_chall = [0u8; ZK_HASH_SEED_BYTES];
+        let prepared = statement.prepare(&zero_chall);
+        let mut check = CheckEval::new(witness, d as u32);
+        statement.constraints(&prepared, &mut check);
+        if let Some(index) = check.first_failure() {
+            return Err(Error::WitnessDoesNotSatisfy(index));
+        }
+    }
+    let lhat = shape.lhat_bytes();
+    let mut proof = vec![0u8; shape.proof_bytes()];
+    trace.phase("witness check");
+
+    // 1. µ, the root seed and the IV
+    let mu = hash_mu(&shape, statement, ctx);
+    let mut rho = Secret::new([0u8; 32]);
+    rng.fill_bytes(rho.as_mut());
+    let mut h3 = Hasher::new(Oracle::H3);
+    h3.update(witness);
+    h3.update(&mu);
+    h3.update(rho.as_ref());
+    let mut seeds = Secret::new([0u8; 32]);
+    h3.finish().read(seeds.as_mut());
+    let r: Secret<Seed> = Secret::new(seeds[..16].try_into().expect("16 bytes"));
+    let iv_pre: [u8; 16] = seeds[16..].try_into().expect("16 bytes");
+    let iv = {
+        let mut h4 = Hasher::new(Oracle::H4);
+        h4.update(&iv_pre);
+        h4.update(&mu);
+        h4.finish_array::<16>()
+    };
+
+    // 2. the VOLE commitment
+    trace.phase("µ, seeds");
+    let vc = vole::commit(profile, &r, &iv, lhat);
+    trace.phase("VOLE commitment (tree, leaves, expansion)");
+    let n_c = (profile.tau() - 1) * lhat;
+    proof[..n_c].copy_from_slice(&vc.c);
+
+    // 3. chall1, the VOLE check, the masked witness, chall2
+    let chall1 = {
+        let mut h = Hasher::new(Oracle::H2_1);
+        h.update(&mu);
+        h.update(&vc.com);
+        h.update(&vc.c);
+        h.update(&iv_pre);
+        // a Fiat–Shamir challenge, public, although it hashes commitments to secrets (`ctgrind`)
+        side_channel_toolkit::ctgrind::declassify(h.finish_array::<VOLE_HASH_SEED_BYTES>())
+    };
+    let vole_hasher = VoleHasher::new(&chall1);
+    let u_tilde = vole_hasher.hash(&vc.u);
+    let mut d_masked = Secret::new(vec![0u8; ell / 8]);
+    for ((m, w), u) in d_masked.iter_mut().zip(witness).zip(vc.u.iter()) {
+        *m = w ^ u;
+    }
+    let chall2 = {
+        let mut h = Hasher::new(Oracle::H2_2);
+        h.update(&chall1);
+        h.update(&u_tilde);
+        for b in 0..LAMBDA {
+            h.update(&vole_hasher.hash(vc.v.row(b)));
+        }
+        h.update(&d_masked);
+        side_channel_toolkit::ctgrind::declassify(h.finish_array::<ZK_HASH_SEED_BYTES>())
+    };
+
+    // 4. QuickSilver: the constraints at the points 0, …, d, interpolated, then masked
+    trace.phase("VOLE check, chall2");
+    // the secret values from here on (the tags, the masks, the unmasked coefficients) are wiped
+    // on drop
+    let columns = Secret::new(vole::transpose(&vc.v, 0, ell + (d - 1) * LAMBDA));
+    trace.phase("transpose");
+    let u_cols: Secret<Vec<Gf128>> = Secret::new(
+        (0..d - 1)
+            .map(|k| {
+                let start = (ell + k * LAMBDA) / 8;
+                Gf128::from_slice(&vc.u[start..start + LAMBDA_BYTES])
+            })
+            .collect(),
+    );
+    let v_masks = Secret::new(mask_elements(&columns, ell, d));
+    let prepared = statement.prepare(&chall2);
+    trace.phase("prepare");
+    let key = ZkHashKey::new(&chall2);
+    // The combined polynomial has degree at most d − 1: its X^d coefficient is the combination
+    // of the constraints' values, which the plain check found zero one by one (a cheating
+    // prover that skips the check sends a polynomial that the verifier's check at Δ refuses).
+    // So d points suffice, the points 0, …, d − 1: four per pass, the remainder one per pass.
+    let mut z = Secret::new(Vec::with_capacity(d));
+    let full = d / 4;
+    for pass in 0..full {
+        let base = 4 * pass as u128;
+        let x = L4(core::array::from_fn(|i| Gf128(base + i as u128)));
+        let mut eval = ProverEval::new(&columns[..ell], witness, x, d as u32, key.start());
+        statement.constraints(&prepared, &mut eval);
+        z.extend_from_slice(&eval.hashes());
+    }
+    for point in 4 * full..d {
+        let mut eval = ProverEval::new(
+            &columns[..ell],
+            witness,
+            Gf128(point as u128),
+            d as u32,
+            key.start(),
+        );
+        statement.constraints(&prepared, &mut eval);
+        z.extend_from_slice(&eval.hashes());
+    }
+    debug_assert_eq!(z.len(), d);
+    trace.phase("constraints at d points");
+    let a = Secret::new(interpolate(&z));
+    let mut a_tilde = vec![Gf128::ZERO; d];
+    for (k, at) in a_tilde.iter_mut().enumerate() {
+        let mask = if k == 0 {
+            v_masks[0]
+        } else if k == d - 1 {
+            u_cols[d - 2]
+        } else {
+            u_cols[k - 1] + v_masks[k]
+        };
+        *at = a[k] + mask;
+    }
+
+    // the fields of the proof known so far
+    let off_u = n_c;
+    let off_d = off_u + VOLE_HASH_BYTES;
+    let off_a = off_d + ell / 8;
+    let off_coms = off_a + (d - 1) * LAMBDA_BYTES;
+    let off_nodes = off_coms + profile.tau() * 3 * LAMBDA_BYTES;
+    let off_chall3 = off_nodes + profile.t_open() * LAMBDA_BYTES;
+    let off_iv = off_chall3 + LAMBDA_BYTES;
+    let off_ctr = off_iv + 16;
+    proof[off_u..off_d].copy_from_slice(&u_tilde);
+    proof[off_d..off_a].copy_from_slice(&d_masked);
+    for (k, at) in a_tilde[1..].iter().enumerate() {
+        proof[off_a + 16 * k..off_a + 16 * (k + 1)].copy_from_slice(&at.to_le_bytes());
+    }
+    proof[off_iv..off_ctr].copy_from_slice(&iv_pre);
+
+    // 5. chall3 by grinding, and the opening
+    trace.phase("interpolation, masks");
+    let mut h3_base = Hasher::new(Oracle::H2_3);
+    h3_base.update(&chall2);
+    for at in &a_tilde {
+        h3_base.update(&at.to_le_bytes());
+    }
+    for ctr in 0u32..=u32::MAX {
+        let mut h = h3_base.clone();
+        h.update(&ctr.to_le_bytes());
+        let chall3 = side_channel_toolkit::ctgrind::declassify(h.finish_array::<LAMBDA_BYTES>());
+        if !profile.challenge_is_ground(&chall3) {
+            continue;
+        }
+        let i_delta = profile.decode_challenge(&chall3);
+        let Some(opening) = bavc::open(profile, &vc.decom, &i_delta) else {
+            continue;
+        };
+        for (i, com) in opening.coms.iter().enumerate() {
+            proof[off_coms + 48 * i..off_coms + 48 * (i + 1)].copy_from_slice(&com[..]);
+        }
+        for (i, node) in opening.nodes.iter().enumerate() {
+            proof[off_nodes + 16 * i..off_nodes + 16 * (i + 1)].copy_from_slice(&node[..]);
+        }
+        proof[off_chall3..off_iv].copy_from_slice(&chall3);
+        proof[off_ctr..].copy_from_slice(&ctr.to_le_bytes());
+        trace.phase("grinding, opening");
+        trace.done();
+        return Ok(proof);
+    }
+    Err(Error::GrindingFailed)
+}
+
+/// Verifies `proof` for `statement` under the context `ctx` and `profile`.
+///
+/// # Errors
+/// [`Error::UnsupportedStatement`], [`Error::ProofLength`], [`Error::ChallengeNotGround`],
+/// [`Error::MalformedOpening`], [`Error::Rejected`].
+pub fn verify<S: Statement>(
+    profile: &Profile,
+    statement: &S,
+    ctx: &[u8],
+    proof: &[u8],
+) -> Result<(), Error> {
+    let shape = Shape::new(*profile, statement.witness_bits(), statement.degree())?;
+    let (ell, d) = (shape.witness_bits, shape.degree);
+    if proof.len() != shape.proof_bytes() {
+        return Err(Error::ProofLength {
+            expected: shape.proof_bytes(),
+            actual: proof.len(),
+        });
+    }
+    let lhat = shape.lhat_bytes();
+    let parts = Parts::split(&shape, proof);
+    let mut trace = Trace::new("verify");
+    let chall3: [u8; LAMBDA_BYTES] = parts.chall3.try_into().expect("16 bytes");
+    if !profile.challenge_is_ground(&chall3) {
+        return Err(Error::ChallengeNotGround);
+    }
+    let mu = hash_mu(&shape, statement, ctx);
+    let iv = {
+        let mut h4 = Hasher::new(Oracle::H4);
+        h4.update(parts.iv_pre);
+        h4.update(&mu);
+        h4.finish_array::<16>()
+    };
+    let i_delta = profile.decode_challenge(&chall3);
+    let coms: Vec<LeafCommitment> = parts.coms.as_chunks::<48>().0.to_vec();
+    let nodes: Vec<Seed> = parts.nodes.as_chunks::<16>().0.to_vec();
+    let (com, q) = vole::reconstruct(profile, &i_delta, &coms, &nodes, parts.c, &iv, lhat)
+        .ok_or(Error::MalformedOpening)?;
+    trace.phase("VOLE reconstruction (tree, leaves, expansion)");
+
+    let chall1 = {
+        let mut h = Hasher::new(Oracle::H2_1);
+        h.update(&mu);
+        h.update(&com);
+        h.update(parts.c);
+        h.update(parts.iv_pre);
+        h.finish_array::<VOLE_HASH_SEED_BYTES>()
+    };
+    let vole_hasher = VoleHasher::new(&chall1);
+    let chall2 = {
+        let mut h = Hasher::new(Oracle::H2_2);
+        h.update(&chall1);
+        h.update(parts.u_tilde);
+        for b in 0..LAMBDA {
+            let mut q_tilde = vole_hasher.hash(q.row(b));
+            if (chall3[b / 8] >> (b % 8)) & 1 == 1 {
+                for (x, u) in q_tilde.iter_mut().zip(parts.u_tilde) {
+                    *x ^= u;
+                }
+            }
+            h.update(&q_tilde);
+        }
+        h.update(parts.d);
+        h.finish_array::<ZK_HASH_SEED_BYTES>()
+    };
+
+    trace.phase("VOLE check, chall2");
+    let delta = Gf128::from_le_bytes(chall3);
+    let mut columns = vole::transpose(&q, 0, ell + (d - 1) * LAMBDA);
+    for (i, col) in columns.iter_mut().enumerate().take(ell) {
+        if (parts.d[i / 8] >> (i % 8)) & 1 == 1 {
+            *col += delta;
+        }
+    }
+    let q_masks = mask_elements(&columns, ell, d);
+    let prepared = statement.prepare(&chall2);
+    let key = ZkHashKey::new(&chall2);
+    trace.phase("transpose, prepare");
+    let mut eval = VerifierEval::new(&columns[..ell], delta, d as u32, key.start());
+    statement.constraints(&prepared, &mut eval);
+    trace.phase("constraints at Δ");
+    let mut a0 = eval.hash();
+    let mut power = Gf128::ONE;
+    for q_k in &q_masks {
+        a0 += *q_k * power;
+        power *= delta;
+    }
+    let mut power = delta;
+    for chunk in parts.a_tilde.as_chunks::<16>().0 {
+        a0 += Gf128::from_le_bytes(*chunk) * power;
+        power *= delta;
+    }
+    let mut h = Hasher::new(Oracle::H2_3);
+    h.update(&chall2);
+    h.update(&a0.to_le_bytes());
+    h.update(parts.a_tilde);
+    h.update(parts.ctr);
+    let expected = h.finish_array::<LAMBDA_BYTES>();
+    trace.done();
+    if expected == chall3 {
+        Ok(())
+    } else {
+        Err(Error::Rejected)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interpolation_recovers_the_coefficients() {
+        let coeffs: Vec<Gf128> = (0..9u128).map(|i| Gf128(i * 0x9e37_79b9 + 1)).collect();
+        let z: Vec<Gf128> = (0..coeffs.len() as u128)
+            .map(|x| {
+                let x = Gf128(x);
+                coeffs.iter().rev().fold(Gf128::ZERO, |acc, &c| acc * x + c)
+            })
+            .collect();
+        assert_eq!(interpolate(&z), coeffs);
+    }
+}

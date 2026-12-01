@@ -1,0 +1,260 @@
+//! The FAEST anchor: the building blocks reproduce the test vectors of faest-rs (FAEST v2) byte
+//! for byte, at λ = 128 for both profiles. See `tests/data/faest/README.md` for the provenance of
+//! the vectors. Large outputs are compared through faest-rs's digest `hash_array`, the first 64
+//! bytes of SHAKE256.
+
+use serde_json::Value;
+use shake::{
+    Shake256,
+    digest::{ExtendableOutput, Update, XofReader},
+};
+use voleith::{
+    Gf128, Profile, bavc,
+    prg::Prg,
+    uhash::{VoleHasher, ZkHashKey, leaf_hash},
+    vole,
+};
+
+fn data(name: &str) -> Value {
+    let path = format!("{}/tests/data/faest/{name}", env!("CARGO_MANIFEST_DIR"));
+    serde_json::from_str(&std::fs::read_to_string(path).expect("vector file")).expect("json")
+}
+
+fn bytes(v: &Value) -> Vec<u8> {
+    v.as_array()
+        .expect("byte array")
+        .iter()
+        .map(|b| b.as_u64().expect("byte") as u8)
+        .collect()
+}
+
+fn hex(s: &str) -> Vec<u8> {
+    (0..s.len() / 2)
+        .map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).expect("hex"))
+        .collect()
+}
+
+/// faest-rs `utils::test::hash_array`.
+fn hash_array(data: &[u8]) -> Vec<u8> {
+    let mut h = Shake256::default();
+    h.update(data);
+    let mut out = vec![0u8; 64];
+    h.finalize_xof().read(&mut out);
+    out
+}
+
+fn profile_of(mode: &str) -> Profile {
+    match mode {
+        "s" => Profile::SMALL,
+        "f" => Profile::FAST,
+        other => panic!("mode {other}"),
+    }
+}
+
+#[test]
+fn large_field_multiplication() {
+    let mut n = 0;
+    for entry in data("LargeFieldMul.json").as_array().unwrap() {
+        if entry["lambda"] != 128 {
+            continue;
+        }
+        for triple in entry["database"].as_array().unwrap() {
+            let [a, b, c] = [0, 1, 2].map(|i| Gf128::from_slice(&hex(triple[i].as_str().unwrap())));
+            assert_eq!(a * b, c);
+            assert_eq!(b * a, c);
+            n += 1;
+        }
+    }
+    assert!(n >= 5, "{n} products");
+}
+
+#[test]
+fn byte_combine_bits() {
+    let mut n = 0;
+    for entry in data("LargeFieldByteCombineBits.json").as_array().unwrap() {
+        if entry["lambda"] != 128 {
+            continue;
+        }
+        for pair in entry["database"].as_array().unwrap() {
+            let x = pair[0].as_u64().unwrap() as u8;
+            let expected = Gf128::from_slice(&hex(pair[1].as_str().unwrap()));
+            assert_eq!(Gf128::embed(x), expected, "byte {x}");
+            n += 1;
+        }
+    }
+    assert!(n >= 3);
+}
+
+#[test]
+fn leaf_hash_128() {
+    for entry in data("leafhash_128.json").as_array().unwrap() {
+        let uhash: [u8; 48] = bytes(&entry["uhash"]).try_into().unwrap();
+        let x: [u8; 64] = bytes(&entry["x"]).try_into().unwrap();
+        assert_eq!(leaf_hash(&uhash, &x).to_vec(), bytes(&entry["expected_h"]));
+    }
+}
+
+#[test]
+fn leaf_commitments() {
+    let mut n = 0;
+    for entry in data("leaf_com.json").as_array().unwrap() {
+        if entry["lambda"] != 128 {
+            continue;
+        }
+        let key: [u8; 16] = bytes(&entry["key"]).try_into().unwrap();
+        let iv: [u8; 16] = bytes(&entry["iv"]).try_into().unwrap();
+        let tweak = entry["tweak"].as_u64().unwrap() as u32;
+        let uhash: [u8; 48] = bytes(&entry["uhash"]).try_into().unwrap();
+        let (sd, com) = bavc::leaf_commit(&key, &iv, tweak, &uhash);
+        assert_eq!(com.to_vec(), bytes(&entry["expectedCom"]));
+        assert_eq!(sd.to_vec(), bytes(&entry["expectedSd"]));
+        n += 1;
+    }
+    assert_eq!(n, 1);
+    // the PRG keeps its stream across reads (the leaf commitment reads 64 bytes at once)
+    let mut a = Prg::new(&[1; 16], &[2; 16], 3);
+    let mut whole = [0u8; 64];
+    a.read(&mut whole);
+    let mut b = Prg::new(&[1; 16], &[2; 16], 3);
+    let mut parts = [0u8; 64];
+    b.read(&mut parts[..5]);
+    b.read(&mut parts[5..]);
+    assert_eq!(whole, parts);
+}
+
+#[test]
+fn vole_hash_128() {
+    for entry in data("volehash_128.json").as_array().unwrap() {
+        let sd: [u8; 88] = bytes(&entry["sd"]).try_into().unwrap();
+        let hasher = VoleHasher::new(&sd);
+        assert_eq!(
+            hasher.hash(&bytes(&entry["xs"])).to_vec(),
+            bytes(&entry["h"])
+        );
+    }
+}
+
+#[test]
+fn zk_hash_128() {
+    for entry in data("zkhash_128.json").as_array().unwrap() {
+        let sd: [u8; 56] = bytes(&entry["sd"]).try_into().unwrap();
+        let key = ZkHashKey::new(&sd);
+        let mut h = key.start();
+        for x in entry["x0"].as_array().unwrap() {
+            h.update(Gf128::from_slice(&bytes(x)));
+        }
+        let x1 = Gf128::from_slice(&bytes(&entry["x1"]));
+        assert_eq!(h.finalize(x1), Gf128::from_slice(&bytes(&entry["h"])));
+    }
+}
+
+/// faest-rs `bavc::test::bavc_test` at λ = 128: commitment, every key, seed and leaf
+/// commitment, the opening (padded to `T_open` nodes) and the reconstruction.
+#[test]
+fn batch_vector_commitment() {
+    let r: [u8; 16] = core::array::from_fn(|i| i as u8);
+    let iv: [u8; 16] = [
+        0x64, 0x2b, 0xb1, 0xf9, 0x7c, 0x5f, 0x97, 0x9a, 0x72, 0xb1, 0xee, 0x39, 0xbe, 0x4e, 0x78,
+        0x22,
+    ];
+    let mut n = 0;
+    for entry in data("bavc.json").as_array().unwrap() {
+        if entry["lambda"] != 128 {
+            continue;
+        }
+        let profile = profile_of(entry["mode"].as_str().unwrap());
+        let i_delta: Vec<usize> = entry["iDelta"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_u64().unwrap() as usize)
+            .collect();
+        let commitment = bavc::commit(&profile, &r, &iv);
+        assert_eq!(
+            commitment.com.to_vec(),
+            bytes(&entry["h"]),
+            "{}",
+            profile.name()
+        );
+        let seeds: Vec<u8> = commitment.seeds.iter().flatten().copied().collect();
+        assert_eq!(hash_array(&seeds), bytes(&entry["hashedSd"]));
+        let (keys, coms) = commitment.decom.parts();
+        assert_eq!(
+            hash_array(&keys.iter().flatten().copied().collect::<Vec<u8>>()),
+            bytes(&entry["hashedK"])
+        );
+        assert_eq!(
+            hash_array(&coms.iter().flatten().copied().collect::<Vec<u8>>()),
+            bytes(&entry["hashedCom"])
+        );
+
+        let opening = bavc::open(&profile, &commitment.decom, &i_delta).expect("within T_open");
+        let mut decom: Vec<u8> = opening
+            .coms
+            .iter()
+            .flat_map(|c| c.iter().copied())
+            .collect();
+        decom.extend(opening.nodes.iter().flat_map(|n| n.iter().copied()));
+        decom.resize(profile.decommitment_bytes(), 0);
+        assert_eq!(hash_array(&decom), bytes(&entry["hashedDecomI"]));
+
+        let coms: Vec<[u8; 48]> = decom[..profile.tau() * 48].as_chunks::<48>().0.to_vec();
+        let nodes: Vec<[u8; 16]> = decom[profile.tau() * 48..].as_chunks::<16>().0.to_vec();
+        let (rec_com, rec_seeds) =
+            bavc::reconstruct(&profile, &coms, &nodes, &i_delta, &iv).expect("reconstruct");
+        assert_eq!(rec_com, commitment.com);
+        assert_eq!(
+            hash_array(&rec_seeds.iter().flatten().copied().collect::<Vec<u8>>()),
+            bytes(&entry["hashedRecSd"])
+        );
+        n += 1;
+    }
+    assert_eq!(n, 2);
+}
+
+/// faest-rs `vole::test::vole_test` at λ = 128 with the witness length of FAEST-128 v2
+/// (`ℓ = 1280`, `ℓ̂ = ℓ + 3λ + B` = 210 bytes) and a zero IV.
+#[test]
+fn vole_commit_and_reconstruct() {
+    let r: [u8; 16] = core::array::from_fn(|i| i as u8);
+    let iv = [0u8; 16];
+    let lhat_bytes = 160 + 3 * 16 + 2;
+    let mut n = 0;
+    for entry in data("vole.json").as_array().unwrap() {
+        if entry["lambda"] != 128 {
+            continue;
+        }
+        let profile = profile_of(entry["mode"].as_str().unwrap());
+        let vc = vole::commit(&profile, &r, &iv, lhat_bytes);
+        assert_eq!(vc.com.to_vec(), bytes(&entry["h"]), "{}", profile.name());
+        assert_eq!(hash_array(&vc.c), bytes(&entry["hashedC"]));
+        assert_eq!(hash_array(&vc.u), bytes(&entry["hashedU"]));
+        let v: Vec<u8> = (0..128).flat_map(|b| vc.v.row(b).to_vec()).collect();
+        assert_eq!(hash_array(&v), bytes(&entry["hashedV"]));
+
+        let chall: [u8; 16] = bytes(&entry["chall"]).try_into().unwrap();
+        let i_delta = profile.decode_challenge(&chall);
+        let opening = bavc::open(&profile, &vc.decom, &i_delta).expect("within T_open");
+        let coms: Vec<[u8; 48]> = opening.coms.iter().map(|c| **c).collect();
+        let mut nodes: Vec<[u8; 16]> = opening.nodes.iter().map(|n| **n).collect();
+        nodes.resize(profile.t_open(), [0; 16]);
+        let (com, q) = vole::reconstruct(&profile, &i_delta, &coms, &nodes, &vc.c, &iv, lhat_bytes)
+            .expect("reconstruct");
+        assert_eq!(com, vc.com);
+        let q_rows: Vec<u8> = (0..128).flat_map(|b| q.row(b).to_vec()).collect();
+        assert_eq!(hash_array(&q_rows), bytes(&entry["hashedQ"]));
+        // and the VOLE relation holds row by row: Q_b = V_b ⊕ Δ_b u
+        for b in 0..128 {
+            let delta_b = (chall[b / 8] >> (b % 8)) & 1;
+            let expected: Vec<u8> =
+                vc.v.row(b)
+                    .iter()
+                    .zip(vc.u.iter())
+                    .map(|(v, u)| v ^ (u & 0u8.wrapping_sub(delta_b)))
+                    .collect();
+            assert_eq!(q.row(b), expected.as_slice(), "row {b}");
+        }
+        n += 1;
+    }
+    assert_eq!(n, 2);
+}

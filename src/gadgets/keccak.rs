@@ -1,0 +1,514 @@
+//! Keccak-f\[1600\] and SHAKE256 in one block, plain and as constraints.
+//!
+//! # The constraints
+//!
+//! A round is $`R_r = \iota_r \circ \chi \circ \pi \circ \rho \circ \theta`$: one non-linear layer
+//! $`\chi`$ of degree 2 between linear layers, so $`f`$ rounds have degree $`2^f`$, and
+//! $`\chi^{-1}`$ (on rows of 5 bits:
+//! $`a_i = b_i \oplus \neg b_{i+1} (b_{i+2} \oplus \neg b_{i+3} b_{i+4})`$) has degree 3. The
+//! prover commits to some intermediate states. A *segment* $`(f, b)`$ from the previous state
+//! $`s`$ (the input, or a committed state) to the next committed state $`s'`$, $`f + b`$ rounds
+//! later, checks either $`R^f(s) = s'`$ ($`b = 0`$, degree $`2^f`$) or, for $`b = 1`$,
+//! $`\pi \rho \theta (R^f(s)) = \chi^{-1}(\iota(s'))`$ (degree $`\max(2^f, 3)`$): the forward side
+//! applies the linear layer of the round that the backward side inverts, so no inverse of
+//! $`\theta`$ is needed (vole-mole's "meet just before chi"). After the last committed state,
+//! `final_rounds` rounds go forward to the output bits (degree $`2^{\mathit{final\_rounds}}`$),
+//! which the caller constrains or uses.
+//!
+//! [`Layout::DEGREE_2`] commits every state (23 states, degree 2). [`Layout::DEGREE_16`] has four
+//! segments `(4, 1)` and four final rounds (4 states, degree 16), the number of states of
+//! PoMFRIT's layout, which commits every sixth state and checks
+//! $`\mathrm{Round}^4(\mathit{st}_i) = \mathrm{Round}^{-2}(\mathit{st}_{i+6})`$.
+//!
+//! Bit `i` of a state is bit `i mod 64` of lane `i / 64`, lane `x + 5y`, which is bit `i mod 8`
+//! of byte `i / 8` of the sponge's byte string.
+
+use crate::cs::{Eval, Val};
+
+/// The number of rounds of Keccak-f\[1600\].
+pub const ROUNDS: usize = 24;
+/// Bits of the state.
+pub const STATE_BITS: usize = 1600;
+/// The rate of SHAKE256 in bytes.
+pub const SHAKE256_RATE: usize = 136;
+
+/// The round constants of $`\iota`$.
+pub const RC: [u64; ROUNDS] = [
+    0x0000_0000_0000_0001,
+    0x0000_0000_0000_8082,
+    0x8000_0000_0000_808a,
+    0x8000_0000_8000_8000,
+    0x0000_0000_0000_808b,
+    0x0000_0000_8000_0001,
+    0x8000_0000_8000_8081,
+    0x8000_0000_0000_8009,
+    0x0000_0000_0000_008a,
+    0x0000_0000_0000_0088,
+    0x0000_0000_8000_8009,
+    0x0000_0000_8000_000a,
+    0x0000_0000_8000_808b,
+    0x8000_0000_0000_008b,
+    0x8000_0000_0000_8089,
+    0x8000_0000_0000_8003,
+    0x8000_0000_0000_8002,
+    0x8000_0000_0000_0080,
+    0x0000_0000_0000_800a,
+    0x8000_0000_8000_000a,
+    0x8000_0000_8000_8081,
+    0x8000_0000_0000_8080,
+    0x0000_0000_8000_0001,
+    0x8000_0000_8000_8008,
+];
+
+/// The rotation offsets of $`\rho`$, by lane `x + 5y`.
+pub const RHO: [u32; 25] = [
+    0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 41, 45, 15, 21, 8, 18, 2, 61, 56, 14,
+];
+
+/// A state as 25 lanes.
+pub type State = [u64; 25];
+
+/// $`\theta`$, $`\rho`$ and $`\pi`$: the linear layer of a round.
+pub fn linear(a: &State) -> State {
+    let mut c = [0u64; 5];
+    for x in 0..5 {
+        c[x] = a[x] ^ a[x + 5] ^ a[x + 10] ^ a[x + 15] ^ a[x + 20];
+    }
+    let mut b = [0u64; 25];
+    for x in 0..5 {
+        let d = c[(x + 4) % 5] ^ c[(x + 1) % 5].rotate_left(1);
+        for y in 0..5 {
+            // π: lane (x, y) goes to (y, 2x + 3y)
+            let (nx, ny) = (y, (2 * x + 3 * y) % 5);
+            b[nx + 5 * ny] = (a[x + 5 * y] ^ d).rotate_left(RHO[x + 5 * y]);
+        }
+    }
+    b
+}
+
+/// $`\chi`$.
+pub fn chi(a: &State) -> State {
+    let mut b = [0u64; 25];
+    for y in 0..5 {
+        for x in 0..5 {
+            b[x + 5 * y] = a[x + 5 * y] ^ (!a[(x + 1) % 5 + 5 * y] & a[(x + 2) % 5 + 5 * y]);
+        }
+    }
+    b
+}
+
+/// $`\chi^{-1}`$, row by row:
+/// $`a_i = b_i \oplus \neg b_{i+1} (b_{i+2} \oplus \neg b_{i+3} b_{i+4})`$.
+pub fn chi_inverse(b: &State) -> State {
+    let mut a = [0u64; 25];
+    for y in 0..5 {
+        let r = |x: usize| b[x % 5 + 5 * y];
+        for x in 0..5 {
+            a[x + 5 * y] = r(x) ^ (!r(x + 1) & (r(x + 2) ^ (!r(x + 3) & r(x + 4))));
+        }
+    }
+    a
+}
+
+/// Round `r`.
+pub fn round(a: &State, r: usize) -> State {
+    let mut b = chi(&linear(a));
+    b[0] ^= RC[r];
+    b
+}
+
+/// The state of a byte string of at most 200 bytes (zero padded), little endian per lane.
+pub fn state_from_bytes(bytes: &[u8]) -> State {
+    let mut padded = [0u8; 200];
+    padded[..bytes.len()].copy_from_slice(bytes);
+    core::array::from_fn(|i| u64::from_le_bytes(padded[8 * i..8 * i + 8].try_into().expect("8")))
+}
+
+/// The 200 bytes of a state.
+pub fn state_to_bytes(s: &State) -> [u8; 200] {
+    let mut out = [0u8; 200];
+    for (i, lane) in s.iter().enumerate() {
+        out[8 * i..8 * i + 8].copy_from_slice(&lane.to_le_bytes());
+    }
+    out
+}
+
+/// The first block of SHAKE256 of an input of at most 135 bytes: the input, the domain and
+/// padding bits `0x1f … 0x80`, and the capacity, as the permutation's input state.
+pub fn shake256_block(input: &[u8]) -> State {
+    assert!(
+        input.len() < SHAKE256_RATE,
+        "one block holds at most 135 bytes"
+    );
+    // the input may be secret (the witness of a proof)
+    let mut block = side_channel_toolkit::wipe::Secret::new([0u8; 200]);
+    block[..input.len()].copy_from_slice(input);
+    block[input.len()] ^= 0x1f;
+    block[SHAKE256_RATE - 1] ^= 0x80;
+    state_from_bytes(&block[..])
+}
+
+/// A layout of committed states: segments $`(f, b)`$, $`b \in \{0, 1\}`$, then `final_rounds`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layout {
+    segments: &'static [(u8, u8)],
+    final_rounds: u8,
+}
+
+/// Twenty-three segments of one round.
+const SEGMENTS_2: [(u8, u8); 23] = [(1, 0); 23];
+/// Four segments of four forward rounds meeting one backward round.
+const SEGMENTS_16: [(u8, u8); 4] = [(4, 1); 4];
+
+impl Layout {
+    /// Every intermediate state committed: 23 states, degree 2.
+    pub const DEGREE_2: Self = Self {
+        segments: &SEGMENTS_2,
+        final_rounds: 1,
+    };
+    /// Four segments `(4, 1)` and four final rounds: 4 states, degree 16.
+    pub const DEGREE_16: Self = Self {
+        segments: &SEGMENTS_16,
+        final_rounds: 4,
+    };
+
+    /// The segments.
+    pub fn segments(&self) -> &'static [(u8, u8)] {
+        self.segments
+    }
+
+    /// The rounds after the last committed state.
+    pub fn final_rounds(&self) -> usize {
+        self.final_rounds as usize
+    }
+
+    /// The number of committed states, each 1600 bits.
+    pub fn committed_states(&self) -> usize {
+        self.segments.len()
+    }
+
+    /// The bits of the committed states.
+    pub fn committed_bits(&self) -> usize {
+        STATE_BITS * self.committed_states()
+    }
+
+    /// The degree of the segment constraints.
+    pub fn segment_degree(&self) -> usize {
+        self.segments
+            .iter()
+            .map(|&(f, b)| (1usize << f).max(if b == 1 { 3 } else { 0 }))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The degree of the output bits, $`2^{\mathit{final\_rounds}}`$.
+    pub fn output_degree(&self) -> usize {
+        1 << self.final_rounds
+    }
+
+    /// The largest degree of the constraints and outputs.
+    pub fn degree(&self) -> usize {
+        self.segment_degree().max(self.output_degree())
+    }
+
+    /// Whether the rounds add up to 24 and every backward part has one round.
+    pub fn is_valid(&self) -> bool {
+        let rounds: usize = self.segments.iter().map(|&(f, b)| (f + b) as usize).sum();
+        rounds + self.final_rounds as usize == ROUNDS
+            && self.segments.iter().all(|&(f, b)| f >= 1 && b <= 1)
+    }
+
+    /// The committed states of the permutation of `input`, in order (the witness of the
+    /// constraints), and the output state.
+    pub fn witness(&self, input: &State) -> (Vec<State>, State) {
+        let mut s = *input;
+        let mut r = 0;
+        let mut committed = Vec::with_capacity(self.segments.len());
+        for &(f, b) in self.segments {
+            for _ in 0..(f + b) {
+                s = round(&s, r);
+                r += 1;
+            }
+            committed.push(s);
+        }
+        for _ in 0..self.final_rounds {
+            s = round(&s, r);
+            r += 1;
+        }
+        (committed, s)
+    }
+}
+
+/// Packs the 1600 bits of a state into 200 bytes of a witness at bit offset `offset` (a
+/// multiple of 8).
+pub fn write_state(witness: &mut [u8], offset: usize, s: &State) {
+    debug_assert!(offset.is_multiple_of(8));
+    witness[offset / 8..offset / 8 + 200].copy_from_slice(&state_to_bytes(s));
+}
+
+/// For each output position of $`\rho`$ and $`\pi`$, the input lane and bit: output lane
+/// $`(X, Y)`$ comes from input lane $`(x, y) = (X + 3Y \bmod 5, X)`$ ($`\pi`$ sends $`(x, y)`$ to
+/// $`(y, 2x + 3y)`$), rotated by `RHO[x + 5y]`.
+const fn rho_pi_sources() -> [(u16, u8); STATE_BITS] {
+    let mut out = [(0u16, 0u8); STATE_BITS];
+    let mut i = 0;
+    while i < STATE_BITS {
+        let (lane, nz) = (i / 64, i % 64);
+        let (big_x, big_y) = (lane % 5, lane / 5);
+        let (x, y) = ((big_x + 3 * big_y) % 5, big_x);
+        let src_lane = x + 5 * y;
+        let z = (nz + 64 - RHO[src_lane] as usize % 64) % 64;
+        out[i] = ((64 * src_lane + z) as u16, x as u8);
+        i += 1;
+    }
+    out
+}
+
+/// [`rho_pi_sources`], computed once.
+static RHO_PI: [(u16, u8); STATE_BITS] = rho_pi_sources();
+
+/// $`\theta`$, $`\rho`$ and $`\pi`$ on values, built in output order.
+fn linear_vals<E: Eval>(e: &E, a: &[Val<E::L>]) -> Vec<Val<E::L>> {
+    // column parities
+    let mut c = e.take_vals(5 * 64);
+    for x in 0..5 {
+        for z in 0..64 {
+            let mut p = a[64 * x + z];
+            for y in 1..5 {
+                p = e.add(p, a[64 * (x + 5 * y) + z]);
+            }
+            c.push(p);
+        }
+    }
+    // θ's column effects D[x][z]
+    let mut d = e.take_vals(5 * 64);
+    for x in 0..5 {
+        for z in 0..64 {
+            d.push(e.add(
+                c[64 * ((x + 4) % 5) + z],
+                c[64 * ((x + 1) % 5) + (z + 63) % 64],
+            ));
+        }
+    }
+    let mut out = e.take_vals(STATE_BITS);
+    out.extend(RHO_PI.iter().map(|&(src, x)| {
+        let src = src as usize;
+        e.add(a[src], d[64 * x as usize + src % 64])
+    }));
+    e.give_vals(c);
+    e.give_vals(d);
+    out
+}
+
+/// $`\chi`$ on values, for the first `bits` output bits (rows are within lanes of one plane).
+fn chi_vals<E: Eval>(e: &E, a: &[Val<E::L>], bits: usize) -> Vec<Val<E::L>> {
+    let mut out = e.take_vals(bits);
+    out.extend((0..bits).map(|i| {
+        let (lane, z) = (i / 64, i % 64);
+        let (x, y) = (lane % 5, lane / 5);
+        let b = a[64 * ((x + 1) % 5 + 5 * y) + z];
+        let c = a[64 * ((x + 2) % 5 + 5 * y) + z];
+        e.add(a[i], e.mul(e.not(b), c))
+    }));
+    out
+}
+
+/// $`\iota`$ of round `r` on values: the set bits of `RC[r]` in lane 0 are negated.
+fn iota_vals<E: Eval>(e: &E, a: &mut [Val<E::L>], r: usize) {
+    for z in 0..64 {
+        if (RC[r] >> z) & 1 == 1 && z < a.len() {
+            a[z] = e.not(a[z]);
+        }
+    }
+}
+
+/// $`\chi^{-1}`$ on values.
+fn chi_inverse_vals<E: Eval>(e: &E, b: &[Val<E::L>]) -> Vec<Val<E::L>> {
+    let mut out = e.take_vals(STATE_BITS);
+    out.extend((0..STATE_BITS).map(|i| {
+        let (lane, z) = (i / 64, i % 64);
+        let (x, y) = (lane % 5, lane / 5);
+        let r = |k: usize| b[64 * ((x + k) % 5 + 5 * y) + z];
+        let inner = e.add(r(2), e.mul(e.not(r(3)), r(4)));
+        e.add(r(0), e.mul(e.not(r(1)), inner))
+    }));
+    out
+}
+
+/// Round `r` on values, computing the first `bits` output bits.
+fn round_vals<E: Eval>(e: &E, a: &[Val<E::L>], r: usize, bits: usize) -> Vec<Val<E::L>> {
+    let l = linear_vals(e, a);
+    let mut out = chi_vals(e, &l, bits);
+    e.give_vals(l);
+    iota_vals(e, &mut out, r);
+    out
+}
+
+/// The constraints of a permutation under `layout`: `input` is the input state as values (any
+/// degree up to 1), and the committed states are the witness bits from `offset` on. Returns the
+/// first `output_bits` bits of the output state, of degree `layout.output_degree()`.
+pub fn constrain_permutation<E: Eval>(
+    e: &mut E,
+    layout: &Layout,
+    input: Vec<Val<E::L>>,
+    offset: usize,
+    output_bits: usize,
+) -> Vec<Val<E::L>> {
+    debug_assert!(layout.is_valid());
+    debug_assert_eq!(input.len(), STATE_BITS);
+    // every vector is taken from the evaluator and given back to it ([`Eval::take_vals`])
+    let mut state = input;
+    let mut r = 0;
+    for (k, &(f, b)) in layout.segments.iter().enumerate() {
+        let mut fwd = state;
+        for _ in 0..f {
+            let next = round_vals(e, &fwd, r, STATE_BITS);
+            e.give_vals(fwd);
+            fwd = next;
+            r += 1;
+        }
+        let mut committed = e.take_vals(STATE_BITS);
+        committed.extend((0..STATE_BITS).map(|i| e.bit(offset + STATE_BITS * k + i)));
+        if b == 0 {
+            for (x, y) in fwd.iter().zip(&committed) {
+                let c = e.add(*x, *y);
+                e.constrain_zero(c);
+            }
+        } else {
+            // π ρ θ of round r forward meets χ⁻¹ ι_r of the committed state
+            let meet = linear_vals(e, &fwd);
+            // the committed bits read again (a lookup), so that `committed` stays the next state
+            let mut back = e.take_vals(STATE_BITS);
+            back.extend((0..STATE_BITS).map(|i| e.bit(offset + STATE_BITS * k + i)));
+            iota_vals(e, &mut back, r);
+            let inverse = chi_inverse_vals(e, &back);
+            e.give_vals(back);
+            for (x, y) in meet.iter().zip(&inverse) {
+                let c = e.add(*x, *y);
+                e.constrain_zero(c);
+            }
+            e.give_vals(meet);
+            e.give_vals(inverse);
+            r += 1;
+        }
+        e.give_vals(fwd);
+        state = committed;
+    }
+    let finals = layout.final_rounds();
+    for j in 0..finals {
+        let bits = if j + 1 == finals {
+            output_bits
+        } else {
+            STATE_BITS
+        };
+        let next = round_vals(e, &state, r, bits);
+        e.give_vals(state);
+        state = next;
+        r += 1;
+    }
+    state.truncate(output_bits);
+    state
+}
+
+/// Where a byte of a SHAKE256 input comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Byte {
+    /// A public byte.
+    Public(u8),
+    /// The committed byte whose bits start at this witness bit.
+    Witness(usize),
+}
+
+/// The input state of a one-block SHAKE256 evaluation as values: the input bytes, the padding
+/// and the capacity, every value lifted to degree 1.
+pub fn shake256_input<E: Eval>(e: &E, input: &[Byte]) -> Vec<Val<E::L>> {
+    assert!(
+        input.len() < SHAKE256_RATE,
+        "one block holds at most 135 bytes"
+    );
+    let mut padding = [0u8; 200];
+    padding[input.len()] ^= 0x1f;
+    padding[SHAKE256_RATE - 1] ^= 0x80;
+    let mut state = e.take_vals(STATE_BITS);
+    state.extend((0..STATE_BITS).map(|i| {
+        let byte = i / 8;
+        let bit = i % 8;
+        match input.get(byte) {
+            Some(Byte::Witness(start)) => e.bit(start + bit),
+            Some(Byte::Public(v)) => e.lift(e.constant_bit((v >> bit) & 1), 1),
+            None => e.lift(e.constant_bit((padding[byte] >> bit) & 1), 1),
+        }
+    }));
+    state
+}
+
+#[cfg(test)]
+mod tests {
+    use rand::{Rng, SeedableRng, rngs::StdRng};
+    use shake::{
+        Shake256,
+        digest::{ExtendableOutput, Update, XofReader},
+    };
+
+    use super::*;
+
+    /// Keccak-f\[1600\] of RustCrypto's `keccak`.
+    fn f1600(s: &mut State) {
+        keccak::Keccak::new().with_f1600(|f| f(s));
+    }
+
+    #[test]
+    fn rounds_match_the_keccak_crate() {
+        let mut rng = StdRng::seed_from_u64(0x6b65_6363);
+        for _ in 0..20 {
+            let s: State = core::array::from_fn(|_| rng.r#gen());
+            let mut expected = s;
+            f1600(&mut expected);
+            let mut t = s;
+            for r in 0..ROUNDS {
+                t = round(&t, r);
+            }
+            assert_eq!(t, expected);
+        }
+    }
+
+    #[test]
+    fn chi_inverse_inverts_chi() {
+        let mut rng = StdRng::seed_from_u64(0x6368_6969);
+        for _ in 0..100 {
+            let s: State = core::array::from_fn(|_| rng.r#gen());
+            assert_eq!(chi_inverse(&chi(&s)), s);
+            assert_eq!(chi(&chi_inverse(&s)), s);
+        }
+    }
+
+    #[test]
+    fn one_block_is_shake256() {
+        for len in [0usize, 1, 40, 48, 56, 135] {
+            let input: Vec<u8> = (0..len as u8).map(|b| b.wrapping_mul(37)).collect();
+            let mut s = shake256_block(&input);
+            f1600(&mut s);
+            let mut expected = [0u8; 136];
+            let mut h = Shake256::default();
+            h.update(&input);
+            h.finalize_xof().read(&mut expected);
+            assert_eq!(&state_to_bytes(&s)[..136], &expected[..], "len {len}");
+        }
+    }
+
+    #[test]
+    fn layouts_are_valid_and_their_witness_is_the_permutation() {
+        for layout in [Layout::DEGREE_2, Layout::DEGREE_16] {
+            assert!(layout.is_valid());
+            let input = shake256_block(b"abc");
+            let (committed, out) = layout.witness(&input);
+            assert_eq!(committed.len(), layout.committed_states());
+            let mut expected = input;
+            f1600(&mut expected);
+            assert_eq!(out, expected);
+        }
+        assert_eq!(Layout::DEGREE_2.degree(), 2);
+        assert_eq!(Layout::DEGREE_16.degree(), 16);
+        assert_eq!(Layout::DEGREE_16.committed_bits(), 6400);
+    }
+}

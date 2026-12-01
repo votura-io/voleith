@@ -1,0 +1,156 @@
+//! Criterion benchmarks of the building blocks of `voleith`:
+//!
+//! ```text
+//! cargo bench -p voleith --bench voleith
+//! ```
+//!
+//! | group | id | what it measures |
+//! |---|---|---|
+//! | `field` | `mul/1024`, `mul_portable/1024` | 1024 independent products in GF(2¹²⁸), PMULL and portable |
+//! | `prg` | `leaf/2857` | one leaf expanded to 2857 bytes (a new AES key and 179 blocks) |
+//! | `vole` | `commit/<profile>`, `reconstruct/<profile>` | the VOLE commitment of 2857-byte rows (the length of an attestation) |
+//! | `vole` | `transpose/22856` | 22,856 columns of 128 rows to field elements |
+
+use std::hint::black_box;
+
+use criterion::{BenchmarkId, Criterion, Throughput};
+use rand::{Rng, SeedableRng, rngs::StdRng};
+use voleith::{
+    Gf128, Profile, bavc,
+    cs::{L4, ProverEval, VerifierEval},
+    gadgets::keccak::{Byte, Layout, constrain_permutation, shake256_input},
+    prg::Prg,
+    uhash::ZkHashKey,
+    vole,
+};
+
+fn field(c: &mut Criterion) {
+    let mut rng = StdRng::seed_from_u64(1);
+    let a: Vec<Gf128> = (0..1024).map(|_| Gf128(rng.r#gen())).collect();
+    let b: Vec<Gf128> = (0..1024).map(|_| Gf128(rng.r#gen())).collect();
+    let mut group = c.benchmark_group("field");
+    group.throughput(Throughput::Elements(1024));
+    group.bench_function("mul/1024", |bench| {
+        bench.iter(|| {
+            let mut acc = Gf128::ZERO;
+            for (x, y) in a.iter().zip(&b) {
+                acc += *x * *y;
+            }
+            black_box(acc)
+        })
+    });
+    group.bench_function("mul_chain/1024", |bench| {
+        bench.iter(|| {
+            let mut acc = Gf128::ONE;
+            for x in &a {
+                acc *= *x;
+            }
+            black_box(acc)
+        })
+    });
+    group.bench_function("mul_portable/1024", |bench| {
+        bench.iter(|| {
+            let mut acc = Gf128::ZERO;
+            for (x, y) in a.iter().zip(&b) {
+                acc += x.mul_portable(*y);
+            }
+            black_box(acc)
+        })
+    });
+    group.finish();
+}
+
+fn prg(c: &mut Criterion) {
+    let mut group = c.benchmark_group("prg");
+    let mut out = vec![0u8; 2857];
+    group.throughput(Throughput::Bytes(out.len() as u64));
+    group.bench_function("leaf/2857", |b| {
+        let mut sd = [1u8; 16];
+        b.iter(|| {
+            sd[0] = sd[0].wrapping_add(1);
+            Prg::new(&sd, &[2; 16], 0x8000_0001).read(&mut out);
+            black_box(out[0])
+        })
+    });
+    group.finish();
+}
+
+fn vole_layer(c: &mut Criterion) {
+    let lhat = 2857;
+    let mut group = c.benchmark_group("vole");
+    group.sample_size(10);
+    for profile in Profile::ALL {
+        let r = [7u8; 16];
+        let iv = [9u8; 16];
+        group.bench_with_input(
+            BenchmarkId::new("commit", profile.name()),
+            &profile,
+            |b, p| b.iter(|| vole::commit(p, &r, &iv, lhat)),
+        );
+        let vc = vole::commit(&profile, &r, &iv, lhat);
+        let chall = {
+            let mut ch = [0x5au8; 16];
+            for bit in profile.delta_bits()..128 {
+                ch[bit / 8] &= !(1 << (bit % 8));
+            }
+            ch
+        };
+        let i_delta = profile.decode_challenge(&chall);
+        if let Some(opening) = bavc::open(&profile, &vc.decom, &i_delta) {
+            let coms: Vec<[u8; 48]> = opening.coms.iter().map(|x| **x).collect();
+            let mut nodes: Vec<[u8; 16]> = opening.nodes.iter().map(|x| **x).collect();
+            nodes.resize(profile.t_open(), [0; 16]);
+            group.bench_with_input(
+                BenchmarkId::new("reconstruct", profile.name()),
+                &profile,
+                |b, p| b.iter(|| vole::reconstruct(p, &i_delta, &coms, &nodes, &vc.c, &iv, lhat)),
+            );
+        }
+        if profile == Profile::SMALL {
+            group.bench_function("transpose/22856", |b| {
+                b.iter(|| vole::transpose(&vc.v, 0, 22_856))
+            });
+        }
+    }
+    group.finish();
+}
+
+/// One permutation's constraints (degree-16 layout) at four points (the prover) and at one
+/// point (the verifier).
+fn keccak_gadget(c: &mut Criterion) {
+    let layout = Layout::DEGREE_16;
+    let bits = 320 + layout.committed_bits();
+    let mut rng = StdRng::seed_from_u64(2);
+    let v: Vec<Gf128> = (0..bits).map(|_| Gf128(rng.r#gen())).collect();
+    let w: Vec<u8> = (0..bits / 8).map(|_| rng.r#gen()).collect();
+    let key = ZkHashKey::new(&[3; 56]);
+    let input: Vec<Byte> = (0..40).map(|i| Byte::Witness(8 * i)).collect();
+    let mut group = c.benchmark_group("keccak");
+    group.bench_function("prover-pass/4-points", |b| {
+        b.iter(|| {
+            let x = L4([Gf128(0), Gf128(1), Gf128(2), Gf128(3)]);
+            let mut e = ProverEval::new(&v, &w, x, 16, key.start());
+            let state = shake256_input(&e, &input);
+            let out = constrain_permutation(&mut e, &layout, state, 320, 256);
+            black_box((out.len(), e.hashes()))
+        })
+    });
+    group.bench_function("verifier-pass/1-point", |b| {
+        b.iter(|| {
+            let mut e = VerifierEval::new(&v, Gf128(0x1234), 16, key.start());
+            let state = shake256_input(&e, &input);
+            let out = constrain_permutation(&mut e, &layout, state, 320, 256);
+            black_box((out.len(), e.hash()))
+        })
+    });
+    group.finish();
+}
+
+fn main() {
+    let mut c = Criterion::default().configure_from_args();
+    keccak_gadget(&mut c);
+    field(&mut c);
+    prg(&mut c);
+    vole_layer(&mut c);
+    c.final_summary();
+}
