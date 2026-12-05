@@ -69,6 +69,7 @@ pub const RHO: [u32; 25] = [
 pub type State = [u64; 25];
 
 /// $`\theta`$, $`\rho`$ and $`\pi`$: the linear layer of a round.
+#[inline]
 pub fn linear(a: &State) -> State {
     let mut c = [0u64; 5];
     for x in 0..5 {
@@ -87,6 +88,7 @@ pub fn linear(a: &State) -> State {
 }
 
 /// $`\chi`$.
+#[inline]
 pub fn chi(a: &State) -> State {
     let mut b = [0u64; 25];
     for y in 0..5 {
@@ -99,6 +101,7 @@ pub fn chi(a: &State) -> State {
 
 /// $`\chi^{-1}`$, row by row:
 /// $`a_i = b_i \oplus \neg b_{i+1} (b_{i+2} \oplus \neg b_{i+3} b_{i+4})`$.
+#[inline]
 pub fn chi_inverse(b: &State) -> State {
     let mut a = [0u64; 25];
     for y in 0..5 {
@@ -111,6 +114,7 @@ pub fn chi_inverse(b: &State) -> State {
 }
 
 /// Round `r`.
+#[inline]
 pub fn round(a: &State, r: usize) -> State {
     let mut b = chi(&linear(a));
     b[0] ^= RC[r];
@@ -220,6 +224,9 @@ impl Layout {
 
     /// The committed states of the permutation of `input`, in order (the witness of the
     /// constraints), and the output state.
+    ///
+    /// The states are as secret as `input`, and these vectors are not wiped when they are
+    /// dropped: [`Layout::write_witness`] writes the states into the witness without them.
     pub fn witness(&self, input: &State) -> (Vec<State>, State) {
         let mut s = *input;
         let mut r = 0;
@@ -237,7 +244,35 @@ impl Layout {
         }
         (committed, s)
     }
+
+    /// Writes the committed states of the permutation of `input` into `witness`, state `k` at
+    /// bit `offset + 1600 k` ([`write_state`], `offset` a multiple of 8): the witness of the
+    /// constraints, as [`Layout::witness`] gives it, without a copy on the heap. With the feature
+    /// `zeroize`, 4 KiB of stack below the caller's frame are overwritten afterwards, where the
+    /// rounds left copies of the states. `input` is the caller's to wipe.
+    pub fn write_witness(&self, input: &State, witness: &mut [u8], offset: usize) {
+        self.write_witness_inner(input, witness, offset);
+        side_channel_toolkit::wipe::wipe_stack_after::<WITNESS_STACK_WIPE>();
+    }
+
+    #[inline(never)]
+    fn write_witness_inner(&self, input: &State, witness: &mut [u8], offset: usize) {
+        let mut s = *input;
+        let mut r = 0;
+        for (k, &(f, b)) in self.segments.iter().enumerate() {
+            for _ in 0..(f + b) {
+                s = round(&s, r);
+                r += 1;
+            }
+            write_state(witness, offset + STATE_BITS * k, &s);
+        }
+        zeroize::Zeroize::zeroize(&mut s);
+    }
 }
+
+/// The bytes of stack that [`Layout::write_witness`] overwrites after the rounds, several times
+/// what it uses (`examples/stack_depth.rs`).
+const WITNESS_STACK_WIPE: usize = 4 * 1024;
 
 /// Packs the 1600 bits of a state into 200 bytes of a witness at bit offset `offset` (a
 /// multiple of 8).
@@ -347,6 +382,10 @@ fn round_vals<E: Eval>(e: &E, a: &[Val<E::L>], r: usize, bits: usize) -> Vec<Val
 /// The constraints of a permutation under `layout`: `input` is the input state as values (any
 /// degree up to 1), and the committed states are the witness bits from `offset` on. Returns the
 /// first `output_bits` bits of the output state, of degree `layout.output_degree()`.
+///
+/// `input` goes back to the evaluator here. The vector returned comes from the evaluator: give
+/// it back with [`Eval::give_vals`] once done with it, so that the prover wipes it
+/// ([`Eval::take_vals`]).
 pub fn constrain_permutation<E: Eval>(
     e: &mut E,
     layout: &Layout,
@@ -420,7 +459,8 @@ pub enum Byte {
 }
 
 /// The input state of a one-block SHAKE256 evaluation as values: the input bytes, the padding
-/// and the capacity, every value lifted to degree 1.
+/// and the capacity, every value lifted to degree 1. The vector comes from the evaluator:
+/// [`constrain_permutation`] gives it back.
 pub fn shake256_input<E: Eval>(e: &E, input: &[Byte]) -> Vec<Val<E::L>> {
     assert!(
         input.len() < SHAKE256_RATE,
@@ -510,5 +550,23 @@ mod tests {
         assert_eq!(Layout::DEGREE_2.degree(), 2);
         assert_eq!(Layout::DEGREE_16.degree(), 16);
         assert_eq!(Layout::DEGREE_16.committed_bits(), 6400);
+    }
+
+    /// `write_witness` writes what `witness` and `write_state` write, and nothing else.
+    #[test]
+    fn write_witness_writes_the_committed_states() {
+        for layout in [Layout::DEGREE_2, Layout::DEGREE_16] {
+            let input = shake256_block(b"the input of a permutation");
+            let offset = 24;
+            let bytes = offset / 8 + layout.committed_bits() / 8 + 5;
+            let mut expected = vec![0x3cu8; bytes];
+            let (committed, _) = layout.witness(&input);
+            for (k, s) in committed.iter().enumerate() {
+                write_state(&mut expected, offset + STATE_BITS * k, s);
+            }
+            let mut written = vec![0x3cu8; bytes];
+            layout.write_witness(&input, &mut written, offset);
+            assert_eq!(written, expected, "degree {}", layout.degree());
+        }
     }
 }

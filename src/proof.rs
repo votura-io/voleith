@@ -53,11 +53,12 @@ use crate::{
 };
 
 /// Phase timings on standard error when the environment variable `VOLEITH_TRACE` is set (a
-/// probe for the report, off by default, and then a check of one cached flag per phase).
+/// probe for the report, off by default, and then a check of one cached flag per phase). The
+/// clock is read only when the probe is on: on targets without one, such as
+/// wasm32-unknown-unknown, reading it panics.
 struct Trace {
-    on: bool,
-    start: std::time::Instant,
-    last: std::time::Instant,
+    /// The start of the proof or verification and of the current phase, when on.
+    clock: Option<(std::time::Instant, std::time::Instant)>,
     what: &'static str,
 }
 
@@ -65,26 +66,26 @@ impl Trace {
     fn new(what: &'static str) -> Self {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let on = *ON.get_or_init(|| std::env::var_os("VOLEITH_TRACE").is_some());
-        let now = std::time::Instant::now();
         Self {
-            on,
-            start: now,
-            last: now,
+            clock: on.then(|| {
+                let now = std::time::Instant::now();
+                (now, now)
+            }),
             what,
         }
     }
 
     fn phase(&mut self, name: &str) {
-        if self.on {
+        if let Some((_, last)) = &mut self.clock {
             let now = std::time::Instant::now();
-            eprintln!("[voleith {}] {name}: {:?}", self.what, now - self.last);
-            self.last = now;
+            eprintln!("[voleith {}] {name}: {:?}", self.what, now - *last);
+            *last = now;
         }
     }
 
     fn done(&self) {
-        if self.on {
-            eprintln!("[voleith {}] total: {:?}", self.what, self.start.elapsed());
+        if let Some((start, _)) = self.clock {
+            eprintln!("[voleith {}] total: {:?}", self.what, start.elapsed());
         }
     }
 }
@@ -290,9 +291,12 @@ pub fn prove<S: Statement, R: RngCore + CryptoRng + ?Sized>(
 
 /// The bytes of stack that [`prove`] overwrites after the proof: the key schedules of the PRGs of
 /// the tree and of the leaves, and the other copies of secrets that the prover's frames held
-/// (`side_channel_toolkit::wipe::wipe_stack`). About 1.5 times what a proof uses in an optimized build, at most
-/// 9.8 KiB on x86-64 Linux and 11 KiB on AArch64 macOS (rustc 1.100, 2026-11-27, measured as for
-/// quadric-uov's signing). A larger wipe would only cost stack, which a thread that proves then needs.
+/// (`side_channel_toolkit::wipe::wipe_stack`). About twice what a proof of the statements of the
+/// tests uses in an optimized build: at most 8,632 bytes on x86-64 Linux (rustc 1.100.0) and 8,152
+/// on AArch64 macOS (rustc 1.100.1), measured on 2026-12-04 by `examples/stack_depth.rs`, which
+/// also checks that no byte with data is left in the wiped area after a proof. The code of a
+/// statement's constraints runs inside the proof and counts toward it. A larger wipe would only
+/// cost stack, which a thread that proves then needs.
 const PROVER_STACK_WIPE: usize = 16 * 1024;
 
 /// [`prove`] without the checks of the witness: a cheating prover, for the tests that a proof of

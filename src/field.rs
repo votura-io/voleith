@@ -9,14 +9,30 @@
 //! $`\mathrm{ToField}(b) = \sum \mathrm{bit}_i(b) x^i`$ with bit `i` of byte `i / 8` at position
 //! `i % 8`.
 //!
-//! Multiplication uses PMULL on AArch64 with the `aes` target feature (every Apple target),
-//! PCLMULQDQ on x86-64 where the processor has it (detected at run time unless the target has it),
-//! and a constant-time portable carry-less multiplication elsewhere. They are tested equal.
+//! Multiplication uses PMULL on AArch64 and PCLMULQDQ on x86-64 where the processor has them
+//! (detected at run time, unless the target has them, as every Apple target has PMULL), and a
+//! constant-time portable carry-less multiplication elsewhere, or everywhere with `--cfg
+//! voleith_portable`. They are tested equal, and [`backend`] names the one that runs.
 
 use core::{
     fmt,
     ops::{Add, AddAssign, Mul, MulAssign, Sub, SubAssign},
 };
+
+/// The carry-less multiplication that this build runs on this processor: `"pmull"`,
+/// `"pclmulqdq"` or `"portable"`.
+pub fn backend() -> &'static str {
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+    if fast::clmul64(1, 1).is_some() {
+        return fast::NAME;
+    }
+    "portable"
+}
+
+#[cfg(target_arch = "x86_64")]
+use pclmul as fast;
+#[cfg(target_arch = "aarch64")]
+use pmull as fast;
 
 /// An element of $`\mathrm{GF}(2^{128})`$.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, zeroize::Zeroize)]
@@ -177,27 +193,12 @@ impl Mul for Gf128 {
     type Output = Self;
     #[inline(always)]
     fn mul(self, rhs: Self) -> Self {
-        #[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
-        {
-            Self(pmull::mul(self.0, rhs.0))
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        if let Some(product) = fast::mul(self.0, rhs.0) {
+            return Self(product);
         }
-        #[cfg(target_arch = "x86_64")]
-        {
-            if pclmul::available() {
-                // SAFETY: PCLMULQDQ was detected.
-                return Self(unsafe { pclmul::mul(self.0, rhs.0) });
-            }
-            let (lo, hi) = portable::clmul128(self.0, rhs.0);
-            Self(reduce(lo, hi))
-        }
-        #[cfg(not(any(
-            all(target_arch = "aarch64", target_feature = "aes"),
-            target_arch = "x86_64"
-        )))]
-        {
-            let (lo, hi) = clmul128(self.0, rhs.0);
-            Self(reduce(lo, hi))
-        }
+        let (lo, hi) = portable::clmul128(self.0, rhs.0);
+        Self(reduce(lo, hi))
     }
 }
 
@@ -227,25 +228,11 @@ const fn reduce(lo: u128, hi: u128) -> u128 {
 /// The 256-bit carry-less product of two 128-bit polynomials, as `(lo, hi)`.
 #[inline(always)]
 pub(crate) fn clmul128(a: u128, b: u128) -> (u128, u128) {
-    #[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
-    {
-        pmull::clmul128(a, b)
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+    if let Some(product) = fast::clmul128(a, b) {
+        return product;
     }
-    #[cfg(target_arch = "x86_64")]
-    {
-        if pclmul::available() {
-            // SAFETY: PCLMULQDQ was detected.
-            return unsafe { pclmul::clmul128(a, b) };
-        }
-        portable::clmul128(a, b)
-    }
-    #[cfg(not(any(
-        all(target_arch = "aarch64", target_feature = "aes"),
-        target_arch = "x86_64"
-    )))]
-    {
-        portable::clmul128(a, b)
-    }
+    portable::clmul128(a, b)
 }
 
 /// Karatsuba over 64-bit halves:
@@ -260,72 +247,136 @@ fn karatsuba(clmul64: impl Fn(u64, u64) -> u128, a: u128, b: u128) -> (u128, u12
     (lo ^ (mid << 64), hi ^ (mid >> 64))
 }
 
-#[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
+/// The products with PMULL on AArch64, the instruction of the target feature `aes`: used directly
+/// where the target has it (every Apple target), and elsewhere where the processor has it
+/// (detected at run time, as on Linux, whose AArch64 target does not assume it). Each product is
+/// `None` without PMULL, or with `--cfg voleith_portable`.
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
 mod pmull {
     use core::arch::aarch64::{
         uint64x2_t, vdupq_n_u64, veorq_u64, vextq_u64, vgetq_lane_u64, vmull_p64,
         vreinterpretq_u64_p128,
     };
 
-    /// `vmull_p64`: the 128-bit carry-less product of two 64-bit polynomials.
+    /// The name of the backend ([`super::backend`]).
+    pub(super) const NAME: &str = "pmull";
+
+    /// Whether PMULL is available (std caches the detection).
     #[inline(always)]
-    pub(super) fn clmul64(a: u64, b: u64) -> u128 {
-        // SAFETY: the `aes` target feature (PMULL) is enabled (cfg of this module).
-        unsafe { vmull_p64(a, b) }
+    fn available() -> bool {
+        !cfg!(voleith_portable)
+            && (cfg!(target_feature = "aes") || std::arch::is_aarch64_feature_detected!("aes"))
     }
 
+    /// The 128-bit carry-less product of two 64-bit polynomials.
     #[inline(always)]
-    pub(super) fn clmul128(a: u128, b: u128) -> (u128, u128) {
-        super::karatsuba(clmul64, a, b)
+    pub(super) fn clmul64(a: u64, b: u64) -> Option<u128> {
+        // SAFETY: PMULL is available.
+        available().then(|| unsafe { clmul64_tf(a, b) })
+    }
+
+    /// The 256-bit carry-less product of two 128-bit polynomials, as `(lo, hi)`.
+    #[inline(always)]
+    pub(super) fn clmul128(a: u128, b: u128) -> Option<(u128, u128)> {
+        // SAFETY: PMULL is available.
+        available().then(|| unsafe { clmul128_tf(a, b) })
+    }
+
+    /// $`a \cdot b`$ in $`\mathrm{GF}(2^{128})`$.
+    #[inline(always)]
+    pub(super) fn mul(a: u128, b: u128) -> Option<u128> {
+        // SAFETY: PMULL is available.
+        available().then(|| unsafe { mul_tf(a, b) })
+    }
+
+    /// `vmull_p64`: the 128-bit carry-less product of two 64-bit polynomials.
+    #[inline]
+    #[target_feature(enable = "aes")]
+    fn clmul64_tf(a: u64, b: u64) -> u128 {
+        vmull_p64(a, b)
+    }
+
+    /// Karatsuba over two halves.
+    #[inline]
+    #[target_feature(enable = "aes")]
+    fn clmul128_tf(a: u128, b: u128) -> (u128, u128) {
+        super::karatsuba(|x, y| clmul64_tf(x, y), a, b)
     }
 
     /// $`a \cdot b`$ in $`\mathrm{GF}(2^{128})`$ in vector registers: four PMULL for the schoolbook
     /// product (faster here than Karatsuba, whose cross term needs scalar XORs), two for the
     /// reduction by $`x^{128} \equiv \mathtt{0x87}`$ (fold the top 64 bits, then the next 64).
-    #[inline(always)]
-    pub(super) fn mul(a: u128, b: u128) -> u128 {
-        // SAFETY: the `aes` target feature (PMULL) and NEON are enabled (cfg of this module).
-        unsafe {
-            let (a0, a1) = (a as u64, (a >> 64) as u64);
-            let (b0, b1) = (b as u64, (b >> 64) as u64);
-            let lo: uint64x2_t = vreinterpretq_u64_p128(vmull_p64(a0, b0));
-            let hi: uint64x2_t = vreinterpretq_u64_p128(vmull_p64(a1, b1));
-            let mid = veorq_u64(
-                vreinterpretq_u64_p128(vmull_p64(a0, b1)),
-                vreinterpretq_u64_p128(vmull_p64(a1, b0)),
-            );
-            let zero = vdupq_n_u64(0);
-            // lo += mid · x⁶⁴, hi += mid / x⁶⁴
-            let lo = veorq_u64(lo, vextq_u64::<1>(zero, mid));
-            let hi = veorq_u64(hi, vextq_u64::<1>(mid, zero));
-            // the 256-bit value is lo + x¹²⁸ (h0 + x⁶⁴ h1): fold h1 · x¹⁹² ≡ (h1 · 0x87) x⁶⁴
-            let t = vreinterpretq_u64_p128(vmull_p64(vgetq_lane_u64::<1>(hi), 0x87));
-            let lo = veorq_u64(lo, vextq_u64::<1>(zero, t));
-            let h0 = vgetq_lane_u64::<0>(hi) ^ vgetq_lane_u64::<1>(t);
-            // then h0 · x¹²⁸ ≡ h0 · 0x87
-            let t = vreinterpretq_u64_p128(vmull_p64(h0, 0x87));
-            let r = veorq_u64(lo, t);
-            (vgetq_lane_u64::<0>(r) as u128) | ((vgetq_lane_u64::<1>(r) as u128) << 64)
-        }
+    #[inline]
+    #[target_feature(enable = "aes")]
+    fn mul_tf(a: u128, b: u128) -> u128 {
+        let (a0, a1) = (a as u64, (a >> 64) as u64);
+        let (b0, b1) = (b as u64, (b >> 64) as u64);
+        let lo: uint64x2_t = vreinterpretq_u64_p128(vmull_p64(a0, b0));
+        let hi: uint64x2_t = vreinterpretq_u64_p128(vmull_p64(a1, b1));
+        let mid = veorq_u64(
+            vreinterpretq_u64_p128(vmull_p64(a0, b1)),
+            vreinterpretq_u64_p128(vmull_p64(a1, b0)),
+        );
+        let zero = vdupq_n_u64(0);
+        // lo += mid · x⁶⁴, hi += mid / x⁶⁴
+        let lo = veorq_u64(lo, vextq_u64::<1>(zero, mid));
+        let hi = veorq_u64(hi, vextq_u64::<1>(mid, zero));
+        // the 256-bit value is lo + x¹²⁸ (h0 + x⁶⁴ h1): fold h1 · x¹⁹² ≡ (h1 · 0x87) x⁶⁴
+        let t = vreinterpretq_u64_p128(vmull_p64(vgetq_lane_u64::<1>(hi), 0x87));
+        let lo = veorq_u64(lo, vextq_u64::<1>(zero, t));
+        let h0 = vgetq_lane_u64::<0>(hi) ^ vgetq_lane_u64::<1>(t);
+        // then h0 · x¹²⁸ ≡ h0 · 0x87
+        let t = vreinterpretq_u64_p128(vmull_p64(h0, 0x87));
+        let r = veorq_u64(lo, t);
+        (vgetq_lane_u64::<0>(r) as u128) | ((vgetq_lane_u64::<1>(r) as u128) << 64)
     }
 }
 
 /// The products with PCLMULQDQ on x86-64, as those of `pmull`: the instruction multiplies two
-/// 64-bit polynomials in registers, and the code around it has no branch on the data.
+/// 64-bit polynomials in registers, and the code around it has no branch on the data. Each
+/// product is `None` where the processor lacks PCLMULQDQ, or with `--cfg voleith_portable`.
 #[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
 mod pclmul {
     use core::arch::x86_64::{__m128i, _mm_clmulepi64_si128, _mm_set_epi64x};
 
+    /// The name of the backend ([`super::backend`]).
+    pub(super) const NAME: &str = "pclmulqdq";
+
     /// Whether PCLMULQDQ is available (std caches the detection).
     #[inline(always)]
-    pub(super) fn available() -> bool {
-        cfg!(target_feature = "pclmulqdq") || std::arch::is_x86_feature_detected!("pclmulqdq")
+    fn available() -> bool {
+        !cfg!(voleith_portable)
+            && (cfg!(target_feature = "pclmulqdq")
+                || std::arch::is_x86_feature_detected!("pclmulqdq"))
+    }
+
+    /// The 128-bit carry-less product of two 64-bit polynomials.
+    #[inline(always)]
+    pub(super) fn clmul64(a: u64, b: u64) -> Option<u128> {
+        // SAFETY: PCLMULQDQ is available.
+        available().then(|| unsafe { clmul64_tf(a, b) })
+    }
+
+    /// The 256-bit carry-less product of two 128-bit polynomials, as `(lo, hi)`.
+    #[inline(always)]
+    pub(super) fn clmul128(a: u128, b: u128) -> Option<(u128, u128)> {
+        // SAFETY: PCLMULQDQ is available.
+        available().then(|| unsafe { clmul128_tf(a, b) })
+    }
+
+    /// $`a \cdot b`$ in $`\mathrm{GF}(2^{128})`$.
+    #[inline(always)]
+    pub(super) fn mul(a: u128, b: u128) -> Option<u128> {
+        // SAFETY: PCLMULQDQ is available.
+        available().then(|| unsafe { mul_tf(a, b) })
     }
 
     /// The 128-bit carry-less product of two 64-bit polynomials.
     #[inline]
     #[target_feature(enable = "pclmulqdq")]
-    fn clmul64(a: u64, b: u64) -> u128 {
+    fn clmul64_tf(a: u64, b: u64) -> u128 {
         let r =
             _mm_clmulepi64_si128::<0x00>(_mm_set_epi64x(0, a as i64), _mm_set_epi64x(0, b as i64));
         // SAFETY: `__m128i` and `u128` have the same size, and every bit pattern is a valid `u128`
@@ -333,49 +384,33 @@ mod pclmul {
         unsafe { core::mem::transmute::<__m128i, u128>(r) }
     }
 
-    /// [`clmul64`] for code without the target feature.
-    ///
-    /// # Safety
-    /// PCLMULQDQ must be available.
-    #[inline]
-    pub(super) unsafe fn clmul64_detected(a: u64, b: u64) -> u128 {
-        // SAFETY: the caller checked PCLMULQDQ.
-        unsafe { clmul64(a, b) }
-    }
-
     /// Karatsuba over two halves.
-    ///
-    /// # Safety
-    /// PCLMULQDQ must be available.
     #[inline]
     #[target_feature(enable = "pclmulqdq")]
-    pub(super) unsafe fn clmul128(a: u128, b: u128) -> (u128, u128) {
-        super::karatsuba(|x, y| clmul64(x, y), a, b)
+    fn clmul128_tf(a: u128, b: u128) -> (u128, u128) {
+        super::karatsuba(|x, y| clmul64_tf(x, y), a, b)
     }
 
     /// $`a \cdot b`$ in $`\mathrm{GF}(2^{128})`$: four products for the schoolbook product, two
     /// for the reduction by $`x^{128} \equiv \mathtt{0x87}`$ (fold the top 64 bits, then the next
     /// 64), as `pmull::mul`.
-    ///
-    /// # Safety
-    /// PCLMULQDQ must be available.
     #[inline]
     #[target_feature(enable = "pclmulqdq")]
-    pub(super) unsafe fn mul(a: u128, b: u128) -> u128 {
+    fn mul_tf(a: u128, b: u128) -> u128 {
         let (a0, a1) = (a as u64, (a >> 64) as u64);
         let (b0, b1) = (b as u64, (b >> 64) as u64);
-        let lo = clmul64(a0, b0);
-        let hi = clmul64(a1, b1);
-        let mid = clmul64(a0, b1) ^ clmul64(a1, b0);
+        let lo = clmul64_tf(a0, b0);
+        let hi = clmul64_tf(a1, b1);
+        let mid = clmul64_tf(a0, b1) ^ clmul64_tf(a1, b0);
         // lo += mid · x⁶⁴, hi += mid / x⁶⁴
         let lo = lo ^ (mid << 64);
         let hi = hi ^ (mid >> 64);
         // the 256-bit value is lo + x¹²⁸ (h0 + x⁶⁴ h1): fold h1 · x¹⁹² ≡ (h1 · 0x87) x⁶⁴
-        let t = clmul64((hi >> 64) as u64, 0x87);
+        let t = clmul64_tf((hi >> 64) as u64, 0x87);
         let lo = lo ^ (t << 64);
         let h0 = (hi as u64) ^ ((t >> 64) as u64);
         // then h0 · x¹²⁸ ≡ h0 · 0x87
-        lo ^ clmul64(h0, 0x87)
+        lo ^ clmul64_tf(h0, 0x87)
     }
 }
 
@@ -454,19 +489,9 @@ impl Mul for Gf64 {
     type Output = Self;
     #[inline(always)]
     fn mul(self, rhs: Self) -> Self {
-        #[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
-        let p = pmull::clmul64(self.0, rhs.0);
-        #[cfg(target_arch = "x86_64")]
-        let p = if pclmul::available() {
-            // SAFETY: PCLMULQDQ was detected.
-            unsafe { pclmul::clmul64_detected(self.0, rhs.0) }
-        } else {
-            portable::clmul64(self.0, rhs.0)
-        };
-        #[cfg(not(any(
-            all(target_arch = "aarch64", target_feature = "aes"),
-            target_arch = "x86_64"
-        )))]
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        let p = fast::clmul64(self.0, rhs.0).unwrap_or_else(|| portable::clmul64(self.0, rhs.0));
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         let p = portable::clmul64(self.0, rhs.0);
         // x⁶⁴ ≡ x⁴ + x³ + x + 1 (0x1b), and the shifted-out bits (at most 4) are folded in again
         let (lo, hi) = (p as u64, (p >> 64) as u64);

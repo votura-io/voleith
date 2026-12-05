@@ -40,6 +40,8 @@ impl Statement for Preimage {
             let c = e.add(*v, bit);
             e.constrain_zero(c);
         }
+        // back to the evaluator, which wipes the prover's values (`Eval::take_vals`)
+        e.give_vals(out);
     }
 }
 

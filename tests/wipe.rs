@@ -1,0 +1,281 @@
+//! The wiping of the prover's evaluators and of the VOLE commitment, checked by an allocator that
+//! inspects every block that comes back to it while a test watches.
+//!
+//! An evaluation of the prover ([`CheckEval`], and [`ProverEval`] at four points and at one) of
+//! each statement of `common`, which give back the vectors that they take and that the gadgets
+//! return, hands nothing back to the allocator with data in it with the feature `zeroize`, and
+//! does without it. A statement that drops a gadget's output instead shows that the inspection
+//! sees such a block. The VOLE commitment frees no secret while it works, and its drop wipes `u`,
+//! the rows of `V` and the node keys.
+
+// The allocator that inspects freed blocks is unsafe code, which this test alone needs.
+#![allow(unsafe_code)]
+
+mod common;
+
+use std::{
+    alloc::{GlobalAlloc, Layout as AllocLayout, System},
+    cell::Cell,
+};
+
+use common::{
+    ByteProducts, Preimage, Products, ShakeRng, UovCircuit, UovEquation, UovFixture, X_BYTES,
+};
+use voleith::{
+    Eval, Gf128, Profile, Statement,
+    cs::{CheckEval, L4, Lanes, ProverEval},
+    gadgets::keccak::{Byte, Layout, constrain_permutation, shake256_input},
+    uhash::ZkHashKey,
+    vole,
+};
+
+/// What the inspection saw on this thread while it watched.
+#[derive(Clone, Copy, Debug)]
+struct Freed {
+    /// Blocks freed.
+    blocks: usize,
+    /// Blocks freed with a byte that is not zero.
+    dirty: usize,
+    /// The sizes of the first dirty blocks.
+    dirty_sizes: [usize; 8],
+}
+
+const NOTHING: Freed = Freed {
+    blocks: 0,
+    dirty: 0,
+    dirty_sizes: [0; 8],
+};
+
+/// What became of a block watched by its address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Block {
+    NotFreed,
+    Zero,
+    NotZero,
+}
+
+thread_local! {
+    /// Whether this thread's frees are inspected. Each test runs on a thread of its own.
+    static WATCHING: Cell<bool> = const { Cell::new(false) };
+    static FREED: Cell<Freed> = const { Cell::new(NOTHING) };
+    /// Blocks watched by their address, and what became of them.
+    static TARGETS: Cell<[(usize, Block); 3]> = const { Cell::new([(0, Block::NotFreed); 3]) };
+}
+
+/// The system allocator, which inspects each block freed on a watching thread before it frees it.
+struct Inspect;
+
+// SAFETY: every call goes to the system allocator unchanged, and `dealloc` only reads the block
+// that it is given before it frees it. Reallocations go through `alloc` and `dealloc` (the
+// default `realloc`), so that the old block of a vector that grows is inspected too.
+unsafe impl GlobalAlloc for Inspect {
+    unsafe fn alloc(&self, layout: AllocLayout) -> *mut u8 {
+        // SAFETY: the caller's promises, passed on.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: AllocLayout) {
+        if WATCHING.try_with(Cell::get).unwrap_or(false) {
+            // SAFETY: the block is allocated and `layout.size()` bytes long until it is freed
+            // below. Its bytes are read as the allocator gets them back, spare capacity included.
+            let bytes = unsafe { core::slice::from_raw_parts(ptr, layout.size()) };
+            let dirty = bytes.iter().any(|&b| b != 0);
+            let _ = FREED.try_with(|freed| {
+                let mut f = freed.get();
+                f.blocks += 1;
+                if dirty {
+                    if let Some(size) = f.dirty_sizes.get_mut(f.dirty) {
+                        *size = layout.size();
+                    }
+                    f.dirty += 1;
+                }
+                freed.set(f);
+            });
+            let _ = TARGETS.try_with(|targets| {
+                let mut t = targets.get();
+                for (address, block) in &mut t {
+                    if *address == ptr as usize {
+                        *block = if dirty { Block::NotZero } else { Block::Zero };
+                    }
+                }
+                targets.set(t);
+            });
+        }
+        // SAFETY: the caller's promises, passed on.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Inspect = Inspect;
+
+/// Runs `f` with this thread's frees inspected.
+fn watch(f: impl FnOnce()) -> Freed {
+    FREED.set(NOTHING);
+    WATCHING.set(true);
+    f();
+    WATCHING.set(false);
+    FREED.get()
+}
+
+/// Runs `f` with this thread's frees inspected, and tells what became of the blocks at
+/// `addresses`.
+fn watch_blocks(addresses: [usize; 3], f: impl FnOnce()) -> [Block; 3] {
+    TARGETS.set(addresses.map(|a| (a, Block::NotFreed)));
+    watch(f);
+    TARGETS.get().map(|(_, block)| block)
+}
+
+/// Tags for the witness bits, none of them zero.
+fn tags(n: usize) -> Vec<Gf128> {
+    (0..n as u128)
+        .map(|i| Gf128(0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c834 ^ i))
+        .collect()
+}
+
+/// One evaluation of `st` by the prover at the points `x`, watched.
+fn prover_pass<S: Statement, L: Lanes>(st: &S, w: &[u8], x: L) -> Freed {
+    let prepared = st.prepare(&[7; 56]);
+    let v = tags(st.witness_bits());
+    let key = ZkHashKey::new(&[3; 56]);
+    watch(|| {
+        let mut e = ProverEval::new(&v, w, x, st.degree() as u32, key.start());
+        st.constraints(&prepared, &mut e);
+        drop(e.hashes());
+    })
+}
+
+/// The plain check of `st` on `w`, watched.
+fn plain_check<S: Statement>(st: &S, w: &[u8]) -> Freed {
+    let prepared = st.prepare(&[7; 56]);
+    watch(|| {
+        let mut e = CheckEval::new(w, st.degree() as u32);
+        st.constraints(&prepared, &mut e);
+        assert_eq!(e.first_failure(), None, "a satisfying witness");
+    })
+}
+
+/// Every evaluation of the prover frees nothing with data in it with the feature `zeroize`, and
+/// something without it.
+fn evaluations_of<S: Statement>(name: &str, st: &S, w: &[u8]) {
+    let four = L4([Gf128(0), Gf128(1), Gf128(2), Gf128(3)]);
+    for (what, freed) in [
+        ("the plain check", plain_check(st, w)),
+        ("the prover at four points", prover_pass(st, w, four)),
+        ("the prover at one point", prover_pass(st, w, Gf128(5))),
+    ] {
+        assert!(freed.blocks > 0, "{name}, {what}: nothing freed");
+        if cfg!(feature = "zeroize") {
+            assert_eq!(freed.dirty, 0, "{name}, {what}: {freed:?}");
+        } else {
+            assert!(freed.dirty > 0, "{name}, {what}: {freed:?}");
+        }
+    }
+}
+
+#[test]
+fn evaluations_free_nothing_with_data() {
+    let st = Products {
+        degree: 16,
+        groups: 7,
+    };
+    let w = st.witness(&mut ShakeRng::new("wipe products"));
+    evaluations_of("products", &st, &w);
+    let st = ByteProducts { n: 20 };
+    let w = st.witness(&mut ShakeRng::new("wipe byte products"));
+    evaluations_of("byte products", &st, &w);
+    let x = ShakeRng::new("wipe preimage").bytes::<X_BYTES>();
+    for layout in [Layout::DEGREE_2, Layout::DEGREE_16] {
+        let (st, w) = Preimage::new(layout, &x);
+        evaluations_of("shake256 preimage", &st, &w);
+    }
+    let f = UovFixture::new("wipe uov");
+    let (st, w) = UovEquation::new(&f);
+    evaluations_of("uov equation", &st, &w);
+    for layout in [Layout::DEGREE_2, Layout::DEGREE_16] {
+        let (st, w) = UovCircuit::new(&f, layout);
+        evaluations_of("uov circuit", &st, &w);
+    }
+}
+
+/// [`Preimage`], but its constraints drop the output of the permutation instead of giving it back.
+struct Careless(Preimage);
+
+impl Statement for Careless {
+    type Prepared = ();
+
+    fn witness_bits(&self) -> usize {
+        self.0.witness_bits()
+    }
+
+    fn degree(&self) -> usize {
+        self.0.degree()
+    }
+
+    fn write_public(&self, out: &mut Vec<u8>) {
+        self.0.write_public(out);
+    }
+
+    fn prepare(&self, _c: &[u8; 56]) {}
+
+    fn constraints<E: Eval>(&self, _: &(), e: &mut E) {
+        let input: [Byte; X_BYTES] = core::array::from_fn(|i| Byte::Witness(8 * i));
+        let state = shake256_input(e, &input);
+        let out = constrain_permutation(e, &self.0.layout, state, 8 * X_BYTES, 256);
+        for (i, v) in out.iter().enumerate() {
+            let bit = e.constant_bit((self.0.y[i / 8] >> (i % 8)) & 1);
+            let c = e.add(*v, bit);
+            e.constrain_zero(c);
+        }
+    }
+}
+
+/// The control: a gadget's output that the statement drops goes back with the prover's values in
+/// it, and the inspection sees it, also with the feature `zeroize`.
+#[test]
+fn a_dropped_gadget_output_is_seen() {
+    let x = ShakeRng::new("wipe careless").bytes::<X_BYTES>();
+    let (st, w) = Preimage::new(Layout::DEGREE_16, &x);
+    let st = Careless(st);
+    let four = L4([Gf128(0), Gf128(1), Gf128(2), Gf128(3)]);
+    let freed = prover_pass(&st, &w, four);
+    if cfg!(feature = "zeroize") {
+        assert_eq!(freed.dirty, 1, "{freed:?}");
+    } else {
+        assert!(freed.dirty > 1, "{freed:?}");
+    }
+}
+
+/// While it works, the VOLE commitment frees the seeds of the leaves, the partial sums and the
+/// `u_i`, all wiped, and the universal-hash keys of the leaf commitments, which are public.
+/// Dropped, it wipes `u`, the rows of `V` and the node keys.
+#[test]
+fn the_vole_commitment_frees_no_secret() {
+    let zeroize = cfg!(feature = "zeroize");
+    for profile in Profile::ALL {
+        let lhat_bytes = 1_500;
+        let mut commitment = None;
+        let during = watch(|| {
+            commitment = Some(vole::commit(&profile, &[0x11; 16], &[0x22; 16], lhat_bytes));
+        });
+        let vc = commitment.expect("a commitment");
+        if zeroize {
+            assert_eq!(during.dirty, 1, "{}: {during:?}", profile.name());
+            assert_eq!(
+                during.dirty_sizes[0],
+                profile.tau() * 48,
+                "the keys of LeafHash"
+            );
+        } else {
+            assert!(during.dirty > 1, "{}: {during:?}", profile.name());
+        }
+        let blocks = [
+            vc.u.as_ptr() as usize,
+            vc.v.row(0).as_ptr() as usize,
+            vc.decom.parts().0.as_ptr() as usize,
+        ];
+        let after = watch_blocks(blocks, || drop(vc));
+        let expected = if zeroize { Block::Zero } else { Block::NotZero };
+        assert_eq!(after, [expected; 3], "u, V, keys: {}", profile.name());
+    }
+}

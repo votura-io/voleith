@@ -10,27 +10,29 @@
 //! CTGRIND_REQUIRED=1 valgrind --error-exitcode=1 --track-origins=yes <the binary that cargo names>
 //! ```
 //!
-//! It proves knowledge of a SHAKE256 preimage under both layouts of the gadget (degree 2 and 16)
-//! and both profiles, makes each proof public as a verifier receives it and verifies it, and has
-//! the prover refuse a false witness. Without the feature `ctgrind`, or outside Valgrind, it runs
-//! the same operations and checks nothing, and fails if `CTGRIND_REQUIRED=1`.
+//! With `RUSTFLAGS='--cfg voleith_portable --cfg aes_backend="soft"'` the same check runs on the
+//! portable carry-less multiplication and the software AES of the `aes` crate, which processors
+//! without PCLMULQDQ, PMULL or the AES instructions run. With `VOLEITH_BACKEND` set to `pmull`,
+//! `pclmulqdq` or `portable`, the check fails unless that is the product it runs.
+//!
+//! It proves, under both profiles, products of bits at the degrees 3 and 5 (passes of four points
+//! and of one), products in the embedded GF(2⁸), a SHAKE256 preimage under both layouts of the
+//! gadget (degree 2 and 16), the UOV equation, and the UOV verification circuit under both layouts
+//! (statements of `tests/common`), makes each proof public as a verifier receives it and verifies
+//! it, and has the prover refuse false witnesses. Without the feature `ctgrind`, or outside
+//! Valgrind, it runs the same operations and checks nothing, and fails if `CTGRIND_REQUIRED=1`.
 
-use rand::{CryptoRng, RngCore, SeedableRng, rngs::StdRng};
-use shake::{
-    Shake256,
-    digest::{ExtendableOutput, Update, XofReader},
+mod common;
+
+use common::{
+    ByteProducts, Preimage, Products, ShakeRng, UovCircuit, UovEquation, UovFixture, X_BYTES,
 };
+use rand_core::{CryptoRng, RngCore};
 use side_channel_toolkit::ctgrind::{public, running_on_valgrind, secret};
-use voleith::{
-    Eval, Profile, Statement,
-    gadgets::keccak::{
-        Byte, Layout, constrain_permutation, shake256_block, shake256_input, write_state,
-    },
-    prove, verify,
-};
+use voleith::{Profile, Statement, field, gadgets::keccak::Layout, prove, verify};
 
 /// A random number generator whose every output is secret.
-struct SecretRng(StdRng);
+struct SecretRng(ShakeRng);
 
 impl RngCore for SecretRng {
     fn next_u32(&mut self) -> u32 {
@@ -50,7 +52,7 @@ impl RngCore for SecretRng {
         secret(dest);
     }
 
-    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand::Error> {
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
         self.fill_bytes(dest);
         Ok(())
     }
@@ -58,45 +60,44 @@ impl RngCore for SecretRng {
 
 impl CryptoRng for SecretRng {}
 
-/// Knowledge of a 40-byte preimage of a 32-byte SHAKE256 output.
-struct Preimage {
-    layout: Layout,
-    y: [u8; 32],
-}
-
-impl Statement for Preimage {
-    type Prepared = ();
-
-    fn witness_bits(&self) -> usize {
-        320 + self.layout.committed_bits()
-    }
-
-    fn degree(&self) -> usize {
-        self.layout.degree()
-    }
-
-    fn write_public(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.y);
-    }
-
-    fn prepare(&self, _: &[u8; 56]) {}
-
-    fn constraints<E: Eval>(&self, _: &(), e: &mut E) {
-        let input: Vec<Byte> = (0..40).map(|i| Byte::Witness(8 * i)).collect();
-        let state = shake256_input(e, &input);
-        let out = constrain_permutation(e, &self.layout, state, 320, 256);
-        for (i, v) in out.iter().enumerate() {
-            let bit = e.constant_bit((self.y[i / 8] >> (i % 8)) & 1);
-            let c = e.add(*v, bit);
-            e.constrain_zero(c);
-        }
-    }
-}
-
 /// Runs `f`, its name printed first, so that Memcheck's reports can be placed.
 fn step<T>(name: &str, f: impl FnOnce() -> T) -> T {
     eprintln!("ctgrind: {name}");
     f()
+}
+
+/// Proves `st` for the secret witness `w` under both profiles, makes each proof public and
+/// verifies it. With `false_byte`, flips a bit of that byte of the witness and has the prover
+/// refuse it.
+fn check<S: Statement>(
+    name: &str,
+    st: &S,
+    w: &[u8],
+    false_byte: Option<usize>,
+    rng: &mut SecretRng,
+) {
+    let mut w = w.to_vec();
+    secret(&mut w[..]);
+    for profile in Profile::ALL {
+        let case = format!("{name}, {}", profile.name());
+        let mut proof = step(&format!("{case}: proving"), || {
+            prove(&profile, st, &w, b"ctgrind", rng)
+        })
+        .expect("a proof");
+        public(&mut proof[..]);
+        step(&format!("{case}: verification"), || {
+            verify(&profile, st, b"ctgrind", &proof)
+        })
+        .expect("the proof verifies");
+    }
+    if let Some(byte) = false_byte {
+        let mut false_witness = w.clone();
+        false_witness[byte] ^= 1;
+        let refused = step(&format!("{name}: a false witness"), || {
+            prove(&Profile::FAST, st, &false_witness, b"ctgrind", rng)
+        });
+        assert!(refused.is_err(), "the prover refuses a false witness");
+    }
 }
 
 fn main() {
@@ -113,57 +114,53 @@ fn main() {
         eprintln!("ctgrind: CTGRIND_REQUIRED=1, but this run would check nothing");
         std::process::exit(1);
     }
-    #[cfg(target_arch = "x86_64")]
     eprintln!(
-        "ctgrind: x86-64 with PCLMULQDQ {} and AES-NI {} (the vector paths, else the portable ones)",
-        std::arch::is_x86_feature_detected!("pclmulqdq"),
-        std::arch::is_x86_feature_detected!("aes"),
+        "ctgrind: carry-less multiplication {}, AES {}",
+        field::backend(),
+        if cfg!(aes_backend = "soft") {
+            "in software (fixslice)"
+        } else {
+            "as the aes crate chooses"
+        }
     );
-    let mut rng = SecretRng(StdRng::seed_from_u64(0x766f_6c65));
-    let mut x = [0u8; 40];
-    rng.fill_bytes(&mut x);
-    let mut y = [0u8; 32];
-    let mut h = Shake256::default();
-    h.update(&x);
-    h.finalize_xof().read(&mut y);
-    // the image is the statement, public
-    public(&mut y);
-    for layout in [Layout::DEGREE_2, Layout::DEGREE_16] {
-        let statement = Preimage { layout, y };
-        let mut witness = vec![0u8; statement.witness_bits() / 8];
-        witness[..40].copy_from_slice(&x);
-        let (committed, _) = layout.witness(&shake256_block(&x));
-        for (k, s) in committed.iter().enumerate() {
-            write_state(&mut witness, 320 + 1600 * k, s);
-        }
-        secret(&mut witness[..]);
-        for profile in Profile::ALL {
-            let name = format!("degree {} {}", layout.degree(), profile.name());
-            let mut proof = step(&format!("{name}: proving"), || {
-                prove(&profile, &statement, &witness, b"ctgrind", &mut rng)
-            })
-            .expect("a proof");
-            public(&mut proof[..]);
-            step(&format!("{name}: verification"), || {
-                verify(&profile, &statement, b"ctgrind", &proof)
-            })
-            .expect("the proof verifies");
-        }
-        let mut false_witness = witness.clone();
-        false_witness[0] ^= 1;
-        let refused = step(
-            &format!("degree {}: a false witness", layout.degree()),
-            || {
-                prove(
-                    &Profile::FAST,
-                    &statement,
-                    &false_witness,
-                    b"ctgrind",
-                    &mut rng,
-                )
-            },
+    // CI names the product that each job means to check, so that a job cannot check another in
+    // silence (voleith 0.1.0's arm64 job checked the portable product where it claimed PMULL)
+    if let Some(expected) = std::env::var_os("VOLEITH_BACKEND")
+        && expected != field::backend()
+    {
+        eprintln!("ctgrind: VOLEITH_BACKEND={expected:?}, but this run multiplies otherwise");
+        std::process::exit(1);
+    }
+    let mut rng = SecretRng(ShakeRng::new("ctgrind prover"));
+    for degree in [3, 5] {
+        let st = Products { degree, groups: 7 };
+        let w = st.witness(&mut ShakeRng::new("ctgrind products"));
+        check(
+            &format!("products, degree {degree}"),
+            &st,
+            &w,
+            Some(0),
+            &mut rng,
         );
-        assert!(refused.is_err(), "the prover refuses a false witness");
+    }
+    let st = ByteProducts { n: 20 };
+    let w = st.witness(&mut ShakeRng::new("ctgrind byte products"));
+    check("byte products", &st, &w, Some(2), &mut rng);
+    let x = ShakeRng::new("ctgrind preimage").bytes::<X_BYTES>();
+    for layout in [Layout::DEGREE_2, Layout::DEGREE_16] {
+        let (mut st, w) = Preimage::new(layout, &x);
+        // the image is the statement, public
+        public(&mut st.y);
+        let name = format!("shake256 preimage, degree {}", layout.degree());
+        check(&name, &st, &w, Some(0), &mut rng);
+    }
+    let f = UovFixture::new("ctgrind uov");
+    let (st, w) = UovEquation::new(&f);
+    check("uov equation", &st, &w, Some(3), &mut rng);
+    for layout in [Layout::DEGREE_2, Layout::DEGREE_16] {
+        let (st, w) = UovCircuit::new(&f, layout);
+        let name = format!("uov circuit, degree {}", layout.degree());
+        check(&name, &st, &w, Some(48), &mut rng);
     }
     eprintln!("ctgrind: done");
 }

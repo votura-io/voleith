@@ -67,6 +67,7 @@ impl Statement for Preimage {
             let c = e.add(*v, bit);
             e.constrain_zero(c);
         }
+        e.give_vals(out);
     }
 }
 
@@ -158,12 +159,10 @@ impl Statement for UovPreimage<'_> {
     }
 
     fn constraints<E: Eval>(&self, (gamma, combined): &Self::Prepared, e: &mut E) {
-        let target: Vec<_> = self
-            .t
-            .iter()
-            .map(|&b| e.constant(Gf128::embed(b)))
-            .collect();
+        let mut target = e.take_vals(self.t.len());
+        target.extend(self.t.iter().map(|&b| e.constant(Gf128::embed(b))));
         constrain(e, self.pk.params().n(), combined, 0, gamma, &target);
+        e.give_vals(target);
     }
 }
 
@@ -241,13 +240,16 @@ impl Statement for UovVerification<'_> {
         input.extend((0..16).map(|i| Byte::Witness(Self::SALT + 8 * i)));
         let state = shake256_input(e, &input);
         let out = constrain_permutation(e, &self.layout, state, self.states(), 8 * m);
-        let target: Vec<_> = out
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .map(|bits| embed_bits(e, bits))
-            .collect();
+        let mut target = e.take_vals(m);
+        target.extend(
+            out.as_chunks::<8>()
+                .0
+                .iter()
+                .map(|bits| embed_bits(e, bits)),
+        );
+        e.give_vals(out);
         constrain(e, self.pk.params().n(), combined, Self::S, gamma, &target);
+        e.give_vals(target);
     }
 }
 

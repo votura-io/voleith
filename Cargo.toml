@@ -36,7 +36,7 @@ zeroize = { version = "1", default-features = false, features = ["alloc", "deriv
 uov = { package = "quadric-uov", version = "0.1", default-features = false }
 # Arm's DIT around a proof (with the feature `constant-time`), the hooks of the constant-time check
 # under Valgrind (`ctgrind`) and the wiping of secrets (`wipe`).
-side-channel-toolkit = { version = "0.1.1", default-features = false, features = ["std"] }
+side-channel-toolkit = { version = "0.1.5", default-features = false, features = ["std"] }
 
 [features]
 default = ["zeroize"]
@@ -52,12 +52,15 @@ ctgrind = ["side-channel-toolkit/ctgrind", "uov/ctgrind"]
 zeroize = ["uov/zeroize", "shake/zeroize", "side-channel-toolkit/zeroize"]
 
 [dev-dependencies]
+# The timing screen (`examples/timing_screen.rs`): dudect's test of side-channel-toolkit. Without
+# its default features, which would turn on its `zeroize` in the builds without voleith's.
+side-channel-toolkit = { version = "0.1.5", default-features = false, features = ["timing"] }
 # Keccak-f[1600] of RustCrypto, against which the plain rounds of the SHAKE256 gadget are tested
 # (already a dependency of `shake`).
 keccak = "0.2"
 rand = { version = "0.8", features = ["std", "std_rng"] }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 criterion = "0.8"
 
 [[bench]]
@@ -69,8 +72,27 @@ harness = false
 name = "ctgrind"
 harness = false
 
+# The kernels on secrets for side-channel-toolkit's assembly checker `ct-asmcheck` (see the file).
+[[example]]
+name = "asmcheck_probes"
+crate-type = ["cdylib"]
+
 [package.metadata.docs.rs]
 rustdoc-args = ["--html-in-header", "docs/katex-header.html"]
+
+[lints.rust]
+missing_docs = "warn"
+unreachable_pub = "warn"
+# Unsafe code only in the products with PMULL and PCLMULQDQ (`field`), which allow it.
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+# `--cfg voleith_portable` selects the portable carry-less multiplication on x86-64 and AArch64,
+# to test it there (the constant-time check, the assembly checker). `--cfg aes_backend="soft"`,
+# the `aes` crate's own, selects its software AES, which `tests/ctgrind.rs` reports.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(voleith_portable)", 'cfg(aes_backend, values("soft"))'] }
+
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
 
 [profile.test]
 opt-level = 3

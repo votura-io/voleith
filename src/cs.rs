@@ -29,7 +29,7 @@
 //! Embedded $`\mathrm{GF}(2^8)`$ values (the field of UOV) are linear in their bits, so they are
 //! [`Val`]s of degree 1 ([`Eval::byte`]).
 
-use side_channel_toolkit::wipe::Secret;
+use side_channel_toolkit::{ct::Mask, wipe::Secret};
 
 use crate::{
     field::Gf128,
@@ -171,14 +171,21 @@ pub trait Eval {
     fn constrain_zero(&mut self, a: Val<Self::L>);
 
     /// An empty vector with room for `n` values, which an evaluator may take from a pool of the
-    /// vectors given back to it ([`Eval::give_vals`]): the prover's values are secret, and its
-    /// pool is wiped when its evaluation ends. By default, a new vector.
+    /// vectors given back to it ([`Eval::give_vals`]). By default, a new vector.
+    ///
+    /// The prover's values are secret: they are evaluations of the witness. Its evaluators wipe
+    /// the vectors given back, [`ProverEval`] when the evaluation ends, from a pool in which it
+    /// reuses them, and [`CheckEval`] as each comes back. Give back with [`Eval::give_vals`] every
+    /// vector taken here, and every
+    /// vector that a gadget returns, such as the output bits of
+    /// [`constrain_permutation`](crate::gadgets::keccak::constrain_permutation), once done with it.
+    /// A vector dropped instead goes back to the allocator with the values still in it.
     #[inline]
     fn take_vals(&self, n: usize) -> Vec<Val<Self::L>> {
         Vec::with_capacity(n)
     }
 
-    /// Gives a vector of values back, for [`Eval::take_vals`]. By default, drops it.
+    /// Gives a vector of values back ([`Eval::take_vals`]). By default, drops it.
     #[inline]
     fn give_vals(&self, v: Vec<Val<Self::L>>) {
         drop(v);
@@ -263,6 +270,27 @@ pub trait Eval {
     }
 }
 
+/// `x` where bit `bit` of `byte` is 1, else zero, without a branch or an address that depends on
+/// the byte (`ct::Mask` of side-channel-toolkit): the prover's value of a committed bit is its tag
+/// plus this ([`ProverEval`]). Public for the assembly checker (`examples/asmcheck_probes.rs`), not
+/// part of the API.
+#[doc(hidden)]
+#[inline(always)]
+pub fn x_if_bit<L: Lanes>(x: L, byte: u8, bit: usize) -> L {
+    x.masked(Mask::lsb(byte >> bit).select(u128::MAX, 0))
+}
+
+/// One more constraint of the value `value` for the plain check ([`CheckEval`]): whether some
+/// constraint so far is not zero, and how many came before the first that is not, without a branch
+/// on the values. Public for the assembly checker (`examples/asmcheck_probes.rs`), not part of the
+/// API.
+#[doc(hidden)]
+#[inline(always)]
+pub fn fold_failure(failed: Mask, leading: usize, value: u128) -> (Mask, usize) {
+    let failed = failed | Mask::nonzero(value);
+    (failed, leading + (!failed).select(1usize, 0))
+}
+
 /// A statement: a constraint system over a committed witness of `witness_bits` bits, with
 /// constraints of degree at most `degree`.
 pub trait Statement {
@@ -284,7 +312,8 @@ pub trait Statement {
     /// to the witness.
     fn prepare(&self, chall2: &[u8; ZK_HASH_SEED_BYTES]) -> Self::Prepared;
 
-    /// Emits the constraints.
+    /// Emits the constraints. The vectors of values that it takes from `e` or receives from the
+    /// gadgets go back to `e` ([`Eval::take_vals`]), so that the prover wipes them.
     fn constraints<E: Eval>(&self, prepared: &Self::Prepared, e: &mut E);
 }
 
@@ -385,6 +414,62 @@ impl Eval for VerifierEval<'_> {
     }
 }
 
+/// The vectors that a [`Pool`] keeps. The gadgets hold at most eight at a time.
+const POOL_SLOTS: usize = 16;
+
+/// The vectors of values that the prover's evaluator hands out and takes back
+/// ([`Eval::take_vals`]): evaluations of the witness, reused while the evaluation runs and wiped,
+/// spare capacity included, when it ends (with the feature `zeroize`). The slots are part of the
+/// evaluator, not a list on the heap, so that nothing the pool allocates goes back to the
+/// allocator with data in it. A vector given back to a full pool is wiped at once.
+struct Pool<L: Lanes>(core::cell::RefCell<[Option<Vec<Val<L>>>; POOL_SLOTS]>);
+
+impl<L: Lanes> Pool<L> {
+    fn new() -> Self {
+        Self(core::cell::RefCell::new(core::array::from_fn(|_| None)))
+    }
+
+    /// The smallest vector of the pool that holds `n` values, else a new one.
+    fn take(&self, n: usize) -> Vec<Val<L>> {
+        let mut slots = self.0.borrow_mut();
+        let best = slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, slot)| {
+                let capacity = slot.as_ref()?.capacity();
+                (capacity >= n).then_some((i, capacity))
+            })
+            .min_by_key(|&(_, capacity)| capacity)
+            .map(|(i, _)| i);
+        match best {
+            Some(i) => slots[i].take().expect("a vector"),
+            None => Vec::with_capacity(n),
+        }
+    }
+
+    fn give(&self, mut v: Vec<Val<L>>) {
+        v.clear();
+        match self.0.borrow_mut().iter_mut().find(|slot| slot.is_none()) {
+            Some(slot) => *slot = Some(v),
+            None => {
+                if cfg!(feature = "zeroize") {
+                    side_channel_toolkit::wipe::wipe_vec(&mut v);
+                }
+            }
+        }
+    }
+}
+
+impl<L: Lanes> Drop for Pool<L> {
+    fn drop(&mut self) {
+        if cfg!(feature = "zeroize") {
+            for v in self.0.get_mut().iter_mut().flatten() {
+                side_channel_toolkit::wipe::wipe_vec(v);
+            }
+        }
+    }
+}
+
 /// The prover's evaluation at the points of `x` (one per lane): bit `i` is $`v_i + w_i x`$.
 pub struct ProverEval<'a, L: Lanes> {
     v: &'a [Gf128],
@@ -394,7 +479,7 @@ pub struct ProverEval<'a, L: Lanes> {
     x_pows: Vec<L>,
     hashers: Vec<ZkHasher>,
     /// The vectors of values given back, reused and wiped on drop ([`Eval::take_vals`]).
-    pool: core::cell::RefCell<Vec<Vec<Val<L>>>>,
+    pool: Pool<L>,
 }
 
 impl<'a, L: Lanes> ProverEval<'a, L> {
@@ -407,7 +492,7 @@ impl<'a, L: Lanes> ProverEval<'a, L> {
             degree,
             x_pows: powers(x, degree),
             hashers: vec![hasher; L::N],
-            pool: core::cell::RefCell::new(Vec::new()),
+            pool: Pool::new(),
         }
     }
 
@@ -419,17 +504,13 @@ impl<'a, L: Lanes> ProverEval<'a, L> {
 }
 
 impl<L: Lanes> Drop for ProverEval<'_, L> {
-    /// Wipes the hashers, which have absorbed evaluations of the constraints on the witness, and
-    /// the vectors of values that the gadgets gave back, evaluations of the witness's bits.
+    /// Wipes the hashers, which have absorbed evaluations of the constraints on the witness, with
+    /// the powers of the points beside them, so that nothing that the evaluation allocated goes
+    /// back to the allocator with data in it. The pool wipes itself.
     fn drop(&mut self) {
-        if !cfg!(feature = "zeroize") {
-            return;
-        }
-        for h in &mut self.hashers {
-            h.wipe();
-        }
-        for v in self.pool.get_mut() {
-            side_channel_toolkit::wipe::wipe_vec(v);
+        if cfg!(feature = "zeroize") {
+            side_channel_toolkit::wipe::wipe_vec(&mut self.hashers);
+            side_channel_toolkit::wipe::wipe_vec(&mut self.x_pows);
         }
     }
 }
@@ -440,9 +521,8 @@ impl<L: Lanes> Eval for ProverEval<'_, L> {
     #[inline(always)]
     fn bit(&self, i: usize) -> Val<L> {
         // v_i + w_i·X, without a branch on the witness bit
-        let wi = ((self.w[i / 8] >> (i % 8)) & 1) as u128;
         Val {
-            v: L::splat(self.v[i]).add(self.x.masked(wi.wrapping_neg())),
+            v: L::splat(self.v[i]).add(x_if_bit(self.x, self.w[i / 8], i % 8)),
             deg: 1,
         }
     }
@@ -472,22 +552,11 @@ impl<L: Lanes> Eval for ProverEval<'_, L> {
 
     /// The smallest vector of the pool that holds `n` values, else a new one.
     fn take_vals(&self, n: usize) -> Vec<Val<L>> {
-        let mut pool = self.pool.borrow_mut();
-        let best = pool
-            .iter()
-            .enumerate()
-            .filter(|(_, v)| v.capacity() >= n)
-            .min_by_key(|(_, v)| v.capacity())
-            .map(|(i, _)| i);
-        match best {
-            Some(i) => pool.swap_remove(i),
-            None => Vec::with_capacity(n),
-        }
+        self.pool.take(n)
     }
 
-    fn give_vals(&self, mut v: Vec<Val<L>>) {
-        v.clear();
-        self.pool.borrow_mut().push(v);
+    fn give_vals(&self, v: Vec<Val<L>>) {
+        self.pool.give(v);
     }
 }
 
@@ -496,13 +565,17 @@ impl<L: Lanes> Eval for ProverEval<'_, L> {
 /// constraints and finds the first that is not zero without a branch on their values: every
 /// constraint is evaluated, whether an earlier one failed or not, so that the time of the check
 /// does not depend on where a false witness fails.
+///
+/// Its values are the witness's bits and what the constraints compute from them: it wipes every
+/// vector of values given back to it ([`Eval::take_vals`]). It keeps no pool, which would make it
+/// lose `Sync`, so each vector is wiped when it comes back.
 pub struct CheckEval<'a> {
     w: &'a [u8],
     degree: u32,
     ones: Vec<Gf128>,
     count: usize,
-    /// 1 once a constraint is not zero, else 0.
-    failed: usize,
+    /// Whether a constraint is not zero.
+    failed: Mask,
     /// The constraints before the first that is not zero.
     leading: usize,
 }
@@ -515,7 +588,7 @@ impl<'a> CheckEval<'a> {
             degree,
             ones: vec![Gf128::ONE; degree as usize + 1],
             count: 0,
-            failed: 0,
+            failed: Mask::FALSE,
             leading: 0,
         }
     }
@@ -527,8 +600,9 @@ impl<'a> CheckEval<'a> {
 
     /// The index of the first constraint that the witness violates, if any.
     pub fn first_failure(&self) -> Option<usize> {
-        // whether the witness is false is the one public outcome of the check (`ctgrind`)
-        (side_channel_toolkit::ctgrind::declassify(self.failed) == 1).then_some(self.leading)
+        // whether the witness is false is the one public outcome of the check (`declassify` marks
+        // it public for `ctgrind` too)
+        self.failed.declassify().then_some(self.leading)
     }
 }
 
@@ -560,12 +634,27 @@ impl Eval for CheckEval<'_> {
             a.deg,
             self.degree
         );
-        // the top bit of `x | −x` is 1 exactly when `x ≠ 0`, and the constraints before the first
-        // failure are those counted while `failed` is still 0
-        let x = a.v.0;
-        self.failed |= ((x | x.wrapping_neg()) >> 127) as usize;
-        self.leading += 1 ^ self.failed;
+        // the constraints before the first failure are those counted while `failed` is false
+        (self.failed, self.leading) = fold_failure(self.failed, self.leading, a.v.0);
         self.count += 1;
+    }
+
+    /// Wipes the vector, values of the witness, before it goes back to the allocator.
+    fn give_vals(&self, mut v: Vec<Val<Gf128>>) {
+        if cfg!(feature = "zeroize") {
+            side_channel_toolkit::wipe::wipe_vec(&mut v);
+        }
+    }
+}
+
+impl Drop for CheckEval<'_> {
+    /// Wipes where the first violated constraint is, and the constants, so that nothing that the
+    /// check allocated goes back to the allocator with data in it.
+    fn drop(&mut self) {
+        if cfg!(feature = "zeroize") {
+            zeroize::Zeroize::zeroize(&mut self.leading);
+            side_channel_toolkit::wipe::wipe_vec(&mut self.ones);
+        }
     }
 }
 

@@ -25,9 +25,10 @@ SHAKE256 preimage.
   0.3.0 (FAEST v2, Apache-2.0 or MIT, credited in `NOTICE`) with run-time sizes: the
   AES-128-CTR PRG with IV and tweak, the batch all-but-one vector commitment with its leaf
   commitments and `T_open`, `ConvertToVOLE`, `VOLEHash`, `ZKHash`, `LeafHash`, the decoding and
-  grinding of `chall3`. Multiplication in $`\mathrm{GF}(2^{128})`$ uses PMULL on AArch64,
-  PCLMULQDQ on x86-64 where the processor has it (detected at run time), and a constant-time
-  portable carry-less multiplication elsewhere.
+  grinding of `chall3`. Multiplication in $`\mathrm{GF}(2^{128})`$ uses PMULL on AArch64 and
+  PCLMULQDQ on x86-64 where the processor has them (detected at run time, unless the target has
+  them, as Apple's have PMULL), and a constant-time portable carry-less multiplication elsewhere
+  (`field::backend` names the one that runs).
 * **Constraint systems** (`cs`): a statement writes its constraints once, generically over an
   evaluator, with values that carry their degree so that sums of different degrees are made
   homogeneous. The verifier evaluates at $`X = \Delta`$. The prover evaluates at $`d`$ points and
@@ -68,14 +69,48 @@ SHAKE256 preimage.
   homomorphism (every pair), the transposition, the PRG stream, the batched `ZKHash` against its
   definition, interpolation, the three evaluators agreeing on a small system, and two proofs of
   one statement differing (`tests/proofs.rs`).
-* **Constant time** (`tests/ctgrind.rs`): proofs of a SHAKE256 preimage under both layouts and
-  both profiles, and the refusal of a false witness, under Valgrind's Memcheck with the witness
-  and the prover's randomness marked undefined. CI runs it with the feature `constant-time` on
-  x86-64 Linux (PCLMULQDQ) and arm64 Linux (PMULL), and Memcheck must report nothing.
+* **Pinned proofs** (`tests/pinned_proofs.rs`): the length and SHA-256 of 20 proofs from a
+  deterministic random number generator, of every kind of statement above under both profiles,
+  recorded with 0.1.0, so that a release that keeps its proofs shows it.
+* **Wiping** (`tests/wipe.rs`): an allocator that inspects every block freed while a test watches.
+  The prover's evaluations of each statement free nothing with data in it, a gadget output that a
+  statement drops is seen, and the VOLE commitment frees no secret and wipes `u`, the rows of `V`
+  and the node keys when it is dropped. `examples/stack_depth.rs`: a proof uses at most 8,632
+  bytes of stack on x86-64 Linux and 8,152 on AArch64 macOS (rustc 1.100, 2026-12-04), and leaves
+  nothing in the 16 KiB that `prove` overwrites after it.
+* **Constant time under Memcheck** (`tests/ctgrind.rs`): proofs under both profiles of products
+  of bits at the degrees 3 and 5, embedded $`\mathrm{GF}(2^8)`$ products, a SHAKE256 preimage
+  under both layouts, the UOV equation and the UOV verification circuit under both layouts, and
+  the refusal of a false witness of each, with the witness and the prover's randomness marked
+  undefined. CI runs it with the feature `constant-time` on x86-64 Linux with PCLMULQDQ, on arm64
+  Linux with PMULL, on both with the portable product and the software AES of the `aes` crate, and
+  on 32-bit x86, each job naming the product that it checks, and Memcheck must report nothing.
+  Until 0.1.1 the arm64 job checked the portable product, not PMULL, which Linux builds then did
+  not use.
+* **Constant time in the machine code** (`examples/asmcheck_probes.rs`): side-channel-toolkit's
+  assembly checker reads the kernels that the prover applies to secrets (the products of each
+  backend, the term of a committed bit, the plain check's search, `LeafHash`, `VOLEHash`, rounds of
+  Keccak, the PRG on AArch64) and finds no branch, memory address or division that depends on a
+  secret, while it flags two functions documented for public values (the table of the
+  $`\mathrm{GF}(2^8)`$ embedding, a power by square and multiply). CI runs it on x86-64 and arm64
+  Linux and on macOS, whose Apple builds Memcheck cannot check.
+* **Timing** (`examples/timing_screen.rs`): dudect's test (side-channel-toolkit's `timing`) of the
+  same kernels, of a prover's pass and of the plain check, on fixed against random secrets, with a
+  control for each and the power by square and multiply as the leak that must show. On
+  2026-12-04, a hundred thousand measurements per test, every test behaved as expected on an Apple
+  M4 with and without DIT and on an AMD EPYC (Zen 3): no clean target beyond |t| 3.77, no control
+  beyond 3.62 but once at 4.73 on the M4 under load, whose repeat showed 1.30, and the power at |t|
+  1,099 to 5,588.
 
 What is not tested: the FAEST signature end to end (the AES statement of FAEST is not
-implemented here, so the NIST known answers of FAEST are not reproduced), and timing on real
-hardware beyond what Memcheck sees (branches and memory addresses).
+implemented here, so the NIST known answers of FAEST are not reproduced), timing on other
+processors, and timing beyond the kernels and statements of the screen. A timing screen that
+finds nothing shows no leak larger than what its runs could detect, not that none exists. The
+inspection of freed memory covers the prover's evaluators and the VOLE commitment, not a whole
+proof, whose other secrets are in buffers that side-channel-toolkit's `wipe` wipes on drop. The
+assembly checker does not read `ZKHash` and the PRG, whose state passes through memory that it
+takes for secret, nor the transposition: Memcheck checks them in every proof of
+`tests/ctgrind.rs`, on Linux only.
 
 ## Performance
 
@@ -99,25 +134,30 @@ the feature `constant-time` sets around a proof is not part of them.
 
 ## Side channels
 
-The prover builds the values of the witness bits without branches (`cs::ProverEval::bit`), and
-its other work on the witness is XOR, Keccak without tables, and products in
-$`\mathrm{GF}(2^{128})`$: PMULL on AArch64, whose timing for all data Arm guarantees under its DIT
-setting, which `prove` sets where the processor has it with the feature `constant-time`
-(side-channel-toolkit's `dit`), PCLMULQDQ on x86-64, which multiplies in registers, and elsewhere
-a carry-less multiplication from integer products, constant time where integer multiplication is.
-The prover's check of the witness evaluates every constraint and finds the first violated one
-without a branch on any value, so that a false witness shows by the refusal only, not by where it
-fails. Under Valgrind's Memcheck (`tests/ctgrind.rs`), no branch and no memory address of the
-prover depends on the witness or its randomness, the challenges aside, which hash commitments to
-the witness and are public. Verification works on public data.
+The prover builds the values of the witness bits with side-channel-toolkit's `ct::Mask`, without
+branches (`cs::ProverEval::bit`), and its other work on the witness is XOR, Keccak without
+tables, and products in $`\mathrm{GF}(2^{128})`$: PMULL on AArch64, whose timing for all data Arm
+guarantees under its DIT setting, which `prove` sets where the processor has it with the feature
+`constant-time` (side-channel-toolkit's `dit`), PCLMULQDQ on x86-64, which multiplies in
+registers, and elsewhere a carry-less multiplication from integer products, constant time where
+integer multiplication is. The prover's check of the witness evaluates every constraint and finds
+the first violated one without a branch on any value, so that a false witness shows by the
+refusal only, not by where it fails. Under Valgrind's Memcheck (`tests/ctgrind.rs`), no branch and
+no memory address of the prover depends on the witness or its randomness, the challenges aside,
+which hash commitments to the witness and are public. Verification works on public data.
 
 The secret values of a proof are wiped on drop: the mask `u` of the VOLE commitment and every
 `u_i`, the leaves' expansions and their partial sums, which add up to `u_i`, in slots reused and
 wiped per round, the tags, the masks and the unmasked coefficients of the polynomial, the hashers
-of the evaluations, the vectors of values of the gadgets, which the prover's evaluator keeps in
-a pool and wipes when a pass ends (`cs::Eval::take_vals`), and the sponges of the random oracles
-(`shake` with its feature `zeroize`). After the proof, `prove` overwrites 16 KiB of stack below
-its frame, about 1.5 times what a proof uses, where the key schedules of the PRGs stayed.
+of the evaluations, the vectors of values that the prover's evaluators and the plain check of the
+witness hand out and get back (`cs::Eval::take_vals`), and the sponges of the random oracles
+(`shake` with its feature `zeroize`). A statement gives back with `Eval::give_vals` every vector of
+values that it takes from the evaluator or that a gadget returns: one that it drops goes back to
+the allocator with the prover's values in it. After the proof, `prove` overwrites 16 KiB of stack
+below its frame, about twice what a proof of the statements of the tests uses, where the key
+schedules of the PRGs stayed. The code of a statement's constraints runs inside the proof and
+counts toward that depth. `Layout::write_witness` writes the witness of the SHAKE256 gadget
+without a copy on the heap. The witness that the caller passes is the caller's to wipe.
 
 ## Features
 
@@ -125,9 +165,9 @@ its frame, about 1.5 times what a proof uses, where the key schedules of the PRG
 
 * `constant-time`: Arm's DIT around a proof, and the measures of quadric-uov that cost time. The
   prover's own constant-time code, which costs nothing, stays without it.
-* `zeroize`: the drops of a proof's secrets, of the decommitments and of the prover's hashers and
-  pool, the overwriting of the stack after a proof, and the sponges (`shake/zeroize`), through
-  side-channel-toolkit's `wipe`.
+* `zeroize`: the drops of a proof's secrets, of the decommitments and of the prover's evaluators
+  and their pools, the overwriting of the stack after a proof and after `Layout::write_witness`,
+  and the sponges (`shake/zeroize`), through side-channel-toolkit's `wipe`.
 * `ctgrind`: side-channel-toolkit's Valgrind client requests, for `tests/ctgrind.rs`. Without it
   the hooks compile to nothing.
 

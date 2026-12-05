@@ -1,0 +1,10 @@
+[graph]
+all-features = true
+
+[licenses]
+# BSD-3-Clause: subtle, through quadric-uov.
+allow = ["MIT", "Apache-2.0", "Unicode-3.0", "BSD-3-Clause"]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

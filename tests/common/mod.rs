@@ -17,9 +17,7 @@ use voleith::{
     Eval, Gf128, Statement,
     cs::challenge_coefficients,
     gadgets::{
-        keccak::{
-            Byte, Layout, constrain_permutation, shake256_block, shake256_input, write_state,
-        },
+        keccak::{Byte, Layout, constrain_permutation, shake256_block, shake256_input},
         uov::{combine, constrain, embed_bits},
     },
 };
@@ -224,10 +222,7 @@ impl Preimage {
         let st = Self { layout, y };
         let mut w = vec![0u8; st.witness_bits() / 8];
         w[..X_BYTES].copy_from_slice(x);
-        let (committed, _) = layout.witness(&shake256_block(x));
-        for (k, s) in committed.iter().enumerate() {
-            write_state(&mut w, 8 * X_BYTES + 1600 * k, s);
-        }
+        layout.write_witness(&shake256_block(x), &mut w, 8 * X_BYTES);
         (st, w)
     }
 }
@@ -368,10 +363,7 @@ impl<'a> UovCircuit<'a> {
         let mut input = [0u8; 48];
         input[..32].copy_from_slice(&f.msg);
         input[32..].copy_from_slice(f.sig.salt());
-        let (committed, _) = layout.witness(&shake256_block(&input));
-        for (k, s) in committed.iter().enumerate() {
-            write_state(&mut w, st.states() + 1600 * k, s);
-        }
+        layout.write_witness(&shake256_block(&input), &mut w, st.states());
         (st, w)
     }
 }

@@ -62,6 +62,24 @@ jobs:
       - run: cargo test --locked --features constant-time
       - run: cargo test --locked --no-default-features
 
+  # The portable carry-less multiplication on x86-64 and arm64, which processors without PCLMULQDQ
+  # or PMULL run: the test vectors of faest-rs and the pinned proofs on that path.
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    env:
+      RUSTFLAGS: --cfg voleith_portable
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - run: cargo test --locked
+      - run: cargo test --locked --no-default-features
+
   # 32-bit x86, where the carry-less multiplication is the portable one: the test vectors of
   # faest-rs and the proofs on that path.
   i686:
@@ -76,20 +94,34 @@ jobs:
       - run: cargo test --locked --target i686-unknown-linux-gnu
       - run: cargo test --locked --target i686-unknown-linux-gnu --features constant-time
 
-  # The constant-time check of the prover: with the features `constant-time` and `ctgrind` the
-  # witness and the prover's randomness are undefined to Valgrind's Memcheck, which then reports
-  # every branch and every memory address that depends on them in the release binary as built
-  # here, but for what the prover reveals on purpose and marks public. x86-64 runs PCLMULQDQ, arm64
-  # PMULL.
+  # The constant-time check of the prover (tests/ctgrind.rs): with the features `constant-time` and
+  # `ctgrind` the witness and the prover's randomness are undefined to Valgrind's Memcheck, which
+  # then reports every branch and every memory address that depends on them in the release binary
+  # as built here, but for what the prover reveals on purpose and marks public. Each job names the
+  # carry-less multiplication that it checks (VOLEITH_BACKEND), and the check fails if the binary
+  # runs another: PCLMULQDQ on x86-64 and PMULL on arm64, both detected at run time, then the
+  # portable product with the software AES of the `aes` crate on both.
   valgrind:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm]
+        include:
+          - os: ubuntu-latest
+            backend: pclmulqdq
+          - os: ubuntu-24.04-arm
+            backend: pmull
+          - os: ubuntu-latest
+            backend: portable
+            rustflags: --cfg voleith_portable --cfg aes_backend="soft"
+          - os: ubuntu-24.04-arm
+            backend: portable
+            rustflags: --cfg voleith_portable --cfg aes_backend="soft"
     runs-on: ${{ matrix.os }}
     env:
       CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
       CTGRIND_REQUIRED: "1"
+      VOLEITH_BACKEND: ${{ matrix.backend }}
+      RUSTFLAGS: ${{ matrix.rustflags }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
@@ -104,6 +136,116 @@ jobs:
             | jq -r 'select(.executable != null and .target.name == "ctgrind") | .executable')
           valgrind --error-exitcode=1 --track-origins=yes --num-callers=40 "$bin"
 
+  # The same check on 32-bit x86, natively, in the Debian release whose i386 packages it needs:
+  # the portable product compiled for 32-bit registers.
+  valgrind-i686:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+      CTGRIND_REQUIRED: "1"
+      VOLEITH_BACKEND: portable
+      CARGO_TARGET_I686_UNKNOWN_LINUX_GNU_LINKER: i686-linux-gnu-gcc
+    steps:
+      - run: |
+          dpkg --add-architecture i386
+          apt-get update
+          apt-get install -y --no-install-recommends curl ca-certificates git gcc libc6-dev jq \
+            valgrind libc6:i386 libc6-dbg:i386 gcc-i686-linux-gnu libc6-dev-i386-cross
+      - uses: actions/checkout@v7
+      - run: |
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal \
+            --default-toolchain stable -t i686-unknown-linux-gnu
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: valgrind --tool=memcheck
+        run: |
+          bin=$(cargo test --locked --release --target i686-unknown-linux-gnu \
+            --features constant-time,ctgrind --test ctgrind --no-run --message-format=json \
+            | jq -r 'select(.executable != null and .target.name == "ctgrind") | .executable')
+          valgrind --error-exitcode=1 --track-origins=yes --num-callers=40 "$bin"
+
+  # side-channel-toolkit's assembly checker on the kernels that the prover applies to secrets
+  # (examples/asmcheck_probes.rs): each must have no conditional branch, memory address or division
+  # that depends on a secret, and two functions documented for public values must each show one.
+  # On x86-64 and arm64 Linux the instructions are enabled at compile time, so that the products
+  # and AES themselves are read, and on macOS, whose Apple builds Memcheck cannot check, they are
+  # part of the target. Then the portable products.
+  asmcheck:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            native: -C target-feature=+pclmulqdq,+aes
+            lib: so
+          - os: ubuntu-24.04-arm
+            native: -C target-feature=+aes
+            lib: so
+          - os: macos-latest
+            native: ""
+            lib: dylib
+    runs-on: ${{ matrix.os }}
+    env:
+      PROBES: target/release/examples/libasmcheck_probes.${{ matrix.lib }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - run: cargo install side-channel-toolkit --version 0.1.5 --locked --features asmcheck --bin ct-asmcheck
+      - run: cargo build --locked --release --example asmcheck_probes
+        env:
+          RUSTFLAGS: ${{ matrix.native }}
+      - run: ct-asmcheck "$PROBES" --clean voleith_probe_ --leaky voleith_leaky_
+      - run: cargo build --locked --release --example asmcheck_probes
+        env:
+          RUSTFLAGS: --cfg voleith_portable
+      - run: ct-asmcheck "$PROBES" --clean voleith_probe_ --leaky voleith_leaky_
+
+  # A timing screen of the prover's work on secrets with dudect's test (examples/timing_screen.rs).
+  # Shared runners are noisy, which hides small leaks but cannot make a constant-time target fail,
+  # since both classes of a test share the noise.
+  timing:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - run: cargo run --locked --release --example timing_screen
+
+  # The stack of a proof against the 16 KiB that `prove` overwrites after it (examples/stack_depth.rs):
+  # the depth used, without the feature `zeroize`, and with it what the wipe leaves.
+  stack:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - run: cargo run --locked --release --no-default-features --example stack_depth
+      - run: cargo run --locked --release --example stack_depth
+
+  # The library for wasm32, where reading the clock panics.
+  wasm32:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+      - run: cargo check --locked --lib --target wasm32-unknown-unknown
+      - run: cargo check --locked --lib --target wasm32-unknown-unknown --no-default-features
+
   docs:
     runs-on: ubuntu-latest
     env:
@@ -117,6 +259,7 @@ jobs:
       # With the KaTeX header, as on docs.rs.
       - run: cargo docs
 
+  # The published package builds, and its tests compile from the files it contains.
   package:
     runs-on: ubuntu-latest
     steps:
@@ -124,4 +267,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
-      - run: cargo package --locked
+      - run: |
+          cargo package --locked
+          cd target/package/voleith-*/
+          cargo test --locked --no-run
+
+  # The licenses and sources of the dependencies (deny.toml), and the advisories of RustSec.
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
+  # A patch release must not break the API of the last release on crates.io.
+  semver:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: obi1kenobi/cargo-semver-checks-action@v2

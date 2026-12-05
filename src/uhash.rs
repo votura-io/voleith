@@ -44,6 +44,7 @@ impl VoleHasher {
     }
 
     /// The hash of `x`, which must be longer than [`VOLE_HASH_BYTES`].
+    #[inline]
     pub fn hash(&self, x: &[u8]) -> [u8; VOLE_HASH_BYTES] {
         let (x0, x1) = x.split_at(x.len() - VOLE_HASH_BYTES);
         let mut h0 = Gf128::ZERO;
@@ -134,13 +135,15 @@ impl ZkHasher {
         self.buffer[self.filled] = x;
         self.filled += 1;
         if self.filled == BATCH {
-            self.flush();
+            (self.h0, self.h1) = self.absorbed();
+            self.filled = 0;
         }
     }
 
-    /// Absorbs the buffered inputs.
+    /// $`(h_0, h_1)`$ with the buffered inputs absorbed:
+    /// $`h \cdot s^r + \sum_j x_j s^{r-1-j}`$ for the $`r`$ inputs in the buffer.
     #[inline]
-    fn flush(&mut self) {
+    fn absorbed(&self) -> (Gf128, Gf128) {
         let r = self.filled;
         let mut a0 = self.h0 * self.s_pows[r];
         let mut a1 = self.h1 * self.t_pows[r];
@@ -148,17 +151,15 @@ impl ZkHasher {
             a0 += x * self.s_pows[r - 1 - j];
             a1 += x * self.t_pows[r - 1 - j];
         }
-        self.h0 = a0;
-        self.h1 = a1;
-        self.filled = 0;
+        (a0, a1)
     }
 
-    /// The linear part $`r_0 h_0 + r_1 h_1`$, without the final mask $`x_1`$.
+    /// The linear part $`r_0 h_0 + r_1 h_1`$, without the final mask $`x_1`$. It reads the
+    /// state in place, with no copy of it.
     #[inline]
     pub fn linear(&self) -> Gf128 {
-        let mut done = *self;
-        done.flush();
-        done.key.r0 * done.h0 + done.key.r1 * done.h1
+        let (h0, h1) = self.absorbed();
+        self.key.r0 * h0 + self.key.r1 * h1
     }
 
     /// The output $`r_0 h_0 + r_1 h_1 + x_1`$.
@@ -183,6 +184,7 @@ impl ZkHasher {
 /// `LeafHasher128`, `GF384`), for $`u = \mathrm{ToField}(\mathit{uhash})`$,
 /// $`x_0 = \mathrm{ToField}(x[0..16])`$ embedded with zero high bits, and
 /// $`x_1 = \mathrm{ToField}(x[16..64])`$.
+#[inline]
 pub fn leaf_hash(uhash: &[u8; 48], x: &[u8; 64]) -> [u8; 48] {
     let u: [u128; 3] = core::array::from_fn(|i| {
         u128::from_le_bytes(uhash[16 * i..16 * i + 16].try_into().expect("16"))

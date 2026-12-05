@@ -16,7 +16,7 @@ use std::hint::black_box;
 use criterion::{BenchmarkId, Criterion, Throughput};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use voleith::{
-    Gf128, Profile, bavc,
+    Eval, Gf128, Profile, bavc,
     cs::{L4, ProverEval, VerifierEval},
     gadgets::keccak::{Byte, Layout, constrain_permutation, shake256_input},
     prg::Prg,
@@ -132,7 +132,9 @@ fn keccak_gadget(c: &mut Criterion) {
             let mut e = ProverEval::new(&v, &w, x, 16, key.start());
             let state = shake256_input(&e, &input);
             let out = constrain_permutation(&mut e, &layout, state, 320, 256);
-            black_box((out.len(), e.hashes()))
+            let n = out.len();
+            e.give_vals(out);
+            black_box((n, e.hashes()))
         })
     });
     group.bench_function("verifier-pass/1-point", |b| {
@@ -140,7 +142,9 @@ fn keccak_gadget(c: &mut Criterion) {
             let mut e = VerifierEval::new(&v, Gf128(0x1234), 16, key.start());
             let state = shake256_input(&e, &input);
             let out = constrain_permutation(&mut e, &layout, state, 320, 256);
-            black_box((out.len(), e.hash()))
+            let n = out.len();
+            e.give_vals(out);
+            black_box((n, e.hash()))
         })
     });
     group.finish();
