@@ -34,15 +34,14 @@ use side_channel_toolkit::ct::Mask;
 use voleith::{
     Gf128,
     cs::{L4, fold_failure, x_if_bit},
-    field::{Gf64, mul4_batched},
+    field::Gf64,
     gadgets::keccak::{State, chi_inverse, round},
-    uhash::leaf_hash,
 };
 #[cfg(not(voleith_portable))]
 use voleith::{
-    field::zk_absorb,
+    field::{mul4_batched, zk_absorb},
     prg::{leaf_blocks, node_blocks, stream},
-    uhash::VoleHasher,
+    uhash::{VoleHasher, leaf_hash},
 };
 
 /// A product in GF(2¹²⁸), as the build dispatches it (PMULL, PCLMULQDQ or portable).
@@ -59,7 +58,11 @@ pub extern "C" fn voleith_probe_gf128_mul_portable(a: &Gf128, b: &Gf128, out: &m
 
 /// Four products in GF(2¹²⁸) in one call (`field::mul4_batched`), the prover's operation at four
 /// points where the instructions are detected at run time: VPCLMULQDQ on x86-64 when the build
-/// enables it.
+/// enables it. Not with the portable products: on Linux arm64 the compiler keeps the output
+/// pointer in a stack slot that a secret shares, which the checker merges into a secret address
+/// for the stores of the result (CI, 2026-12-05). The portable product has its own probe, and
+/// Memcheck checks that build.
+#[cfg(not(voleith_portable))]
 #[unsafe(no_mangle)]
 pub extern "C" fn voleith_probe_mul4(a: &[Gf128; 4], b: &[Gf128; 4], out: &mut [Gf128; 4]) {
     *out = mul4_batched(a, b);
@@ -105,7 +108,9 @@ pub extern "C" fn voleith_probe_fold_failure(values: &[u128; 8], out: &mut usize
 
 /// `LeafHash` of a leaf's expansion, whose first 16 bytes are the leaf's seed. The hash leaves as
 /// three words, which a copy of its 48 bytes into `out` would have made a call of `memcpy`, which
-/// the checker does not follow (on x86-64 Linux).
+/// the checker does not follow (on x86-64 Linux). Not with the portable products, for the reason
+/// of `voleith_probe_mul4`.
+#[cfg(not(voleith_portable))]
 #[unsafe(no_mangle)]
 pub extern "C" fn voleith_probe_leaf_hash(uhash: &[u8; 48], x: &[u8; 64], out: &mut [u128; 3]) {
     let h = leaf_hash(uhash, x);

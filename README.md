@@ -132,9 +132,11 @@ state passes through memory that it takes for secret, nor the transposition, and
 reads the stream of AES and the four products as they run with VAES and VPCLMULQDQ, not with
 AES-NI and PCLMULQDQ alone: Memcheck checks these in every proof of `tests/ctgrind.rs`, on Linux
 only. The timing screen's product in GF(2^128) flags a leak on the first attempt in most runs on
-GitHub's macOS runner, with equal means in both classes, and passes its repeat but once, which
-failed the job: its cause is not known (it is not the resolution of the counter, which the Apple
-M4 shares, where the target never flags).
+GitHub's macOS runner, with equal means in both classes, and twice its repeat flagged too, which
+failed the job. Once it was its control that flagged twice, the same input in both classes, so
+the flags come from the measurement on that runner, not from the data. Its cause is not known (it
+is not the resolution of the counter, which the Apple M4 shares, where the target never
+flags).
 
 ## Performance
 
