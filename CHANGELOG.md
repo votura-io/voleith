@@ -17,10 +17,11 @@ by the vectors of faest-rs, and the API of 0.1.2 holds, with additions.
   of eight inputs of `ZKHash`, whose sums of products are now reduced once, a row of `VOLEHash`,
   and `LeafHash` of all the leaves of an instance, which the vector commitment and its
   reconstruction now hash in one call per instance, where each of a leaf's three products was a
-  call. The products of a statement's own code, compiled without the instructions, still go one
-  call each. The kernels are written once over the carry-less
-  multiplication of an instruction set (`field`) and compiled for each, and the functions that run
-  the instructions take a token that only their detection makes, so that calling them is safe.
+  call. `LeafHash` of a single leaf (`uhash::leaf_hash`, which `bavc::leaf_commit` uses) is one
+  call too. The products of a statement's own code, compiled without the instructions, still go
+  one call each. The kernels are written once over the carry-less multiplication of an
+  instruction set (`field`) and compiled for each, and the functions that run the instructions
+  take a token that only their detection makes, so that calling them is safe.
 - On x86-64 the products inside those calls keep their operands in vector registers. A single
   product, which code compiled without the instructions calls, still moves each half through the
   general registers around each PCLMULQDQ, as before: kept in vector registers it made the plain
@@ -33,23 +34,27 @@ by the vectors of faest-rs, and the API of 0.1.2 holds, with additions.
 - CI's timing screen on GitHub's macOS runner no longer fails the run. There the product in
   GF(2^128) flagged on the first attempt in most runs since 0.1.1, and twice its control flagged
   too, the same input in both classes, so a flag there is no evidence of a leak. On an Apple M4
-  with DIT set, the control of the same target flagged as well, in 4 of 10 runs, and never in 10
-  without DIT (README, "What is not tested").
+  with DIT set, the control of the same target failed in 8 of 10 processes. The cause is in
+  side-channel-toolkit 0.1.5, whose preparation of the inputs swaps the input of the class to the
+  front of a pair, which for one class moves it onto itself: with the input read from its place
+  instead, the control failed in none of 10 processes and the full screen passed on the M4
+  (README, "What is not tested"). The job stays non-blocking until a release of
+  side-channel-toolkit changes the preparation.
 - Time: on an AMD EPYC (Milan, Zen 3), one core of a shared virtual machine under load, the median
-  of five runs of the same harness built against both versions in alternated order (rustc
-  1.100.0), proving takes 5 % to 25 % less time than with 0.1.2, the most for the constraints of
-  degree 16 (18 % to 25 %), and verifying 3 % to 6 % less: the verifier's products come from the
-  statement's code, one call each. The prover's pass at four points is 1.39 times as fast,
-  `ZKHash` 1.99 times, a row of `VOLEHash` 1.17 times, `LeafHash` of a small commitment's 22,528
-  leaves 2.15 times (269 against 579 µs, a call per instance against one per leaf), and the vector
-  commitment takes 14 % to 17 % less time. The plain check of the witness takes 1 % longer in these
-  runs (1.19 against 1.17 ms), and 0.0 % to 0.2 % longer in nine runs that compared the single
-  product alone. A loop of independent single products takes 5 % longer (7.0 against 6.7 µs). On
-  an Apple M4, twelve alternated runs: built as for Linux AArch64 (`-C target-feature=-aes`, PMULL
-  detected at run time), proving takes 5 % to 22 % less time, verifying 3 % to 6 % less, and the
-  prover's pass is 1.43 times as fast. In the M4's own build, where PMULL is compiled in, proving
-  takes between 1 % more and 3 % less time, verifying 0 % to 2 % less, `ZKHash` is 1.21 times as
-  fast, the plain check is unchanged, and a loop of independent single products takes 4 % longer.
+  of 24 runs of the same harness built against both versions in alternated order, each pair of
+  runs with an environment of another size so that no one placement of the stack decides (rustc
+  1.100.0): proving takes 5 % to 25 % less time than with 0.1.2, the most for the constraints of
+  degree 16 (18 % to 25 %), and verifying 2 % to 6 % less: the verifier's products come from the
+  statement's code, one call each. The prover's pass at four points is 1.40 times as fast,
+  `ZKHash` 1.98 times, a row of `VOLEHash` 1.17 times, `LeafHash` of a small commitment's 22,528
+  leaves 4.8 times (263 µs in 11 calls against 1.25 ms in a call per leaf) and of a single leaf
+  2.0 times, and the vector commitment takes 16 % to 19 % less time. The plain check of the
+  witness and a loop of independent single products take the time they took with 0.1.2. On an
+  Apple M4, 24 runs in the same way: built as for Linux AArch64 (`-C target-feature=-aes`, PMULL
+  detected at run time), proving takes 5 % to 26 % less time, verifying 3 % to 7 % less, and the
+  prover's pass is 1.42 times as fast. In the M4's own build, where PMULL is compiled in, proving
+  takes between 1 % more and 2 % less time, verifying within 1 % of its time with 0.1.2, `ZKHash`
+  is 1.22 times as fast, and the plain check is unchanged.
 - A proof of the statements of the tests uses at most 8,936 bytes of stack on x86-64 Linux and
   8,216 on AArch64 macOS (9,400 and 7,960 with 0.1.2).
 

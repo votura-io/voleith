@@ -169,14 +169,7 @@ impl ZkHasher {
 /// $`x_1 = \mathrm{ToField}(x[16..64])`$.
 #[inline]
 pub fn leaf_hash(uhash: &[u8; 48], x: &[u8; 64]) -> [u8; 48] {
-    let (x0, x1) = x.split_first_chunk::<16>().expect("64 bytes");
-    let mut com: [u8; 48] = x1.try_into().expect("48 bytes");
-    leaf_hashes(
-        uhash,
-        core::slice::from_ref(x0),
-        core::slice::from_mut(&mut com),
-    );
-    com
+    crate::field::leaf_hash(&leaf_key(uhash), x)
 }
 
 /// [`leaf_hash`] of the leaves of an instance, which share `uhash`, in one call where the
@@ -188,10 +181,15 @@ pub fn leaf_hash(uhash: &[u8; 48], x: &[u8; 64]) -> [u8; 48] {
 #[inline]
 pub fn leaf_hashes(uhash: &[u8; 48], x0s: &[[u8; 16]], coms: &mut [[u8; 48]]) {
     debug_assert_eq!(x0s.len(), coms.len());
-    let u: [u128; 3] = core::array::from_fn(|i| {
+    crate::field::leaf_hashes(&leaf_key(uhash), x0s, coms);
+}
+
+/// $`u = \mathrm{ToField}(\mathit{uhash})`$ in three 128-bit limbs.
+#[inline(always)]
+fn leaf_key(uhash: &[u8; 48]) -> [u128; 3] {
+    core::array::from_fn(|i| {
         u128::from_le_bytes(uhash[16 * i..16 * i + 16].try_into().expect("16"))
-    });
-    crate::field::leaf_hashes(&u, x0s, coms);
+    })
 }
 
 #[cfg(test)]

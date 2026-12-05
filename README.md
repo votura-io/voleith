@@ -121,10 +121,13 @@ SHAKE256 preimage.
   same kernels, AES among them, of a prover's pass and of the plain check, on fixed against random
   secrets, with a control for each and the power by square and multiply as the leak that must
   show. On 2026-12-05 for 0.1.3, a hundred thousand measurements per test, every test behaved as
-  expected on an AMD EPYC (Zen 3) and on an Apple M4 without DIT, none repeated: no clean target
-  beyond |t| 3.47, no control beyond 3.42, and the power at |t| 4,113 and 9,190. On the M4 with DIT
-  set every clean target passed (|t| at most 3.16), but the control of the product in GF(2^128)
-  flagged twice (|t| 7.86, its repeat 5.15), and the power showed at 3,297 (see below).
+  expected on an AMD EPYC (Zen 3), none repeated: no clean target beyond |t| 2.78, no control
+  beyond 2.95, and the power at |t| 8,812. On an Apple M4, with the screen built against
+  side-channel-toolkit with its preparation of the inputs fixed (below), every test behaved as
+  expected in two runs with DIT set and one without, none repeated: no clean target beyond |t|
+  3.02, no control beyond 3.33, and the power at |t| 3,366 to 3,769. Built against
+  side-channel-toolkit 0.1.5, as released, the product in GF(2^128) flags on the M4 with DIT set
+  (see below).
 
 What is not tested: the FAEST signature end to end (the AES statement of FAEST is not
 implemented here, so the NIST known answers of FAEST are not reproduced), timing on other
@@ -140,25 +143,34 @@ only. The timing screen's product in GF(2^128) flags a leak on the first attempt
 GitHub's macOS runner, with equal means in both classes, and twice its repeat flagged too, which
 failed the job. Twice it was its control that flagged, the same input in both classes, so the
 flags come from the measurement, not from the data. On an Apple M4 with DIT set, as the screen
-sets it there too, the control of the same target flagged in 4 of 10 runs on 2026-12-05, in 3 of
-them again on the repeat, and the clean test in none, while without DIT neither flagged in 10
-runs. The cause is not known: side-channel-toolkit makes the inputs of both classes with the same
-code and measures them in random order, and this operation is the shortest of the screen, about a
-nanosecond per call. Since 0.1.3 that job's result is shown in CI but does not fail it.
+sets it there too, its control failed in 8 of 10 processes on 2026-12-05, each time on the repeat
+too. The cause is in side-channel-toolkit 0.1.5: it keeps the input of a measurement's class by
+swapping it to the front of the two inputs that it draws, and for one class only that swap moves
+an input onto itself. On the M4 with DIT set, the difference outlived the preparation and reached
+the measurements after it, by about 0.1 % of their time. This target, the shortest of the screen
+at about a nanosecond per call, has one measurement after each preparation. With the input read
+from its place instead, the control flagged in none of 10 processes and the full screen passed.
+In a copy of the toolkit's loop, 200 µs of other work before each measurement removed the
+difference as well. The runner's flags likely have the same cause, not checked there. Since 0.1.3
+that job's result is shown in CI but does not fail it, until a release of side-channel-toolkit
+changes the preparation.
 
 ## Performance
 
 Proofs on an AMD EPYC (Milan, Zen 3), one core of a shared virtual machine under load (load
-average about 78), rustc 1.100.0, the default build, 2026-12-05, with voleith 0.1.3: the median of
-five runs of a harness that calls the public API, the statements of `tests/common`, small / fast
-profile. The CHANGELOG compares each release with the one before it.
+average about 76), rustc 1.100.0, the default build, 2026-12-05, with voleith 0.1.3: the median of
+24 runs of a harness that calls the public API, the statements of `tests/common`, small / fast
+profile, each run with an environment of another size. The placement of the stack that this
+moves can change a proof's time: on an Apple M4, a proof of degree 2 built as for Linux AArch64
+took up to 1.5 times as long at some placements, with 0.1.2 as with 0.1.3. The CHANGELOG compares
+each release with the one before it.
 
 | statement | prove | verify |
 |---|---|---|
-| SHAKE256 preimage, constraints of degree 2 | 30.9 / 10.0 ms | 22.8 / 6.83 ms |
-| SHAKE256 preimage, degree 16 | 26.5 / 15.8 ms | 9.36 / 2.74 ms |
-| UOV verification circuit, degree 16 | 27.7 / 18.0 ms | 10.8 / 3.98 ms |
-| `VOLECommit` / `VOLEReconstruct`, rows of 2857 bytes | 14.8 / 1.91 ms | 13.2 / 1.88 ms |
+| SHAKE256 preimage, constraints of degree 2 | 30.9 / 10.0 ms | 22.9 / 6.87 ms |
+| SHAKE256 preimage, degree 16 | 26.3 / 15.7 ms | 9.31 / 2.74 ms |
+| UOV verification circuit, degree 16 | 27.7 / 17.9 ms | 10.8 / 4.00 ms |
+| `VOLECommit` / `VOLEReconstruct`, rows of 2857 bytes | 14.8 / 1.90 ms | 13.1 / 1.88 ms |
 | a leaf's expansion by `prg::Prg`: a new AES key and 2857 bytes | 301 ns | |
 
 Built with the instructions enabled at compile time
@@ -169,15 +181,15 @@ instead of being calls, and on the same EPYC proving and verifying take 9 % to 1
 
 Building blocks on an Apple M4 (performance cores), macOS 27.2.1, rustc 1.100.1, 2026-12-05, with
 voleith 0.1.3: the mean of criterion's means over three runs (`cargo bench --bench voleith`), which
-agree within 4 %, with the desktop running (load average about 3.5).
+agree within 6 %, with the desktop running (load average about 3).
 
 | benchmark | time |
 |---|---|
-| 1024 independent products in $`\mathrm{GF}(2^{128})`$ (PMULL) | 0.978 µs (0.96 ns each) |
-| 1024 dependent products (latency) | 8.39 µs |
-| 1024 products, portable | 19.0 µs |
-| the transposition of 22,856 columns | 337 µs |
-| one SHAKE256 permutation's constraints (degree 16), prover at 4 points / verifier at 1 | 628 / 215 µs |
+| 1024 independent products in $`\mathrm{GF}(2^{128})`$ (PMULL) | 0.976 µs (0.95 ns each) |
+| 1024 dependent products (latency) | 7.94 µs |
+| 1024 products, portable | 18.8 µs |
+| the transposition of 22,856 columns | 330 µs |
+| one SHAKE256 permutation's constraints (degree 16), prover at 4 points / verifier at 1 | 619 / 208 µs |
 
 The benchmarks call the building blocks directly, outside `prove`, so the guard of Arm's DIT that
 the feature `constant-time` sets around a proof is not part of them.
