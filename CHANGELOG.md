@@ -18,21 +18,31 @@ vectors of faest-rs, and the API of 0.1.1 holds, with additions.
 - The vector commitment expands eight nodes of its seed tree at a time and commits four leaves at
   a time, the keys' schedules made as their rounds run, and the VOLE expansion makes the schedules
   of eight leaves at a time and runs eight blocks of a stream at once, sixteen with VAES, so that
-  the AES units do not wait for one key's chain of dependent instructions. A VOLE commitment of
-  rows of 2857 bytes takes 15.6 against 25.1 ms under the small profile on an AMD EPYC (Zen 3),
-  and a reconstruction 13.8 against 23.7 ms. On x86-64 a stream applies each round key to all its
-  blocks before the next, as the compiler, short of registers, ran the blocks one after the other
-  (450 against 330 ns for 2857 bytes with AES-NI on the EPYC, 200 ns with VAES).
+  the AES units do not wait for one key's chain of dependent instructions. On x86-64 a stream
+  applies each round key to all its blocks before the next, as the compiler, short of registers,
+  ran the blocks one after the other (450 against 330 ns for 2857 bytes with AES-NI on the EPYC
+  below, 200 ns with VAES).
 - `prg::Prg` wipes its key schedule and the rest of its last block when it is dropped (with the
   feature `zeroize`). In 0.1.1 it held the `aes` crate's cipher in `ManuallyDrop` and wiped
   nothing, as a proof keyed tens of thousands of them and the `aes` crate's wiping doubled the
-  time of a verification. A proof no longer uses `Prg`. A PRG of 32 bytes takes 100 against 90 ns
-  on the EPYC.
+  time of a verification. A proof no longer uses `Prg`. A `Prg` of 64 bytes takes 100 against
+  90 ns on the EPYC below, one of 32 bytes as long as before.
 - The feature `zeroize` turns on that of the `aes` crate, whose ciphers then wipe their schedules
   where the crate serves.
 - A proof of the statements of the tests uses at most 9,400 bytes of stack on x86-64 Linux and
   7,960 on AArch64 macOS (8,632 and 8,152 with 0.1.1), against the 16 KiB that `prove` overwrites
   after it.
+- Time: on an AMD EPYC (Milan, Zen 3), one core of a shared virtual machine under load, the median
+  of five runs of the same harness built against both versions in alternated order (rustc
+  1.100.0), proving takes 3 % to 29 % less time than with 0.1.1 and verifying 19 % to 39 % less,
+  the most under the small profile, where the VOLE layer weighs most, and the least for the
+  SHAKE256 preimage and the UOV circuit of degree 16 under the fast profile (3 %). A VOLE
+  commitment of rows of 2857 bytes takes 15.9 against 25.4 ms under the small profile and a
+  reconstruction 13.9 against 24.0 ms, and the expansion of a leaf of 2857 bytes by `Prg` 310
+  against 541 ns. On an Apple M4, three runs under the desktop's load (rustc 1.100.1), proving
+  takes 12 % to 33 % less time and verifying 17 % to 50 % less. The work without AES takes as long
+  as before, within 2 % on the EPYC: the constraint passes, the plain check, `ZKHash`, `LeafHash`
+  and the hashing of the leaf commitments.
 
 ### Added
 

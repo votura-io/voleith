@@ -81,23 +81,18 @@ fn prg(c: &mut Criterion) {
             black_box(out[0])
         })
     });
+    // the inputs pass through `black_box`, since a key that does not change would let the
+    // compiler compute its blocks once, outside the loop
     group.throughput(Throughput::Elements(8));
     group.bench_function("nodes/8", |b| {
-        let mut keys: [[u8; 16]; 8] = core::array::from_fn(|i| [i as u8; 16]);
-        b.iter(|| {
-            let children = prg::node_blocks(&keys, &[2; 16], &[7, 8, 9, 10, 11, 12, 13, 14]);
-            keys[0] = children[7][1];
-            black_box(keys[0][0])
-        })
+        let keys: [[u8; 16]; 8] = core::array::from_fn(|i| [i as u8; 16]);
+        let tweaks = [7, 8, 9, 10, 11, 12, 13, 14];
+        b.iter(|| prg::node_blocks(black_box(&keys), black_box(&[2; 16]), black_box(&tweaks)))
     });
     group.throughput(Throughput::Elements(4));
     group.bench_function("leaves/4", |b| {
-        let mut keys: [[u8; 16]; 4] = core::array::from_fn(|i| [i as u8; 16]);
-        b.iter(|| {
-            let leaves = prg::leaf_blocks(&keys, &[2; 16], 5);
-            keys[0] = leaves[3][3];
-            black_box(keys[0][0])
-        })
+        let keys: [[u8; 16]; 4] = core::array::from_fn(|i| [i as u8; 16]);
+        b.iter(|| prg::leaf_blocks(black_box(&keys), black_box(&[2; 16]), black_box(5)))
     });
     group.finish();
 }

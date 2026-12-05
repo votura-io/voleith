@@ -104,12 +104,11 @@ SHAKE256 preimage.
   power by square and multiply). CI runs it on x86-64 and arm64 Linux and on macOS, whose Apple
   builds Memcheck cannot check.
 * **Timing** (`examples/timing_screen.rs`): dudect's test (side-channel-toolkit's `timing`) of the
-  same kernels, AES among them, of a prover's pass and of the plain check, on fixed against random secrets, with a
-  control for each and the power by square and multiply as the leak that must show. On
-  2026-12-04, a hundred thousand measurements per test, every test behaved as expected on an Apple
-  M4 with and without DIT and on an AMD EPYC (Zen 3): no clean target beyond |t| 3.77, no control
-  beyond 3.62 but once at 4.73 on the M4 under load, whose repeat showed 1.30, and the power at |t|
-  1,099 to 5,588.
+  same kernels, AES among them, of a prover's pass and of the plain check, on fixed against random
+  secrets, with a control for each and the power by square and multiply as the leak that must
+  show. On 2026-12-04 for 0.1.2, a hundred thousand measurements per test, every test behaved as
+  expected on an Apple M4 with and without DIT and on an AMD EPYC (Zen 3), none repeated: no clean
+  target beyond |t| 3.43, no control beyond 3.31, and the power at |t| 1,152 to 9,696.
 
 What is not tested: the FAEST signature end to end (the AES statement of FAEST is not
 implemented here, so the NIST known answers of FAEST are not reproduced), timing on other
@@ -124,18 +123,29 @@ Linux only.
 
 ## Performance
 
-Apple M4 (performance cores), macOS 27.2.1, rustc 1.100.1, 2026-11-30, the default build: the
-mean of criterion's means over two runs (`cargo bench --bench voleith`), which agree within 3 %,
-but for the verifier's pass (6 %), with the desktop running (load average about 4.5).
+Proofs on an AMD EPYC (Milan, Zen 3), one core of a shared virtual machine under load (load
+average about 83), rustc 1.100.0, the default build, 2026-12-04, with voleith 0.1.2: the median of
+five runs of a harness that calls the public API, the statements of `tests/common`, small / fast
+profile. The CHANGELOG compares each release with the one before it.
+
+| statement | prove | verify |
+|---|---|---|
+| SHAKE256 preimage, constraints of degree 2 | 33.2 / 11.1 ms | 24.1 / 7.42 ms |
+| SHAKE256 preimage, degree 16 | 32.7 / 21.2 ms | 10.0 / 2.92 ms |
+| UOV verification circuit, degree 16 | 34.5 / 23.9 ms | 11.6 / 4.16 ms |
+| `VOLECommit` / `VOLEReconstruct`, rows of 2857 bytes | 15.9 / 2.08 ms | 13.9 / 1.98 ms |
+| a leaf's expansion by `prg::Prg`: a new AES key and 2857 bytes | 310 ns | |
+
+Building blocks on an Apple M4 (performance cores), macOS 27.2.1, rustc 1.100.1, 2026-11-30, with
+voleith 0.1.0, whose code for these 0.1.2 did not change: the mean of criterion's means over two runs
+(`cargo bench --bench voleith`), which agree within 3 %, but for the verifier's pass (6 %), with
+the desktop running (load average about 4.5).
 
 | benchmark | time |
 |---|---|
 | 1024 independent products in $`\mathrm{GF}(2^{128})`$ (PMULL) | 1.01 µs (0.99 ns each) |
 | 1024 dependent products (latency) | 8.62 µs |
 | 1024 products, portable | 19.9 µs |
-| one leaf of 2857 bytes (a new AES key and 179 blocks) | 237 ns |
-| `VOLECommit`, rows of 2857 bytes, small / fast profile | 11.2 / 1.63 ms |
-| `VOLEReconstruct`, the same | 11.3 / 1.63 ms |
 | the transposition of 22,856 columns | 341 µs |
 | one SHAKE256 permutation's constraints (degree 16), prover at 4 points / verifier at 1 | 663 / 233 µs |
 
