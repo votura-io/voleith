@@ -1,0 +1,36 @@
+# The fuzz targets of `verify` (cargo-fuzz, a nightly toolchain):
+#
+#     cargo fuzz run verify_arbitrary -- -max_total_time=60
+#     cargo fuzz run verify_mutated -- -max_total_time=60
+#
+# A workspace of its own, not part of the published crate.
+[package]
+name = "voleith-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+rand_core = "0.6"
+voleith = { path = ".." }
+
+[[bin]]
+name = "verify_arbitrary"
+path = "fuzz_targets/verify_arbitrary.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "verify_mutated"
+path = "fuzz_targets/verify_mutated.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+members = ["."]

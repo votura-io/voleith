@@ -239,6 +239,33 @@ fn tampered_proofs_are_rejected() {
     }
 }
 
+/// Every bit of a proof, flipped alone, is refused: no bit of the encoding is left unbound, under
+/// both profiles. Ignored by default, as it verifies tens of thousands of proofs:
+/// `cargo test --release --test proofs -- --ignored every_bit`.
+#[test]
+#[ignore]
+fn every_bit_of_a_proof_is_bound() {
+    let mut rng = StdRng::seed_from_u64(0x6269_7473);
+    for profile in Profile::ALL {
+        let st = Products {
+            degree: 2,
+            groups: 5,
+        };
+        let w = st.witness(&mut rng);
+        let proof = prove(&profile, &st, &w, b"ctx", &mut rng).unwrap();
+        let mut t = proof.clone();
+        for bit in 0..8 * proof.len() {
+            t[bit / 8] ^= 1 << (bit % 8);
+            assert!(
+                verify(&profile, &st, b"ctx", &t).is_err(),
+                "{} bit {bit}",
+                profile.name()
+            );
+            t[bit / 8] ^= 1 << (bit % 8);
+        }
+    }
+}
+
 #[test]
 fn proofs_are_bound_to_context_statement_and_profile() {
     let mut rng = StdRng::seed_from_u64(0x6269_6e64);

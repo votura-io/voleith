@@ -145,6 +145,23 @@ const TARGETS: &[Target] = &[
         },
     },
     Target {
+        name: "four products in GF(2^128) in one call (field::mul4_batched), secret factors",
+        kind: Kind::Clean,
+        run: |test, control| {
+            let fixed = |rng: &mut Rng| (shares(SECRET, rng), u128_of(rng));
+            let random = |rng: &mut Rng| (shares(u128_of(rng), rng), u128_of(rng));
+            expect(
+                test.run(fixed, draw(control, fixed, random), |((a, b), p)| {
+                    // four factors from the secret, in registers, and four public ones
+                    let s = *a ^ *b;
+                    let x: [Gf128; 4] = core::array::from_fn(|i| Gf128(s ^ i as u128));
+                    let y: [Gf128; 4] = core::array::from_fn(|i| Gf128(*p ^ (i as u128) << 64));
+                    let _ = black_box(field::mul4_batched(&x, &y));
+                }),
+            )
+        },
+    },
+    Target {
         name: "a committed bit's term at four points (x_if_bit), secret bit",
         kind: Kind::Clean,
         run: |test, control| {

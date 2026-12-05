@@ -83,8 +83,8 @@ impl Lanes for Gf128 {
     }
 }
 
-/// Four evaluation points: four independent multiplications per operation, which the processor
-/// overlaps.
+/// Four evaluation points: four independent multiplications per operation, in one call where
+/// the instructions are detected at run time (`field::mul4`), which the processor overlaps.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct L4(pub [Gf128; 4]);
 
@@ -100,11 +100,11 @@ impl Lanes for L4 {
     }
     #[inline(always)]
     fn mul(self, rhs: Self) -> Self {
-        Self(core::array::from_fn(|i| self.0[i] * rhs.0[i]))
+        Self(crate::field::mul4(&self.0, &rhs.0))
     }
     #[inline(always)]
     fn scale(self, c: Gf128) -> Self {
-        Self(core::array::from_fn(|i| self.0[i] * c))
+        Self(crate::field::mul4(&self.0, &[c; 4]))
     }
     #[inline(always)]
     fn get(&self, i: usize) -> Gf128 {

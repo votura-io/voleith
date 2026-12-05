@@ -24,9 +24,8 @@
 //! the AES probes are left out: the PRG then runs the `aes` crate's software AES, whose calls the
 //! checker does not follow, and which the portable jobs of Memcheck check.
 //!
-//! Not probed: `ZKHash` (`uhash::ZkHasher`), whose state of 528 bytes the compiler moves with
-//! `memcpy`, a call that the checker does not follow, after which it takes the whole stack for
-//! secret. Memcheck checks it in every proof of `tests/ctgrind.rs`.
+//! `ZKHash` is read through its absorption (`field::zk_absorb`): a `uhash::ZkHasher` keeps its
+//! state in memory, which the checker takes for secret, and the branches on its count with it.
 
 // The probes are exported by their symbol names, which say what each checks.
 #![allow(missing_docs, unreachable_pub, unsafe_code)]
@@ -35,12 +34,13 @@ use side_channel_toolkit::ct::Mask;
 use voleith::{
     Gf128,
     cs::{L4, fold_failure, x_if_bit},
-    field::Gf64,
+    field::{Gf64, mul4_batched},
     gadgets::keccak::{State, chi_inverse, round},
     uhash::leaf_hash,
 };
 #[cfg(not(voleith_portable))]
 use voleith::{
+    field::zk_absorb,
     prg::{leaf_blocks, node_blocks, stream},
     uhash::VoleHasher,
 };
@@ -55,6 +55,29 @@ pub extern "C" fn voleith_probe_gf128_mul(a: &Gf128, b: &Gf128, out: &mut Gf128)
 #[unsafe(no_mangle)]
 pub extern "C" fn voleith_probe_gf128_mul_portable(a: &Gf128, b: &Gf128, out: &mut Gf128) {
     *out = a.mul_portable(*b);
+}
+
+/// Four products in GF(2¹²⁸) in one call (`field::mul4_batched`), the prover's operation at four
+/// points where the instructions are detected at run time: VPCLMULQDQ on x86-64 when the build
+/// enables it.
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_mul4(a: &[Gf128; 4], b: &[Gf128; 4], out: &mut [Gf128; 4]) {
+    *out = mul4_batched(a, b);
+}
+
+/// `ZKHash`'s absorption of eight secret values (`field::zk_absorb`): the products accumulated
+/// unreduced, then reduced once per key. Not with the portable products, whose loop reloads the
+/// slices of powers from the stack after a call, which the checker then takes for secret pointers
+/// (Memcheck checks that build).
+#[cfg(not(voleith_portable))]
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_zk_absorb(
+    h: &[Gf128; 2],
+    xs: &[Gf128; 8],
+    pows: &[[Gf128; 9]; 2],
+    out: &mut [Gf128; 2],
+) {
+    *out = zk_absorb(*h, xs, [&pows[0], &pows[1]]);
 }
 
 /// A product in GF(2⁶⁴), the second hash of `VOLEHash`.

@@ -3,6 +3,57 @@
 All notable changes to this crate are listed here. The crate follows [semantic
 versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
+## [Unreleased]
+
+Proofs are those of 0.1.2, 0.1.1 and 0.1.0 byte for byte, pinned by `tests/pinned_proofs.rs` and
+by the vectors of faest-rs, and the API of 0.1.2 holds, with additions.
+
+### Changed
+
+- Where the instructions of the products in GF(2^128) are detected at run time (x86-64, and AArch64
+  but on Apple's targets), voleith's own loops of products run inside one call each, compiled with
+  the instructions, where each product was a call of its own: the prover's four points per
+  operation (`cs::L4`), with VPCLMULQDQ two at a time where the processor has it and AVX2, a batch
+  of eight inputs of `ZKHash`, whose sums of products are now reduced once, a row of `VOLEHash`,
+  and the three products of `LeafHash`. The products of a statement's own code, compiled without
+  the instructions, still go one call each. The kernels are written once over the carry-less
+  multiplication of an instruction set (`field`) and compiled for each, and the functions that run
+  the instructions take a token that only their detection makes, so that calling them is safe.
+- On x86-64 a product keeps its operands in vector registers, where it moved each half through
+  the general registers around each PCLMULQDQ.
+- Where the target has the instructions (every Apple target), the prover's four points stay four
+  products that inline: the call of one function for the four ran slower there (the prover's pass
+  on the M4, 630 against 590 µs).
+- `field::backend` names `"vpclmulqdq"` where the four points run on it.
+- Time: on an AMD EPYC (Milan, Zen 3), one core of a shared virtual machine under load, the median
+  of five runs of the same harness built against both versions in alternated order (rustc
+  1.100.0), proving takes 3 % to 24 % less time than with 0.1.2, the most for the constraints of
+  degree 16 (16 % to 24 %), and verifying 0 % to 4 % less: the verifier's products come from the
+  statement's code, one call each. The prover's pass at four points is 1.39 times as fast, `ZKHash`
+  1.96 times, `LeafHash` 2.15 times, a row of `VOLEHash` 1.19 times. The plain check of the witness
+  takes 5 % longer (1.23 against 1.17 ms), about 0.3 % of a proof. On an Apple M4 built as for
+  Linux AArch64 (`-C target-feature=-aes`, PMULL detected at run time), three runs: proving takes
+  4 % to 20 % less time, verifying between 1 % more and 6 % less, the prover's pass 1.42 times as
+  fast. In the M4's own build, where PMULL is compiled in, proving and verifying take 0 % to 3 %
+  less time, `ZKHash` is 1.22 times as fast and a chain of dependent products 1.45 times, and the
+  plain check takes 1 % to 2 % longer.
+- A proof of the statements of the tests uses at most 9,000 bytes of stack on x86-64 Linux and
+  7,928 on AArch64 macOS (9,400 and 7,960 with 0.1.2).
+
+### Added
+
+- Fuzzing of `verify` (`fuzz/`, cargo-fuzz): arbitrary bytes cut or padded to a proof's length, and
+  valid proofs with changes that the fuzzer chooses, must be refused without a panic, the unchanged
+  proofs accepted. CI runs each target for a minute. And `tests/proofs.rs` flips every bit of a
+  proof of a small statement under both profiles, each to be refused (ignored by default, run by
+  CI): none of the proof is left unbound.
+- `field::mul4_batched` and `field::zk_absorb`, hidden from the documentation: the four products in
+  one call and the absorption of `ZKHash`, public for side-channel-toolkit's assembly checker,
+  whose probes now read them (`examples/asmcheck_probes.rs`), VPCLMULQDQ among the instructions
+  that CI enables for it on x86-64.
+- Unit tests of the kernels of every instruction set that the processor has against the portable
+  ones, and a target of the timing screen for the four products in one call.
+
 ## [0.1.2] - 2026-12-05
 
 Proofs are those of 0.1.1 and 0.1.0 byte for byte, pinned by `tests/pinned_proofs.rs` and by the

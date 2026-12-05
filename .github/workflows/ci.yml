@@ -176,16 +176,17 @@ jobs:
   # (examples/asmcheck_probes.rs): each must have no conditional branch, memory address or division
   # that depends on a secret, and two functions documented for public values must each show one.
   # On x86-64 and arm64 Linux the instructions are enabled at compile time, so that the products
-  # and AES themselves are read rather than their detection at run time, VAES among them on
-  # x86-64 (the AES-NI stream without it is Memcheck's), and on macOS, whose Apple builds Memcheck
-  # cannot check, they are part of the target. Then the portable products.
+  # and AES themselves are read rather than their detection at run time, VAES and VPCLMULQDQ among
+  # them on x86-64 (the AES-NI stream and the four products without them are Memcheck's), and on
+  # macOS, whose Apple builds Memcheck cannot check, they are part of the target. Then the portable
+  # products.
   asmcheck:
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
-            native: -C target-feature=+pclmulqdq,+aes,+ssse3,+avx2,+vaes
+            native: -C target-feature=+pclmulqdq,+aes,+ssse3,+avx2,+vaes,+vpclmulqdq
             lib: so
           - os: ubuntu-24.04-arm
             native: -C target-feature=+aes
@@ -212,8 +213,10 @@ jobs:
       - run: ct-asmcheck "$PROBES" --clean voleith_probe_ --leaky voleith_leaky_
 
   # A timing screen of the prover's work on secrets with dudect's test (examples/timing_screen.rs).
-  # Shared runners are noisy, which hides small leaks but cannot make a constant-time target fail,
-  # since both classes of a test share the noise.
+  # Shared runners are noisy, which hides small leaks. A target that flags runs again with another
+  # seed and fails only if the repeat flags too. On the macOS runner the product in GF(2^128)
+  # flags on the first attempt in most runs, with equal means in both classes, for no known cause
+  # (README, "What is not tested").
   timing:
     strategy:
       fail-fast: false
@@ -226,6 +229,21 @@ jobs:
         with:
           toolchain: stable
       - run: cargo run --locked --release --example timing_screen
+
+  # Fuzzing of `verify` (fuzz/, cargo-fuzz): arbitrary bytes and changes of valid proofs, a minute
+  # each, must be refused without a panic. Then every bit of a proof flipped alone
+  # (tests/proofs.rs, ignored by default).
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+      - run: cargo install cargo-fuzz --locked
+      - run: cargo fuzz run verify_arbitrary -- -max_total_time=60
+      - run: cargo fuzz run verify_mutated -- -max_total_time=60
+      - run: cargo test --locked --release --test proofs -- --ignored every_bit
 
   # The stack of a proof against the 16 KiB that `prove` overwrites after it (examples/stack_depth.rs):
   # the depth used, without the feature `zeroize`, and with it what the wipe leaves.

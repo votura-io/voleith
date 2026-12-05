@@ -27,8 +27,13 @@ SHAKE256 preimage.
   commitments and `T_open`, `ConvertToVOLE`, `VOLEHash`, `ZKHash`, `LeafHash`, the decoding and
   grinding of `chall3`. Multiplication in $`\mathrm{GF}(2^{128})`$ uses PMULL on AArch64 and
   PCLMULQDQ on x86-64 where the processor has them (detected at run time, unless the target has
-  them, as Apple's have PMULL), and a constant-time portable carry-less multiplication elsewhere
-  (`field::backend` names the one that runs). AES runs on the AES instructions in the same way,
+  them, as Apple's have PMULL), with VPCLMULQDQ for four products at once where the processor
+  also has it, and a constant-time portable carry-less multiplication elsewhere (`field::backend`
+  names the one that runs). Where the instructions are detected at run time, a statement's code,
+  compiled without them, reaches each product through a call, but voleith's own loops run inside
+  one call each, compiled with them: the prover's four points per operation, a batch of `ZKHash`
+  (its sums reduced once), a row of `VOLEHash` and the products of `LeafHash`. AES runs on the AES
+  instructions in the same way,
   `AESE` and `AESMC` on AArch64 and AES-NI on x86-64, with VAES for the leaves' expansions where
   the processor has it, and on the software AES of the `aes` crate elsewhere (`prg::backend`). The
   vector commitment expands eight nodes of its tree at a time and commits four leaves at a time,
@@ -63,15 +68,21 @@ SHAKE256 preimage.
 * **Proofs** (`tests/proofs.rs`): completeness at degrees 2, 3, 5, 8 and 16 under both profiles,
   embedded $`\mathrm{GF}(2^8)`$ products with challenge coefficients, and the rejections: false
   statements proved by a prover that skips its checks (`proof::prove_unchecked`), every field of
-  a proof tampered with, another context, another statement, another profile, proofs of the
-  wrong length, a challenge that is not ground, a malformed opening.
+  a proof tampered with, and every bit of a proof under both profiles flipped alone (an ignored
+  test that CI runs), another context, another statement, another profile, proofs of the wrong
+  length, a challenge that is not ground, a malformed opening.
+* **Fuzzing** (`fuzz/`, cargo-fuzz): `verify` on arbitrary bytes cut or padded to a proof's length,
+  and on valid proofs with changes that the fuzzer chooses, must refuse every changed proof without
+  a panic and accept the unchanged ones. CI runs each target for a minute.
 * **Gadgets** (`tests/gadgets.rs`): a SHAKE256 preimage under both layouts against RustCrypto's
   SHAKE256, the UOV equation on a signature of quadric-uov, and the UOV verification circuit
   `P(s) = SHAKE256(msg ‖ salt)` over one witness, each with a forged proof rejected. Unit tests:
   the plain rounds against RustCrypto's Keccak-f[1600], $`\chi^{-1}`$ against $`\chi`$, one block
   against SHAKE256.
 * **Units**: field laws, PMULL and PCLMULQDQ against portable multiplication (PCLMULQDQ tested as
-  x86-64 code under Rosetta 2 on Apple silicon), the $`\mathrm{GF}(2^8)`$ embedding as a ring
+  x86-64 code under Rosetta 2 on Apple silicon), the kernels of every instruction set that the
+  processor has against the portable ones (four products, VPCLMULQDQ on the EPYC, `ZKHash`'s
+  absorption, `VOLEHash`'s chains, `LeafHash`'s product), the $`\mathrm{GF}(2^8)`$ embedding as a ring
   homomorphism (every pair), the transposition, the PRG stream, AES on every backend of the
   processor against the `aes` crate and FIPS 197 (the tree's and the leaves' kernels, streams of
   every length up to 40 blocks and longer, the counter wrapping), the batched `ZKHash` against its
@@ -83,8 +94,8 @@ SHAKE256 preimage.
 * **Wiping** (`tests/wipe.rs`): an allocator that inspects every block freed while a test watches.
   The prover's evaluations of each statement free nothing with data in it, a gadget output that a
   statement drops is seen, and the VOLE commitment frees no secret and wipes `u`, the rows of `V`
-  and the node keys when it is dropped. `examples/stack_depth.rs`: a proof uses at most 9,400
-  bytes of stack on x86-64 Linux and 7,960 on AArch64 macOS (rustc 1.100, 2026-12-04), and leaves
+  and the node keys when it is dropped. `examples/stack_depth.rs`: a proof uses at most 9,000
+  bytes of stack on x86-64 Linux and 7,928 on AArch64 macOS (rustc 1.100, 2026-12-05), and leaves
   nothing in the 16 KiB that `prove` overwrites after it.
 * **Constant time under Memcheck** (`tests/ctgrind.rs`): proofs under both profiles of products
   of bits at the degrees 3 and 5, embedded $`\mathrm{GF}(2^8)`$ products, a SHAKE256 preimage
@@ -97,18 +108,18 @@ SHAKE256 preimage.
   checked the portable product, not PMULL, which Linux builds then did not use.
 * **Constant time in the machine code** (`examples/asmcheck_probes.rs`): side-channel-toolkit's
   assembly checker reads the kernels that the prover applies to secrets (the products of each
-  backend, the term of a committed bit, the plain check's search, `LeafHash`, `VOLEHash`, rounds of
-  Keccak, and AES: eight nodes of the tree, four leaves, a key schedule and a stream of 2857
-  bytes) and finds no branch, memory address or division that depends on a secret, while it flags
+  backend, four products in one call, VPCLMULQDQ on x86-64, `ZKHash`'s absorption, the term of a
+  committed bit, the plain check's search, `LeafHash`, `VOLEHash`, rounds of Keccak, and AES:
+  eight nodes of the tree, four leaves, a key schedule and a stream of 2857 bytes) and finds no branch, memory address or division that depends on a secret, while it flags
   two functions documented for public values (the table of the $`\mathrm{GF}(2^8)`$ embedding, a
   power by square and multiply). CI runs it on x86-64 and arm64 Linux and on macOS, whose Apple
   builds Memcheck cannot check.
 * **Timing** (`examples/timing_screen.rs`): dudect's test (side-channel-toolkit's `timing`) of the
   same kernels, AES among them, of a prover's pass and of the plain check, on fixed against random
   secrets, with a control for each and the power by square and multiply as the leak that must
-  show. On 2026-12-04 for 0.1.2, a hundred thousand measurements per test, every test behaved as
+  show. On 2026-12-05 for 0.1.3, a hundred thousand measurements per test, every test behaved as
   expected on an Apple M4 with and without DIT and on an AMD EPYC (Zen 3), none repeated: no clean
-  target beyond |t| 3.43, no control beyond 3.31, and the power at |t| 1,152 to 9,696.
+  target beyond |t| 3.22, no control beyond 3.53, and the power at |t| 4,141 to 6,545.
 
 What is not tested: the FAEST signature end to end (the AES statement of FAEST is not
 implemented here, so the NIST known answers of FAEST are not reproduced), timing on other
@@ -116,25 +127,35 @@ processors, and timing beyond the kernels and statements of the screen. A timing
 finds nothing shows no leak larger than what its runs could detect, not that none exists. The
 inspection of freed memory covers the prover's evaluators and the VOLE commitment, not a whole
 proof, whose other secrets are in buffers that side-channel-toolkit's `wipe` wipes on drop. The
-assembly checker does not read `ZKHash` and `prg::Prg`, whose state passes through memory that it
-takes for secret, nor the transposition, and on x86-64 it reads the stream of AES as it runs with
-VAES, not with AES-NI alone: Memcheck checks these in every proof of `tests/ctgrind.rs`, on
-Linux only.
+assembly checker does not read `uhash::ZkHasher` and `prg::Prg` (it reads their kernels), whose
+state passes through memory that it takes for secret, nor the transposition, and on x86-64 it
+reads the stream of AES and the four products as they run with VAES and VPCLMULQDQ, not with
+AES-NI and PCLMULQDQ alone: Memcheck checks these in every proof of `tests/ctgrind.rs`, on Linux
+only. The timing screen's product in GF(2^128) flags a leak on the first attempt in most runs on
+GitHub's macOS runner, with equal means in both classes, and passes its repeat but once, which
+failed the job: its cause is not known (it is not the resolution of the counter, which the Apple
+M4 shares, where the target never flags).
 
 ## Performance
 
 Proofs on an AMD EPYC (Milan, Zen 3), one core of a shared virtual machine under load (load
-average about 83), rustc 1.100.0, the default build, 2026-12-04, with voleith 0.1.2: the median of
+average about 78), rustc 1.100.0, the default build, 2026-12-05, with voleith 0.1.3: the median of
 five runs of a harness that calls the public API, the statements of `tests/common`, small / fast
 profile. The CHANGELOG compares each release with the one before it.
 
 | statement | prove | verify |
 |---|---|---|
-| SHAKE256 preimage, constraints of degree 2 | 33.2 / 11.1 ms | 24.1 / 7.42 ms |
-| SHAKE256 preimage, degree 16 | 32.7 / 21.2 ms | 10.0 / 2.92 ms |
-| UOV verification circuit, degree 16 | 34.5 / 23.9 ms | 11.6 / 4.16 ms |
-| `VOLECommit` / `VOLEReconstruct`, rows of 2857 bytes | 15.9 / 2.08 ms | 13.9 / 1.98 ms |
-| a leaf's expansion by `prg::Prg`: a new AES key and 2857 bytes | 310 ns | |
+| SHAKE256 preimage, constraints of degree 2 | 31.7 / 10.4 ms | 23.3 / 6.98 ms |
+| SHAKE256 preimage, degree 16 | 27.0 / 16.0 ms | 9.81 / 2.85 ms |
+| UOV verification circuit, degree 16 | 28.6 / 18.3 ms | 11.3 / 4.12 ms |
+| `VOLECommit` / `VOLEReconstruct`, rows of 2857 bytes | 15.3 / 1.97 ms | 13.6 / 1.95 ms |
+| a leaf's expansion by `prg::Prg`: a new AES key and 2857 bytes | 301 ns | |
+
+Built with the instructions enabled at compile time
+(`RUSTFLAGS='-C target-feature=+pclmulqdq,+avx2,+vpclmulqdq,+aes,+ssse3,+vaes'`, or
+`-C target-cpu=native` on the machine that runs it), the products of a statement's code inline
+instead of being calls, and on the same EPYC proving and verifying take 13 % to 20 % less time
+(three runs).
 
 Building blocks on an Apple M4 (performance cores), macOS 27.2.1, rustc 1.100.1, 2026-11-30, with
 voleith 0.1.0, whose code for these 0.1.2 did not change: the mean of criterion's means over two runs

@@ -36,28 +36,12 @@ impl VoleHasher {
         }
     }
 
-    #[inline(always)]
-    fn block(&self, h0: &mut Gf128, h1: &mut Gf64, data: &[u8]) {
-        *h0 = *h0 * self.s + Gf128::from_slice(data);
-        *h1 = *h1 * self.t + Gf64::from_slice(data);
-        *h1 = *h1 * self.t + Gf64::from_slice(&data[8..]);
-    }
-
     /// The hash of `x`, which must be longer than [`VOLE_HASH_BYTES`].
     #[inline]
     pub fn hash(&self, x: &[u8]) -> [u8; VOLE_HASH_BYTES] {
         let (x0, x1) = x.split_at(x.len() - VOLE_HASH_BYTES);
-        let mut h0 = Gf128::ZERO;
-        let mut h1 = Gf64::default();
-        let (blocks, rem) = x0.as_chunks::<16>();
-        for data in blocks {
-            self.block(&mut h0, &mut h1, data);
-        }
-        if !rem.is_empty() {
-            let mut padded = [0u8; 16];
-            padded[..rem.len()].copy_from_slice(rem);
-            self.block(&mut h0, &mut h1, &padded);
-        }
+        // both chains over the whole of x0 in one call (`field::vole_hash`)
+        let (h0, h1) = crate::field::vole_hash(self.s, self.t, x0);
         let h1 = Gf128(h1.0 as u128);
         let h2 = self.r[0] * h0 + self.r[1] * h1;
         let h3 = self.r[2] * h0 + self.r[3] * h1;
@@ -141,16 +125,15 @@ impl ZkHasher {
     }
 
     /// $`(h_0, h_1)`$ with the buffered inputs absorbed:
-    /// $`h \cdot s^r + \sum_j x_j s^{r-1-j}`$ for the $`r`$ inputs in the buffer.
+    /// $`h \cdot s^r + \sum_j x_j s^{r-1-j}`$ for the $`r`$ inputs in the buffer, in one call
+    /// that reduces each sum once (`field::zk_absorb`).
     #[inline]
     fn absorbed(&self) -> (Gf128, Gf128) {
-        let r = self.filled;
-        let mut a0 = self.h0 * self.s_pows[r];
-        let mut a1 = self.h1 * self.t_pows[r];
-        for (j, &x) in self.buffer[..r].iter().enumerate() {
-            a0 += x * self.s_pows[r - 1 - j];
-            a1 += x * self.t_pows[r - 1 - j];
-        }
+        let [a0, a1] = crate::field::zk_absorb(
+            [self.h0, self.h1],
+            &self.buffer[..self.filled],
+            [&self.s_pows, &self.t_pows],
+        );
         (a0, a1)
     }
 
@@ -190,13 +173,8 @@ pub fn leaf_hash(uhash: &[u8; 48], x: &[u8; 64]) -> [u8; 48] {
         u128::from_le_bytes(uhash[16 * i..16 * i + 16].try_into().expect("16"))
     });
     let x0 = u128::from_le_bytes(x[..16].try_into().expect("16"));
-    // the 512-bit product u · x0 in four 128-bit limbs
-    let mut p = [0u128; 4];
-    for (i, &ui) in u.iter().enumerate() {
-        let (lo, hi) = crate::field::clmul128(ui, x0);
-        p[i] ^= lo;
-        p[i + 1] ^= hi;
-    }
+    // the 512-bit product u · x0 in four 128-bit limbs, in one call
+    let mut p = crate::field::clmul_3x1(&u, x0);
     // x³⁸⁴ ≡ x¹² + x³ + x² + 1: the top limb reduced into the two lowest, without overflow
     // (top · (x¹² + x³ + x² + 1) has degree below 140)
     let top = p[3];
