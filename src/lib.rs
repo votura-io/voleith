@@ -12,6 +12,7 @@
 //!
 //! Version 0.1, not audited.
 
+mod aes;
 pub mod bavc;
 pub mod cs;
 pub mod field;

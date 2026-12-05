@@ -13,7 +13,9 @@
 //! With `RUSTFLAGS='--cfg voleith_portable --cfg aes_backend="soft"'` the same check runs on the
 //! portable carry-less multiplication and the software AES of the `aes` crate, which processors
 //! without PCLMULQDQ, PMULL or the AES instructions run. With `VOLEITH_BACKEND` set to `pmull`,
-//! `pclmulqdq` or `portable`, the check fails unless that is the product it runs.
+//! `pclmulqdq` or `portable`, the check fails unless that is the product it runs, and with
+//! `VOLEITH_AES` set to `armv8`, `aes-ni`, `vaes` or `aes crate`, unless that is the AES of the
+//! PRG.
 //!
 //! It proves, under both profiles, products of bits at the degrees 3 and 5 (passes of four points
 //! and of one), products in the embedded GF(2⁸), a SHAKE256 preimage under both layouts of the
@@ -29,7 +31,7 @@ use common::{
 };
 use rand_core::{CryptoRng, RngCore};
 use side_channel_toolkit::ctgrind::{public, running_on_valgrind, secret};
-use voleith::{Profile, Statement, field, gadgets::keccak::Layout, prove, verify};
+use voleith::{Profile, Statement, field, gadgets::keccak::Layout, prg, prove, verify};
 
 /// A random number generator whose every output is secret.
 struct SecretRng(ShakeRng);
@@ -115,20 +117,28 @@ fn main() {
         std::process::exit(1);
     }
     eprintln!(
-        "ctgrind: carry-less multiplication {}, AES {}",
+        "ctgrind: carry-less multiplication {}, AES {}{}",
         field::backend(),
-        if cfg!(aes_backend = "soft") {
-            "in software (fixslice)"
+        prg::backend(),
+        if prg::backend() == "aes crate" && cfg!(aes_backend = "soft") {
+            " (its software AES, fixsliced)"
         } else {
-            "as the aes crate chooses"
+            ""
         }
     );
-    // CI names the product that each job means to check, so that a job cannot check another in
-    // silence (voleith 0.1.0's arm64 job checked the portable product where it claimed PMULL)
+    // CI names the product and the AES that each job means to check, so that a job cannot check
+    // others in silence (voleith 0.1.0's arm64 job checked the portable product where it claimed
+    // PMULL)
     if let Some(expected) = std::env::var_os("VOLEITH_BACKEND")
         && expected != field::backend()
     {
         eprintln!("ctgrind: VOLEITH_BACKEND={expected:?}, but this run multiplies otherwise");
+        std::process::exit(1);
+    }
+    if let Some(expected) = std::env::var_os("VOLEITH_AES")
+        && expected != prg::backend()
+    {
+        eprintln!("ctgrind: VOLEITH_AES={expected:?}, but this run encrypts otherwise");
         std::process::exit(1);
     }
     let mut rng = SecretRng(ShakeRng::new("ctgrind prover"));

@@ -98,9 +98,10 @@ jobs:
   # `ctgrind` the witness and the prover's randomness are undefined to Valgrind's Memcheck, which
   # then reports every branch and every memory address that depends on them in the release binary
   # as built here, but for what the prover reveals on purpose and marks public. Each job names the
-  # carry-less multiplication that it checks (VOLEITH_BACKEND), and the check fails if the binary
-  # runs another: PCLMULQDQ on x86-64 and PMULL on arm64, both detected at run time, then the
-  # portable product with the software AES of the `aes` crate on both.
+  # carry-less multiplication and the AES that it checks (VOLEITH_BACKEND, VOLEITH_AES), and the
+  # check fails if the binary runs others: PCLMULQDQ and AES-NI on x86-64 (Valgrind offers no VAES)
+  # and PMULL and the AES instructions on arm64, all detected at run time, then the portable
+  # product with the software AES of the `aes` crate on both.
   valgrind:
     strategy:
       fail-fast: false
@@ -108,19 +109,24 @@ jobs:
         include:
           - os: ubuntu-latest
             backend: pclmulqdq
+            aes: aes-ni
           - os: ubuntu-24.04-arm
             backend: pmull
+            aes: armv8
           - os: ubuntu-latest
             backend: portable
+            aes: aes crate
             rustflags: --cfg voleith_portable --cfg aes_backend="soft"
           - os: ubuntu-24.04-arm
             backend: portable
+            aes: aes crate
             rustflags: --cfg voleith_portable --cfg aes_backend="soft"
     runs-on: ${{ matrix.os }}
     env:
       CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
       CTGRIND_REQUIRED: "1"
       VOLEITH_BACKEND: ${{ matrix.backend }}
+      VOLEITH_AES: ${{ matrix.aes }}
       RUSTFLAGS: ${{ matrix.rustflags }}
     steps:
       - uses: actions/checkout@v7
@@ -137,7 +143,8 @@ jobs:
           valgrind --error-exitcode=1 --track-origins=yes --num-callers=40 "$bin"
 
   # The same check on 32-bit x86, natively, in the Debian release whose i386 packages it needs:
-  # the portable product compiled for 32-bit registers.
+  # the portable product compiled for 32-bit registers, and the `aes` crate's AES (voleith's own
+  # use of AES-NI is for x86-64 only).
   valgrind-i686:
     runs-on: ubuntu-latest
     container: debian:trixie
@@ -145,6 +152,7 @@ jobs:
       CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
       CTGRIND_REQUIRED: "1"
       VOLEITH_BACKEND: portable
+      VOLEITH_AES: aes crate
       CARGO_TARGET_I686_UNKNOWN_LINUX_GNU_LINKER: i686-linux-gnu-gcc
     steps:
       - run: |
@@ -168,15 +176,16 @@ jobs:
   # (examples/asmcheck_probes.rs): each must have no conditional branch, memory address or division
   # that depends on a secret, and two functions documented for public values must each show one.
   # On x86-64 and arm64 Linux the instructions are enabled at compile time, so that the products
-  # and AES themselves are read, and on macOS, whose Apple builds Memcheck cannot check, they are
-  # part of the target. Then the portable products.
+  # and AES themselves are read rather than their detection at run time, VAES among them on
+  # x86-64 (the AES-NI stream without it is Memcheck's), and on macOS, whose Apple builds Memcheck
+  # cannot check, they are part of the target. Then the portable products.
   asmcheck:
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
-            native: -C target-feature=+pclmulqdq,+aes
+            native: -C target-feature=+pclmulqdq,+aes,+ssse3,+avx2,+vaes
             lib: so
           - os: ubuntu-24.04-arm
             native: -C target-feature=+aes

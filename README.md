@@ -28,7 +28,13 @@ SHAKE256 preimage.
   grinding of `chall3`. Multiplication in $`\mathrm{GF}(2^{128})`$ uses PMULL on AArch64 and
   PCLMULQDQ on x86-64 where the processor has them (detected at run time, unless the target has
   them, as Apple's have PMULL), and a constant-time portable carry-less multiplication elsewhere
-  (`field::backend` names the one that runs).
+  (`field::backend` names the one that runs). AES runs on the AES instructions in the same way,
+  `AESE` and `AESMC` on AArch64 and AES-NI on x86-64, with VAES for the leaves' expansions where
+  the processor has it, and on the software AES of the `aes` crate elsewhere (`prg::backend`). The
+  vector commitment expands eight nodes of its tree at a time and commits four leaves at a time,
+  their key schedules made as their rounds run, and the expansion makes eight schedules at a time
+  and runs eight blocks of a stream at a time (sixteen with VAES), so that the AES units do not
+  wait for one key's chain of rounds.
 * **Constraint systems** (`cs`): a statement writes its constraints once, generically over an
   evaluator, with values that carry their degree so that sums of different degrees are made
   homogeneous. The verifier evaluates at $`X = \Delta`$. The prover evaluates at $`d`$ points and
@@ -66,7 +72,9 @@ SHAKE256 preimage.
   against SHAKE256.
 * **Units**: field laws, PMULL and PCLMULQDQ against portable multiplication (PCLMULQDQ tested as
   x86-64 code under Rosetta 2 on Apple silicon), the $`\mathrm{GF}(2^8)`$ embedding as a ring
-  homomorphism (every pair), the transposition, the PRG stream, the batched `ZKHash` against its
+  homomorphism (every pair), the transposition, the PRG stream, AES on every backend of the
+  processor against the `aes` crate and FIPS 197 (the tree's and the leaves' kernels, streams of
+  every length up to 40 blocks and longer, the counter wrapping), the batched `ZKHash` against its
   definition, interpolation, the three evaluators agreeing on a small system, and two proofs of
   one statement differing (`tests/proofs.rs`).
 * **Pinned proofs** (`tests/pinned_proofs.rs`): the length and SHA-256 of 20 proofs from a
@@ -75,27 +83,28 @@ SHAKE256 preimage.
 * **Wiping** (`tests/wipe.rs`): an allocator that inspects every block freed while a test watches.
   The prover's evaluations of each statement free nothing with data in it, a gadget output that a
   statement drops is seen, and the VOLE commitment frees no secret and wipes `u`, the rows of `V`
-  and the node keys when it is dropped. `examples/stack_depth.rs`: a proof uses at most 8,632
-  bytes of stack on x86-64 Linux and 8,152 on AArch64 macOS (rustc 1.100, 2026-12-04), and leaves
+  and the node keys when it is dropped. `examples/stack_depth.rs`: a proof uses at most 9,400
+  bytes of stack on x86-64 Linux and 7,960 on AArch64 macOS (rustc 1.100, 2026-12-04), and leaves
   nothing in the 16 KiB that `prove` overwrites after it.
 * **Constant time under Memcheck** (`tests/ctgrind.rs`): proofs under both profiles of products
   of bits at the degrees 3 and 5, embedded $`\mathrm{GF}(2^8)`$ products, a SHAKE256 preimage
   under both layouts, the UOV equation and the UOV verification circuit under both layouts, and
   the refusal of a false witness of each, with the witness and the prover's randomness marked
-  undefined. CI runs it with the feature `constant-time` on x86-64 Linux with PCLMULQDQ, on arm64
-  Linux with PMULL, on both with the portable product and the software AES of the `aes` crate, and
-  on 32-bit x86, each job naming the product that it checks, and Memcheck must report nothing.
-  Until 0.1.1 the arm64 job checked the portable product, not PMULL, which Linux builds then did
-  not use.
+  undefined. CI runs it with the feature `constant-time` on x86-64 Linux with PCLMULQDQ and AES-NI
+  (Valgrind offers no VAES), on arm64 Linux with PMULL and the AES instructions, on both with the
+  portable product and the software AES of the `aes` crate, and on 32-bit x86, each job naming the
+  product and the AES that it checks, and Memcheck must report nothing. Until 0.1.1 the arm64 job
+  checked the portable product, not PMULL, which Linux builds then did not use.
 * **Constant time in the machine code** (`examples/asmcheck_probes.rs`): side-channel-toolkit's
   assembly checker reads the kernels that the prover applies to secrets (the products of each
   backend, the term of a committed bit, the plain check's search, `LeafHash`, `VOLEHash`, rounds of
-  Keccak, the PRG on AArch64) and finds no branch, memory address or division that depends on a
-  secret, while it flags two functions documented for public values (the table of the
-  $`\mathrm{GF}(2^8)`$ embedding, a power by square and multiply). CI runs it on x86-64 and arm64
-  Linux and on macOS, whose Apple builds Memcheck cannot check.
+  Keccak, and AES: eight nodes of the tree, four leaves, a key schedule and a stream of 2857
+  bytes) and finds no branch, memory address or division that depends on a secret, while it flags
+  two functions documented for public values (the table of the $`\mathrm{GF}(2^8)`$ embedding, a
+  power by square and multiply). CI runs it on x86-64 and arm64 Linux and on macOS, whose Apple
+  builds Memcheck cannot check.
 * **Timing** (`examples/timing_screen.rs`): dudect's test (side-channel-toolkit's `timing`) of the
-  same kernels, of a prover's pass and of the plain check, on fixed against random secrets, with a
+  same kernels, AES among them, of a prover's pass and of the plain check, on fixed against random secrets, with a
   control for each and the power by square and multiply as the leak that must show. On
   2026-12-04, a hundred thousand measurements per test, every test behaved as expected on an Apple
   M4 with and without DIT and on an AMD EPYC (Zen 3): no clean target beyond |t| 3.77, no control
@@ -108,9 +117,10 @@ processors, and timing beyond the kernels and statements of the screen. A timing
 finds nothing shows no leak larger than what its runs could detect, not that none exists. The
 inspection of freed memory covers the prover's evaluators and the VOLE commitment, not a whole
 proof, whose other secrets are in buffers that side-channel-toolkit's `wipe` wipes on drop. The
-assembly checker does not read `ZKHash` and the PRG, whose state passes through memory that it
-takes for secret, nor the transposition: Memcheck checks them in every proof of
-`tests/ctgrind.rs`, on Linux only.
+assembly checker does not read `ZKHash` and `prg::Prg`, whose state passes through memory that it
+takes for secret, nor the transposition, and on x86-64 it reads the stream of AES as it runs with
+VAES, not with AES-NI alone: Memcheck checks these in every proof of `tests/ctgrind.rs`, on
+Linux only.
 
 ## Performance
 
@@ -154,9 +164,10 @@ witness hand out and get back (`cs::Eval::take_vals`), and the sponges of the ra
 (`shake` with its feature `zeroize`). A statement gives back with `Eval::give_vals` every vector of
 values that it takes from the evaluator or that a gadget returns: one that it drops goes back to
 the allocator with the prover's values in it. After the proof, `prove` overwrites 16 KiB of stack
-below its frame, about twice what a proof of the statements of the tests uses, where the key
-schedules of the PRGs stayed. The code of a statement's constraints runs inside the proof and
-counts toward that depth. `Layout::write_witness` writes the witness of the SHAKE256 gadget
+below its frame, about twice what a proof of the statements of the tests uses, where the round
+keys that the AES kernels make as they go may stay. The key schedules that they keep are wiped
+when they are dropped. The code of a statement's constraints runs inside the proof and counts
+toward that depth. `Layout::write_witness` writes the witness of the SHAKE256 gadget
 without a copy on the heap. The witness that the caller passes is the caller's to wipe.
 
 ## Features
@@ -167,16 +178,15 @@ without a copy on the heap. The witness that the caller passes is the caller's t
   prover's own constant-time code, which costs nothing, stays without it.
 * `zeroize`: the drops of a proof's secrets, of the decommitments and of the prover's evaluators
   and their pools, the overwriting of the stack after a proof and after `Layout::write_witness`,
-  and the sponges (`shake/zeroize`), through side-channel-toolkit's `wipe`.
+  the sponges (`shake/zeroize`) and the AES key schedules (`aes/zeroize` where the `aes` crate
+  serves), through side-channel-toolkit's `wipe`.
 * `ctgrind`: side-channel-toolkit's Valgrind client requests, for `tests/ctgrind.rs`. Without it
   the hooks compile to nothing.
 
 ## Notes
 
-* `aes` with its feature `zeroize`, which other crates of a build may enable, wipes every AES key
-  schedule on drop. The PRG holds its cipher in `ManuallyDrop` instead (`prg`): a proof keys tens
-  of thousands of PRGs, and the wiping doubled the time of a verification. The seeds are wiped by
-  their owners.
+* `--cfg voleith_portable` selects the portable product and the `aes` crate everywhere. With
+  `--cfg aes_backend="soft"` as well, the crate's own, the crate runs its software AES.
 * `VOLEITH_TRACE=1` prints the time of each phase of `prove` and `verify` to standard error.
 * Single-threaded.
 

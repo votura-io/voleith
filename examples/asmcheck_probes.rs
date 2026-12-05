@@ -12,30 +12,37 @@
 //! ```
 //!
 //! On x86-64 and Linux's AArch64, build with the instructions enabled
-//! (`RUSTFLAGS='-C target-feature=+pclmulqdq,+aes'`, or `+aes`), so that the checker reads the
-//! products and AES themselves rather than the run-time detection, whose cached result it would
-//! take for a secret. With `RUSTFLAGS='--cfg voleith_portable'` the products are the portable ones.
+//! (`RUSTFLAGS='-C target-feature=+pclmulqdq,+aes,+ssse3,+avx2,+vaes'`, or `+aes`), so that the
+//! checker reads the products and AES themselves rather than the run-time detection, whose cached
+//! result it would take for a secret. With `RUSTFLAGS='--cfg voleith_portable'` the products are the portable ones.
 //! On macOS the library is `libasmcheck_probes.dylib`: Memcheck cannot check Apple builds, this
 //! can.
 //!
+//! On x86-64 the AES of the PRG is read as it runs on a processor with VAES, the instructions
+//! enabled with `+aes,+ssse3,+avx2,+vaes`: the stream of a processor without VAES (AES-NI alone) is
+//! the one that Memcheck checks, since Valgrind does not offer VAES. With `--cfg voleith_portable`
+//! the AES probes are left out: the PRG then runs the `aes` crate's software AES, whose calls the
+//! checker does not follow, and which the portable jobs of Memcheck check.
+//!
 //! Not probed: `ZKHash` (`uhash::ZkHasher`), whose state of 528 bytes the compiler moves with
 //! `memcpy`, a call that the checker does not follow, after which it takes the whole stack for
-//! secret, and the PRG (`prg::Prg`), whose reads go through the `aes` crate's state in memory, which
-//! the checker takes for secret: on x86-64 it also chooses between AES-NI and VAES at run time.
-//! Memcheck checks both in every proof of `tests/ctgrind.rs`.
+//! secret. Memcheck checks it in every proof of `tests/ctgrind.rs`.
 
 // The probes are exported by their symbol names, which say what each checks.
 #![allow(missing_docs, unreachable_pub, unsafe_code)]
 
 use side_channel_toolkit::ct::Mask;
-#[cfg(not(voleith_portable))]
-use voleith::uhash::VoleHasher;
 use voleith::{
     Gf128,
     cs::{L4, fold_failure, x_if_bit},
     field::Gf64,
     gadgets::keccak::{State, chi_inverse, round},
     uhash::leaf_hash,
+};
+#[cfg(not(voleith_portable))]
+use voleith::{
+    prg::{leaf_blocks, node_blocks, stream},
+    uhash::VoleHasher,
 };
 
 /// A product in GF(2¹²⁸), as the build dispatches it (PMULL, PCLMULQDQ or portable).
@@ -91,6 +98,40 @@ pub extern "C" fn voleith_probe_leaf_hash(uhash: &[u8; 48], x: &[u8; 64], out: &
 #[unsafe(no_mangle)]
 pub extern "C" fn voleith_probe_vole_hash(h: &VoleHasher, x: &[u8; 1100], out: &mut [u8; 18]) {
     *out = h.hash(x);
+}
+
+/// The children of eight nodes of the seed tree (`prg::node_blocks`): AES-128 of two counter blocks
+/// under each secret key, the keys' schedules made as the rounds run. The 256 bytes leave folded
+/// into one word, since a copy of them would be a call of `memcpy`.
+#[cfg(not(voleith_portable))]
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_node_blocks(keys: &[[u8; 16]; 8], iv: &[u8; 16], out: &mut u128) {
+    let blocks = node_blocks(keys, iv, &[7, 8, 9, 10, 11, 12, 13, 14]);
+    *out = blocks
+        .as_flattened()
+        .iter()
+        .fold(0, |acc, b| acc ^ u128::from_le_bytes(*b));
+}
+
+/// The four blocks of four leaves (`prg::leaf_blocks`), their seeds and what their commitments
+/// hash.
+#[cfg(not(voleith_portable))]
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_leaf_blocks(keys: &[[u8; 16]; 4], iv: &[u8; 16], out: &mut u128) {
+    let blocks = leaf_blocks(keys, iv, 5);
+    *out = blocks
+        .as_flattened()
+        .iter()
+        .fold(0, |acc, b| acc ^ u128::from_le_bytes(*b));
+}
+
+/// A leaf's expansion (`prg::stream`): the schedule of a secret key, then 2857 bytes of its
+/// stream, the last block cut. `prg::Prg` runs the same, but the checker takes its state in memory
+/// for secret, and the branches on it with it.
+#[cfg(not(voleith_portable))]
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_prg_stream(sd: &[u8; 16], iv: &[u8; 16], out: &mut [u8; 2857]) {
+    stream(sd, iv, 0x8000_0001, out);
 }
 
 /// A round of Keccak-f\[1600\] on a secret state, as in the witness of the SHAKE256 gadget.

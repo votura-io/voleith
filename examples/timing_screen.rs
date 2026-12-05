@@ -36,8 +36,7 @@ use side_channel_toolkit::{
 use voleith::{
     Gf128, Statement,
     cs::{CheckEval, L4, ProverEval, fold_failure, x_if_bit},
-    field,
-    prg::Prg,
+    field, prg,
     uhash::{VoleHasher, ZkHashKey, leaf_hash},
 };
 
@@ -221,17 +220,50 @@ const TARGETS: &[Target] = &[
         },
     },
     Target {
-        name: "a leaf's expansion, 2857 bytes under a secret seed",
+        name: "a leaf's expansion (prg::stream), 2857 bytes under a secret seed",
         kind: Kind::Clean,
         run: |test, control| {
             let fixed = |rng: &mut Rng| (shares(SECRET, rng), [0u8; LEAF]);
             let random = |rng: &mut Rng| (shares(u128_of(rng), rng), [0u8; LEAF]);
             expect(
                 test.run(fixed, draw(control, fixed, random), |((a, b), out)| {
-                    Prg::new(&(*a ^ *b).to_le_bytes(), &[7; 16], 0x8000_0001).read(&mut out[..]);
+                    prg::stream(
+                        &(*a ^ *b).to_le_bytes(),
+                        &[7; 16],
+                        0x8000_0001,
+                        &mut out[..],
+                    );
                     let _ = black_box(out[0]);
                 }),
             )
+        },
+    },
+    Target {
+        name: "eight nodes of the seed tree (prg::node_blocks), secret keys",
+        kind: Kind::Clean,
+        run: |test, control| {
+            let fixed = |rng: &mut Rng| shares(SECRET, rng);
+            let random = |rng: &mut Rng| shares(u128_of(rng), rng);
+            expect(test.run(fixed, draw(control, fixed, random), |(a, b)| {
+                // eight keys from the secret, in registers
+                let keys: [[u8; 16]; 8] =
+                    core::array::from_fn(|n| (*a ^ *b ^ n as u128).to_le_bytes());
+                let tweaks = [7, 8, 9, 10, 11, 12, 13, 14];
+                let _ = black_box(prg::node_blocks(&keys, &[7; 16], &tweaks));
+            }))
+        },
+    },
+    Target {
+        name: "four leaves' blocks (prg::leaf_blocks), secret keys",
+        kind: Kind::Clean,
+        run: |test, control| {
+            let fixed = |rng: &mut Rng| shares(SECRET, rng);
+            let random = |rng: &mut Rng| shares(u128_of(rng), rng);
+            expect(test.run(fixed, draw(control, fixed, random), |(a, b)| {
+                let keys: [[u8; 16]; 4] =
+                    core::array::from_fn(|n| (*a ^ *b ^ n as u128).to_le_bytes());
+                let _ = black_box(prg::leaf_blocks(&keys, &[7; 16], 5));
+            }))
         },
     },
     Target {

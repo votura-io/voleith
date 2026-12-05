@@ -3,9 +3,12 @@
 //! VOLE instances, leaf commitments with a universal hash, and an opening of all leaves but one
 //! per instance whose size is bounded by `T_open` nodes.
 
+use core::ops::Range;
+
 use crate::{
+    aes::{self, Backend},
     oracle::{Hasher, Oracle},
-    prg::{Iv, Prg, SEED_BYTES},
+    prg::{Iv, LEAVES, NODES, SEED_BYTES, first_block, leaf_blocks, node_blocks},
     profile::{LAMBDA_BYTES, Profile},
     uhash::leaf_hash,
 };
@@ -64,11 +67,45 @@ pub struct Opening<'a> {
 /// `LeafCommit(key, iv, tweak, uhash)`: `PRG(key, iv, tweak)` gives $`4\lambda`$ bits, whose
 /// first $`\lambda`$ are the leaf seed and whose `LeafHash` is the commitment.
 pub fn leaf_commit(key: &Seed, iv: &Iv, tweak: u32, uhash: &[u8; 48]) -> (Seed, LeafCommitment) {
-    let mut hash = [0u8; 4 * LAMBDA_BYTES];
-    Prg::new(key, iv, tweak).read(&mut hash);
-    let com = leaf_hash(uhash, &hash);
-    let sd = hash[..SEED_BYTES].try_into().expect("16 bytes");
-    (sd, com)
+    let [blocks] = aes::blocks::<1, 4>(Backend::detect(), &[*key], &[first_block(iv, tweak)]);
+    commitment_of(&blocks, uhash)
+}
+
+/// The seed and the commitment of a leaf from the four blocks of its PRG.
+#[inline]
+fn commitment_of(blocks: &[[u8; 16]; 4], uhash: &[u8; 48]) -> (Seed, LeafCommitment) {
+    let hash: &[u8; 4 * LAMBDA_BYTES] = blocks.as_flattened().try_into().expect("64 bytes");
+    (blocks[0], leaf_hash(uhash, hash))
+}
+
+/// The internal nodes of a tree of `l` leaves, level by level: no node of a level is the
+/// ancestor of another, so that a level's nodes expand together.
+fn levels(l: usize) -> impl Iterator<Item = Range<usize>> {
+    (0..usize::BITS - 1)
+        .map(move |d| (1usize << d) - 1..((1usize << (d + 1)) - 1).min(l - 1))
+        .take_while(|level| !level.is_empty())
+}
+
+/// Expands the nodes `alphas` of one level, whose keys are set, into their children: node
+/// $`\alpha`$ with the tweak $`\alpha`$ into $`2\alpha + 1`$ and $`2\alpha + 2`$, [`NODES`] at a
+/// time.
+fn expand_nodes(keys: &mut [Seed], iv: &Iv, alphas: impl Iterator<Item = usize>) {
+    let mut alphas = alphas.peekable();
+    while alphas.peek().is_some() {
+        let mut batch = [0usize; NODES];
+        let mut count = 0;
+        for (slot, alpha) in batch.iter_mut().zip(&mut alphas) {
+            *slot = alpha;
+            count += 1;
+        }
+        // the unused places of a last, short batch expand node 0 again, whose output is dropped
+        let node_keys = batch.map(|alpha| keys[alpha]);
+        let children = node_blocks(&node_keys, iv, &batch.map(|alpha| alpha as u32));
+        for (&alpha, [left, right]) in batch.iter().zip(children).take(count) {
+            keys[2 * alpha + 1] = left;
+            keys[2 * alpha + 2] = right;
+        }
+    }
 }
 
 /// The keys of the $`2L - 1`$ nodes: `keys[0] = r`, and node $`\alpha`$ expands with the tweak
@@ -77,10 +114,8 @@ fn construct_keys(profile: &Profile, r: &Seed, iv: &Iv) -> Vec<Seed> {
     let l = profile.leaves();
     let mut keys = vec![[0u8; SEED_BYTES]; 2 * l - 1];
     keys[0] = *r;
-    for alpha in 0..l - 1 {
-        let mut prg = Prg::new(&keys[alpha], iv, alpha as u32);
-        keys[2 * alpha + 1] = prg.read_block();
-        keys[2 * alpha + 2] = prg.read_block();
+    for level in levels(l) {
+        expand_nodes(&mut keys, iv, level);
     }
     keys
 }
@@ -110,11 +145,16 @@ pub fn commit(profile: &Profile, r: &Seed, iv: &Iv) -> Commitment {
     for (i, uhash_i) in uhash.iter().enumerate() {
         let mut hi = Hasher::new(Oracle::H1);
         let tweak = (i + l - 1) as u32;
-        for j in 0..profile.leaves_of(i) {
-            let (sd, com) = leaf_commit(&keys[profile.pos_in_tree(i, j)], iv, tweak, uhash_i);
-            hi.update(&com);
-            seeds.push(sd);
-            coms.push(com);
+        debug_assert!(profile.leaves_of(i).is_multiple_of(LEAVES));
+        for j in (0..profile.leaves_of(i)).step_by(LEAVES) {
+            let leaf_keys: [Seed; LEAVES] =
+                core::array::from_fn(|k| keys[profile.pos_in_tree(i, j + k)]);
+            for blocks in &leaf_blocks(&leaf_keys, iv, tweak) {
+                let (sd, com) = commitment_of(blocks, uhash_i);
+                hi.update(&com);
+                seeds.push(sd);
+                coms.push(com);
+            }
         }
         com_hasher.update(&hi.finish_array::<{ 2 * LAMBDA_BYTES }>());
     }
@@ -204,12 +244,8 @@ pub fn reconstruct(
     if next_node.any(|node| node.iter().any(|&b| b != 0)) {
         return None;
     }
-    for i in 0..l - 1 {
-        if !marked[i] {
-            let mut prg = Prg::new(&keys[i], iv, i as u32);
-            keys[2 * i + 1] = prg.read_block();
-            keys[2 * i + 2] = prg.read_block();
-        }
+    for level in levels(l) {
+        expand_nodes(&mut keys, iv, level.filter(|&i| !marked[i]));
     }
     let uhash = uhash_keys(profile, iv);
     let mut com_hasher = Hasher::new(Oracle::H1);
@@ -218,14 +254,20 @@ pub fn reconstruct(
     for (i, uhash_i) in uhash.iter().enumerate() {
         let mut hi = Hasher::new(Oracle::H1);
         let tweak = (i + l - 1) as u32;
-        for j in 0..profile.leaves_of(i) {
-            let alpha = profile.pos_in_tree(i, j);
-            if marked[alpha] {
-                hi.update(hidden.next()?);
-            } else {
-                let (sd, h) = leaf_commit(&keys[alpha], iv, tweak, uhash_i);
-                seeds.push(sd);
-                hi.update(&h);
+        debug_assert!(profile.leaves_of(i).is_multiple_of(LEAVES));
+        for j in (0..profile.leaves_of(i)).step_by(LEAVES) {
+            // a hidden leaf's key is unknown (zero): its blocks are dropped
+            let alphas: [usize; LEAVES] = core::array::from_fn(|k| profile.pos_in_tree(i, j + k));
+            let leaf_keys = alphas.map(|alpha| keys[alpha]);
+            let leaves = leaf_blocks(&leaf_keys, iv, tweak);
+            for (alpha, blocks) in alphas.iter().zip(&leaves) {
+                if marked[*alpha] {
+                    hi.update(hidden.next()?);
+                } else {
+                    let (sd, h) = commitment_of(blocks, uhash_i);
+                    seeds.push(sd);
+                    hi.update(&h);
+                }
             }
         }
         com_hasher.update(&hi.finish_array::<{ 2 * LAMBDA_BYTES }>());

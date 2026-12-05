@@ -3,6 +3,59 @@
 All notable changes to this crate are listed here. The crate follows [semantic
 versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
+## [Unreleased]
+
+Proofs are those of 0.1.1 and 0.1.0 byte for byte, pinned by `tests/pinned_proofs.rs` and by the
+vectors of faest-rs, and the API of 0.1.1 holds, with additions.
+
+### Changed
+
+- AES-128, the PRG of the vector commitment and of the VOLE expansion, runs on voleith's own use
+  of the AES instructions: `AESE` and `AESMC` on little-endian AArch64, AES-NI on x86-64, with VAES
+  for the leaves' expansions where the processor has it, detected at run time unless the target
+  has them. The `aes` crate serves elsewhere (32-bit x86, wasm32, other targets) and with
+  `--cfg voleith_portable`. In 0.1.1 the `aes` crate ran everywhere.
+- The vector commitment expands eight nodes of its seed tree at a time and commits four leaves at
+  a time, the keys' schedules made as their rounds run, and the VOLE expansion makes the schedules
+  of eight leaves at a time and runs eight blocks of a stream at once, sixteen with VAES, so that
+  the AES units do not wait for one key's chain of dependent instructions. A VOLE commitment of
+  rows of 2857 bytes takes 15.6 against 25.1 ms under the small profile on an AMD EPYC (Zen 3),
+  and a reconstruction 13.8 against 23.7 ms. On x86-64 a stream applies each round key to all its
+  blocks before the next, as the compiler, short of registers, ran the blocks one after the other
+  (450 against 330 ns for 2857 bytes with AES-NI on the EPYC, 200 ns with VAES).
+- `prg::Prg` wipes its key schedule and the rest of its last block when it is dropped (with the
+  feature `zeroize`). In 0.1.1 it held the `aes` crate's cipher in `ManuallyDrop` and wiped
+  nothing, as a proof keyed tens of thousands of them and the `aes` crate's wiping doubled the
+  time of a verification. A proof no longer uses `Prg`. A PRG of 32 bytes takes 100 against 90 ns
+  on the EPYC.
+- The feature `zeroize` turns on that of the `aes` crate, whose ciphers then wipe their schedules
+  where the crate serves.
+- A proof of the statements of the tests uses at most 9,400 bytes of stack on x86-64 Linux and
+  7,960 on AArch64 macOS (8,632 and 8,152 with 0.1.1), against the 16 KiB that `prove` overwrites
+  after it.
+
+### Added
+
+- `prg::backend`, the AES that the PRG runs on the processor: `"armv8"`, `"aes-ni"`, `"vaes"` or
+  `"aes crate"`.
+- `prg::node_blocks`, `prg::leaf_blocks` and `prg::stream`, hidden from the documentation: the
+  kernels of the tree, of the leaves and of a leaf's expansion, public for side-channel-toolkit's
+  assembly checker, which now reads them (`examples/asmcheck_probes.rs`), on x86-64 with VAES
+  enabled at compile time so that the run-time detection does not hide them.
+- Unit tests of AES on every backend that the processor has, against the `aes` crate and the
+  known answer of FIPS 197.
+- `tests/ctgrind.rs` names the AES that it runs, and fails unless it is the one in `VOLEITH_AES`,
+  which each job of CI sets: AES-NI on x86-64 (Valgrind offers no VAES), the AES instructions on
+  arm64, the `aes` crate in the portable jobs and on 32-bit x86.
+- The timing screen (`examples/timing_screen.rs`) tests the three kernels of AES, and
+  `benches/voleith.rs` times them (`prg/stream/2857`, `prg/nodes/8`, `prg/leaves/4`).
+
+### Fixed
+
+- The README of 0.1.1 counted the PRG on AArch64 among the kernels that the assembly checker
+  reads, which no probe of 0.1.1 did, while it said further down that the checker did not read
+  the PRG. The probes of 0.1.2 read it.
+
 ## [0.1.1] - 2026-12-04
 
 Proofs are those of 0.1.0 byte for byte, pinned by `tests/pinned_proofs.rs`, and the API of 0.1.0

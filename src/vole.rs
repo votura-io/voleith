@@ -16,14 +16,19 @@ use side_channel_toolkit::wipe::Scratch;
 use side_channel_toolkit::wipe::Secret;
 
 use crate::{
+    aes::{Backend, Ciphers},
     bavc::{self, Commitment, Decommitment, LeafCommitment, Seed},
     field::Gf128,
-    prg::{Iv, Prg},
+    prg::{Iv, first_block},
     profile::{LAMBDA, LAMBDA_BYTES, Profile},
 };
 
 /// The tweak offset of the VOLE expansion.
 const TWEAK_OFFSET: u32 = 1 << 31;
+
+/// Leaves whose key schedules are made together. It divides the leaves of every instance, and
+/// it is even, for the pairs of leaves.
+const LEAVES: usize = 8;
 
 /// $`\lambda`$ rows of $`\hat\ell / 8`$ bytes.
 pub struct Rows {
@@ -82,10 +87,12 @@ fn convert_to_vole<'a>(
     rows: &mut [u8],
     lhat_bytes: usize,
 ) -> Vec<u8> {
-    let tweak = round as u32 + TWEAK_OFFSET;
+    let block = first_block(iv, round as u32 + TWEAK_OFFSET);
+    let backend = Backend::detect();
     let n = profile.leaves_of(round);
     let depth = profile.depth(round);
     let l = lhat_bytes;
+    debug_assert!(n.is_multiple_of(LEAVES));
     rows.fill(0);
     // The stack of partial sums of subtrees, in `depth` slots of `l` bytes: after pair `i` it
     // holds one sum per set bit of `i` and the new pair, `popcount(i) + 1 ≤ depth` of them. The
@@ -94,14 +101,23 @@ fn convert_to_vole<'a>(
     let mut slots = Scratch::zeroed(depth.max(1) * l);
     let mut right = Scratch::zeroed(l);
     let mut top = 0;
-    let expand = |seed: Option<&Seed>, out: &mut [u8]| match seed {
-        Some(sd) => Prg::new(sd, iv, tweak).read(out),
-        None => out.fill(0),
-    };
+    let mut batch: [Option<&Seed>; LEAVES] = [None; LEAVES];
+    // the schedules of the leaves at hand, replaced in place and wiped on return
+    let mut ciphers = Ciphers::<LEAVES>::new(backend, &[[0; 16]; LEAVES]);
     for i in 0..n / 2 {
+        if (2 * i).is_multiple_of(LEAVES) {
+            // the next leaves' schedules, a missing seed's from a zero key, unused
+            batch = core::array::from_fn(|_| seeds.next().expect("N_i seeds"));
+            ciphers.rekey(&batch.map(|sd| sd.copied().unwrap_or_default()));
+        }
+        let expand = |k: usize, out: &mut [u8]| match batch[k] {
+            Some(_) => ciphers.ctr(k, &block, out),
+            None => out.fill(0),
+        };
+        let k = (2 * i) % LEAVES;
         let left = &mut slots[top * l..(top + 1) * l];
-        expand(seeds.next().expect("N_i seeds"), left);
-        expand(seeds.next().expect("N_i seeds"), &mut right);
+        expand(k, left);
+        expand(k + 1, &mut right);
         // level 0: the right leaf counts for bit 0, the parent is the sum of both
         xor_into(&mut rows[..l], &right);
         xor_into(left, &right);

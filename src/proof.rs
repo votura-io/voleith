@@ -289,11 +289,12 @@ pub fn prove<S: Statement, R: RngCore + CryptoRng + ?Sized>(
     proof
 }
 
-/// The bytes of stack that [`prove`] overwrites after the proof: the key schedules of the PRGs of
-/// the tree and of the leaves, and the other copies of secrets that the prover's frames held
-/// (`side_channel_toolkit::wipe::wipe_stack`). About twice what a proof of the statements of the
-/// tests uses in an optimized build: at most 8,632 bytes on x86-64 Linux (rustc 1.100.0) and 8,152
-/// on AArch64 macOS (rustc 1.100.1), measured on 2026-12-04 by `examples/stack_depth.rs`, which
+/// The bytes of stack that [`prove`] overwrites after the proof: the round keys that the AES
+/// kernels of the tree and of the leaves made as they went, and the other copies of secrets that
+/// the prover's frames held (`side_channel_toolkit::wipe::wipe_stack`). About twice what a proof of
+/// the statements of the tests uses in an optimized build: at most 9,400 bytes on x86-64 Linux
+/// (rustc 1.100.0) and 7,960 on AArch64 macOS (rustc 1.100.1), measured on 2026-12-04 for 0.1.2 by
+/// `examples/stack_depth.rs`, which
 /// also checks that no byte with data is left in the wiped area after a proof. The code of a
 /// statement's constraints runs inside the proof and counts toward it. A larger wipe would only
 /// cost stack, which a thread that proves then needs.

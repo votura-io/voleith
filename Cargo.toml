@@ -24,7 +24,8 @@ include = [
 ]
 
 [dependencies]
-# AES-128 in counter mode: the PRG of FAEST (GGM tree, leaf commitments, VOLE expansion).
+# AES-128 where the processor has no AES instructions (or with `--cfg voleith_portable`): the PRG
+# of FAEST (GGM tree, leaf commitments, VOLE expansion) runs on voleith's own use of them otherwise.
 aes = { version = "0.9", default-features = false }
 # SHAKE128: the random oracles H0 to H4 of FAEST at λ = 128. SHAKE256: the hash function of the
 # gadgets. With the feature `zeroize` (below), its own feature `zeroize` wipes the sponge on drop,
@@ -48,8 +49,9 @@ constant-time = ["uov/constant-time"]
 # `tests/ctgrind.rs`.
 ctgrind = ["side-channel-toolkit/ctgrind", "uov/ctgrind"]
 # The wiping that happens by itself: the drops of the secrets of a proof, the pool of the gadgets'
-# values, the stack after a proof, and the SHAKE sponges (and those of quadric-uov).
-zeroize = ["uov/zeroize", "shake/zeroize", "side-channel-toolkit/zeroize"]
+# values, the stack after a proof, the SHAKE sponges (and those of quadric-uov), and the key
+# schedules of the `aes` crate where it serves.
+zeroize = ["uov/zeroize", "shake/zeroize", "side-channel-toolkit/zeroize", "aes/zeroize"]
 
 [dev-dependencies]
 # The timing screen (`examples/timing_screen.rs`): dudect's test of side-channel-toolkit. Without

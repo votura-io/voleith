@@ -7,7 +7,8 @@
 //! | group | id | what it measures |
 //! |---|---|---|
 //! | `field` | `mul/1024`, `mul_portable/1024` | 1024 independent products in GF(2¹²⁸), PMULL and portable |
-//! | `prg` | `leaf/2857` | one leaf expanded to 2857 bytes (a new AES key and 179 blocks) |
+//! | `prg` | `leaf/2857` | one leaf expanded to 2857 bytes by `Prg` (a new AES key and 179 blocks) |
+//! | `prg` | `stream/2857`, `nodes/8`, `leaves/4` | the kernels of the vector commitment and of the expansion: a key and 2857 bytes (`prg::stream`), eight nodes of the tree (`prg::node_blocks`), four leaves (`prg::leaf_blocks`) |
 //! | `vole` | `commit/<profile>`, `reconstruct/<profile>` | the VOLE commitment of 2857-byte rows (the length of an attestation) |
 //! | `vole` | `transpose/22856` | 22,856 columns of 128 rows to field elements |
 
@@ -19,7 +20,7 @@ use voleith::{
     Eval, Gf128, Profile, bavc,
     cs::{L4, ProverEval, VerifierEval},
     gadgets::keccak::{Byte, Layout, constrain_permutation, shake256_input},
-    prg::Prg,
+    prg::{self, Prg},
     uhash::ZkHashKey,
     vole,
 };
@@ -70,6 +71,32 @@ fn prg(c: &mut Criterion) {
             sd[0] = sd[0].wrapping_add(1);
             Prg::new(&sd, &[2; 16], 0x8000_0001).read(&mut out);
             black_box(out[0])
+        })
+    });
+    group.bench_function("stream/2857", |b| {
+        let mut sd = [1u8; 16];
+        b.iter(|| {
+            sd[0] = sd[0].wrapping_add(1);
+            prg::stream(&sd, &[2; 16], 0x8000_0001, &mut out);
+            black_box(out[0])
+        })
+    });
+    group.throughput(Throughput::Elements(8));
+    group.bench_function("nodes/8", |b| {
+        let mut keys: [[u8; 16]; 8] = core::array::from_fn(|i| [i as u8; 16]);
+        b.iter(|| {
+            let children = prg::node_blocks(&keys, &[2; 16], &[7, 8, 9, 10, 11, 12, 13, 14]);
+            keys[0] = children[7][1];
+            black_box(keys[0][0])
+        })
+    });
+    group.throughput(Throughput::Elements(4));
+    group.bench_function("leaves/4", |b| {
+        let mut keys: [[u8; 16]; 4] = core::array::from_fn(|i| [i as u8; 16]);
+        b.iter(|| {
+            let leaves = prg::leaf_blocks(&keys, &[2; 16], 5);
+            keys[0] = leaves[3][3];
+            black_box(keys[0][0])
         })
     });
     group.finish();
