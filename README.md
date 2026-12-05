@@ -32,7 +32,8 @@ SHAKE256 preimage.
   names the one that runs). Where the instructions are detected at run time, a statement's code,
   compiled without them, reaches each product through a call, but voleith's own loops run inside
   one call each, compiled with them: the prover's four points per operation, a batch of `ZKHash`
-  (its sums reduced once), a row of `VOLEHash` and the products of `LeafHash`. AES runs on the AES
+  (its sums reduced once), a row of `VOLEHash` and `LeafHash` of all the leaves of an instance.
+  AES runs on the AES
   instructions in the same way,
   `AESE` and `AESMC` on AArch64 and AES-NI on x86-64, with VAES for the leaves' expansions where
   the processor has it, and on the software AES of the `aes` crate elsewhere (`prg::backend`). The
@@ -82,7 +83,8 @@ SHAKE256 preimage.
 * **Units**: field laws, PMULL and PCLMULQDQ against portable multiplication (PCLMULQDQ tested as
   x86-64 code under Rosetta 2 on Apple silicon), the kernels of every instruction set that the
   processor has against the portable ones (four products, VPCLMULQDQ on the EPYC, `ZKHash`'s
-  absorption, `VOLEHash`'s chains, `LeafHash`'s product), the $`\mathrm{GF}(2^8)`$ embedding as a ring
+  absorption, `VOLEHash`'s chains, `LeafHash` of 0 to 17 leaves in one call, also against shift and
+  add), the $`\mathrm{GF}(2^8)`$ embedding as a ring
   homomorphism (every pair), the transposition, the PRG stream, AES on every backend of the
   processor against the `aes` crate and FIPS 197 (the tree's and the leaves' kernels, streams of
   every length up to 40 blocks and longer, the counter wrapping), the batched `ZKHash` against its
@@ -94,8 +96,8 @@ SHAKE256 preimage.
 * **Wiping** (`tests/wipe.rs`): an allocator that inspects every block freed while a test watches.
   The prover's evaluations of each statement free nothing with data in it, a gadget output that a
   statement drops is seen, and the VOLE commitment frees no secret and wipes `u`, the rows of `V`
-  and the node keys when it is dropped. `examples/stack_depth.rs`: a proof uses at most 9,000
-  bytes of stack on x86-64 Linux and 7,928 on AArch64 macOS (rustc 1.100, 2026-12-05), and leaves
+  and the node keys when it is dropped. `examples/stack_depth.rs`: a proof uses at most 8,936
+  bytes of stack on x86-64 Linux and 8,216 on AArch64 macOS (rustc 1.100, 2026-12-05), and leaves
   nothing in the 16 KiB that `prove` overwrites after it.
 * **Constant time under Memcheck** (`tests/ctgrind.rs`): proofs under both profiles of products
   of bits at the degrees 3 and 5, embedded $`\mathrm{GF}(2^8)`$ products, a SHAKE256 preimage
@@ -109,7 +111,8 @@ SHAKE256 preimage.
 * **Constant time in the machine code** (`examples/asmcheck_probes.rs`): side-channel-toolkit's
   assembly checker reads the kernels that the prover applies to secrets (the products of each
   backend, four products in one call, VPCLMULQDQ on x86-64, `ZKHash`'s absorption, the term of a
-  committed bit, the plain check's search, `LeafHash`, `VOLEHash`, rounds of Keccak, and AES:
+  committed bit, the plain check's search, `LeafHash` of a leaf and of an instance's leaves,
+  `VOLEHash`, rounds of Keccak, and AES:
   eight nodes of the tree, four leaves, a key schedule and a stream of 2857 bytes) and finds no branch, memory address or division that depends on a secret, while it flags
   two functions documented for public values (the table of the $`\mathrm{GF}(2^8)`$ embedding, a
   power by square and multiply). CI runs it on x86-64 and arm64 Linux and on macOS, whose Apple
@@ -118,8 +121,10 @@ SHAKE256 preimage.
   same kernels, AES among them, of a prover's pass and of the plain check, on fixed against random
   secrets, with a control for each and the power by square and multiply as the leak that must
   show. On 2026-12-05 for 0.1.3, a hundred thousand measurements per test, every test behaved as
-  expected on an Apple M4 with and without DIT and on an AMD EPYC (Zen 3), none repeated: no clean
-  target beyond |t| 3.22, no control beyond 3.53, and the power at |t| 4,141 to 6,545.
+  expected on an AMD EPYC (Zen 3) and on an Apple M4 without DIT, none repeated: no clean target
+  beyond |t| 3.47, no control beyond 3.42, and the power at |t| 4,113 and 9,190. On the M4 with DIT
+  set every clean target passed (|t| at most 3.16), but the control of the product in GF(2^128)
+  flagged twice (|t| 7.86, its repeat 5.15), and the power showed at 3,297 (see below).
 
 What is not tested: the FAEST signature end to end (the AES statement of FAEST is not
 implemented here, so the NIST known answers of FAEST are not reproduced), timing on other
@@ -133,10 +138,13 @@ reads the stream of AES and the four products as they run with VAES and VPCLMULQ
 AES-NI and PCLMULQDQ alone: Memcheck checks these in every proof of `tests/ctgrind.rs`, on Linux
 only. The timing screen's product in GF(2^128) flags a leak on the first attempt in most runs on
 GitHub's macOS runner, with equal means in both classes, and twice its repeat flagged too, which
-failed the job. Once it was its control that flagged twice, the same input in both classes, so
-the flags come from the measurement on that runner, not from the data. Its cause is not known (it
-is not the resolution of the counter, which the Apple M4 shares, where the target never
-flags).
+failed the job. Twice it was its control that flagged, the same input in both classes, so the
+flags come from the measurement, not from the data. On an Apple M4 with DIT set, as the screen
+sets it there too, the control of the same target flagged in 4 of 10 runs on 2026-12-05, in 3 of
+them again on the repeat, and the clean test in none, while without DIT neither flagged in 10
+runs. The cause is not known: side-channel-toolkit makes the inputs of both classes with the same
+code and measures them in random order, and this operation is the shortest of the screen, about a
+nanosecond per call. Since 0.1.3 that job's result is shown in CI but does not fail it.
 
 ## Performance
 
@@ -147,30 +155,29 @@ profile. The CHANGELOG compares each release with the one before it.
 
 | statement | prove | verify |
 |---|---|---|
-| SHAKE256 preimage, constraints of degree 2 | 31.7 / 10.4 ms | 23.3 / 6.98 ms |
-| SHAKE256 preimage, degree 16 | 27.0 / 16.0 ms | 9.81 / 2.85 ms |
-| UOV verification circuit, degree 16 | 28.6 / 18.3 ms | 11.3 / 4.12 ms |
-| `VOLECommit` / `VOLEReconstruct`, rows of 2857 bytes | 15.3 / 1.97 ms | 13.6 / 1.95 ms |
+| SHAKE256 preimage, constraints of degree 2 | 30.9 / 10.0 ms | 22.8 / 6.83 ms |
+| SHAKE256 preimage, degree 16 | 26.5 / 15.8 ms | 9.36 / 2.74 ms |
+| UOV verification circuit, degree 16 | 27.7 / 18.0 ms | 10.8 / 3.98 ms |
+| `VOLECommit` / `VOLEReconstruct`, rows of 2857 bytes | 14.8 / 1.91 ms | 13.2 / 1.88 ms |
 | a leaf's expansion by `prg::Prg`: a new AES key and 2857 bytes | 301 ns | |
 
 Built with the instructions enabled at compile time
 (`RUSTFLAGS='-C target-feature=+pclmulqdq,+avx2,+vpclmulqdq,+aes,+ssse3,+vaes'`, or
 `-C target-cpu=native` on the machine that runs it), the products of a statement's code inline
-instead of being calls, and on the same EPYC proving and verifying take 13 % to 20 % less time
+instead of being calls, and on the same EPYC proving and verifying take 9 % to 15 % less time
 (three runs).
 
-Building blocks on an Apple M4 (performance cores), macOS 27.2.1, rustc 1.100.1, 2026-11-30, with
-voleith 0.1.0, whose code for these 0.1.2 did not change: the mean of criterion's means over two runs
-(`cargo bench --bench voleith`), which agree within 3 %, but for the verifier's pass (6 %), with
-the desktop running (load average about 4.5).
+Building blocks on an Apple M4 (performance cores), macOS 27.2.1, rustc 1.100.1, 2026-12-05, with
+voleith 0.1.3: the mean of criterion's means over three runs (`cargo bench --bench voleith`), which
+agree within 4 %, with the desktop running (load average about 3.5).
 
 | benchmark | time |
 |---|---|
-| 1024 independent products in $`\mathrm{GF}(2^{128})`$ (PMULL) | 1.01 µs (0.99 ns each) |
-| 1024 dependent products (latency) | 8.62 µs |
-| 1024 products, portable | 19.9 µs |
-| the transposition of 22,856 columns | 341 µs |
-| one SHAKE256 permutation's constraints (degree 16), prover at 4 points / verifier at 1 | 663 / 233 µs |
+| 1024 independent products in $`\mathrm{GF}(2^{128})`$ (PMULL) | 0.978 µs (0.96 ns each) |
+| 1024 dependent products (latency) | 8.39 µs |
+| 1024 products, portable | 19.0 µs |
+| the transposition of 22,856 columns | 337 µs |
+| one SHAKE256 permutation's constraints (degree 16), prover at 4 points / verifier at 1 | 628 / 215 µs |
 
 The benchmarks call the building blocks directly, outside `prove`, so the guard of Arm's DIT that
 the feature `constant-time` sets around a proof is not part of them.

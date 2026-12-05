@@ -41,7 +41,7 @@ use voleith::{
 use voleith::{
     field::{mul4_batched, zk_absorb},
     prg::{leaf_blocks, node_blocks, stream},
-    uhash::{VoleHasher, leaf_hash},
+    uhash::{VoleHasher, leaf_hash, leaf_hashes},
 };
 
 /// A product in GF(2¹²⁸), as the build dispatches it (PMULL, PCLMULQDQ or portable).
@@ -117,6 +117,31 @@ pub extern "C" fn voleith_probe_leaf_hash(uhash: &[u8; 48], x: &[u8; 64], out: &
     for (o, word) in out.iter_mut().zip(h.as_chunks::<16>().0) {
         *o = u128::from_le_bytes(*word);
     }
+}
+
+/// `LeafHash` of the leaves of an instance in one call (`uhash::leaf_hashes`), as a commitment
+/// hashes each instance's: `n` leaves, each its first 16 bytes at `x0s` and its other 48 at
+/// `coms`, which become its hash. Not with the portable products, for the reason of
+/// `voleith_probe_mul4`.
+///
+/// # Safety
+/// `x0s` and `coms` point to `n` leaves each, which do not overlap.
+#[cfg(not(voleith_portable))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn voleith_probe_leaf_hashes(
+    uhash: &[u8; 48],
+    x0s: *const [u8; 16],
+    coms: *mut [u8; 48],
+    n: usize,
+) {
+    // SAFETY: the caller's promise.
+    let (x0s, coms) = unsafe {
+        (
+            core::slice::from_raw_parts(x0s, n),
+            core::slice::from_raw_parts_mut(coms, n),
+        )
+    };
+    leaf_hashes(uhash, x0s, coms);
 }
 
 /// `VOLEHash` of a row as long as that of a proof with 8,616 committed bits, for `u` a secret.

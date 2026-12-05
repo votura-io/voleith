@@ -216,13 +216,16 @@ jobs:
   # Shared runners are noisy, which hides small leaks. A target that flags runs again with another
   # seed and fails only if the repeat flags too. On the macOS runner the product in GF(2^128)
   # flags on the first attempt in most runs, its control too at times (the same input in both
-  # classes), so from the measurement there, for no known cause (README, "What is not tested").
+  # classes), as that control does on an Apple M4 with DIT set, so from the measurement, for no
+  # known cause (README, "What is not tested"). That job's result is shown but does not fail the
+  # run: a control that flags makes its flags no evidence of a leak.
   timing:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master

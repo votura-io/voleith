@@ -169,25 +169,29 @@ impl ZkHasher {
 /// $`x_1 = \mathrm{ToField}(x[16..64])`$.
 #[inline]
 pub fn leaf_hash(uhash: &[u8; 48], x: &[u8; 64]) -> [u8; 48] {
+    let (x0, x1) = x.split_first_chunk::<16>().expect("64 bytes");
+    let mut com: [u8; 48] = x1.try_into().expect("48 bytes");
+    leaf_hashes(
+        uhash,
+        core::slice::from_ref(x0),
+        core::slice::from_mut(&mut com),
+    );
+    com
+}
+
+/// [`leaf_hash`] of the leaves of an instance, which share `uhash`, in one call where the
+/// instructions are detected at run time: `x0s[j]` holds the first 16 bytes of leaf `j`'s `x`,
+/// `coms[j]` its other 48 on entry and its hash on return. A leaf whose 16 bytes are zero keeps
+/// its 48. Pairs beyond the shorter of the two slices are left out. Public for the assembly
+/// checker.
+#[doc(hidden)]
+#[inline]
+pub fn leaf_hashes(uhash: &[u8; 48], x0s: &[[u8; 16]], coms: &mut [[u8; 48]]) {
+    debug_assert_eq!(x0s.len(), coms.len());
     let u: [u128; 3] = core::array::from_fn(|i| {
         u128::from_le_bytes(uhash[16 * i..16 * i + 16].try_into().expect("16"))
     });
-    let x0 = u128::from_le_bytes(x[..16].try_into().expect("16"));
-    // the 512-bit product u · x0 in four 128-bit limbs, in one call
-    let mut p = crate::field::clmul_3x1(&u, x0);
-    // x³⁸⁴ ≡ x¹² + x³ + x² + 1: the top limb reduced into the two lowest, without overflow
-    // (top · (x¹² + x³ + x² + 1) has degree below 140)
-    let top = p[3];
-    let r_lo = top ^ (top << 2) ^ (top << 3) ^ (top << 12);
-    let r_hi = (top >> 126) ^ (top >> 125) ^ (top >> 116);
-    p[0] ^= r_lo;
-    p[1] ^= r_hi;
-    let mut out = [0u8; 48];
-    for i in 0..3 {
-        let x1 = u128::from_le_bytes(x[16 + 16 * i..32 + 16 * i].try_into().expect("16"));
-        out[16 * i..16 * i + 16].copy_from_slice(&(p[i] ^ x1).to_le_bytes());
-    }
-    out
+    crate::field::leaf_hashes(&u, x0s, coms);
 }
 
 #[cfg(test)]

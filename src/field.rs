@@ -19,9 +19,9 @@
 //! through a call, and the products of a statement's code, which is compiled without them, go one
 //! call each. The products of voleith's own loops run inside one call instead, compiled with the
 //! instructions: the four points of the prover per operation (`mul4`), a batch of `ZKHash`
-//! (`zk_absorb`), a row of `VOLEHash` (`vole_hash`) and the products of `LeafHash` (`clmul_3x1`),
-//! each written once over the carry-less multiplication of an instruction set (`Clmul`) and
-//! compiled for each.
+//! (`zk_absorb`), a row of `VOLEHash` (`vole_hash`) and `LeafHash` of all the leaves of an
+//! instance (`leaf_hashes`), each written once over the carry-less multiplication of an
+//! instruction set (`Clmul`) and compiled for each.
 
 use core::{
     fmt,
@@ -352,6 +352,32 @@ fn mul_k<C: Clmul>(a: u128, b: u128) -> u128 {
     C::store(C::reduce(lo, hi))
 }
 
+/// $`a \cdot b`$ with the halves of the operands in the general registers, each 64-bit product
+/// moving its operands into vector registers and back: four for the schoolbook product, two for
+/// the reduction by $`x^{128} \equiv \mathtt{0x87}`$ (the top 64 bits folded, then the next 64).
+/// The single product on x86-64, which code compiled without the instructions calls, ran faster
+/// this way than with its operands kept in vector registers as in the kernels ([`mul_k`]): the
+/// plain check of a statement of degree 16 on an AMD EPYC (Zen 3), 1.17 against 1.24 ms, nine
+/// alternated runs, and only a chain of dependent products gained.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn mul_halves_k<C: Clmul>(a: u128, b: u128) -> u128 {
+    let (a0, a1) = (a as u64, (a >> 64) as u64);
+    let (b0, b1) = (b as u64, (b >> 64) as u64);
+    let lo = C::clmul64(a0, b0);
+    let hi = C::clmul64(a1, b1);
+    let mid = C::clmul64(a0, b1) ^ C::clmul64(a1, b0);
+    // lo += mid · x⁶⁴, hi += mid / x⁶⁴
+    let lo = lo ^ (mid << 64);
+    let hi = hi ^ (mid >> 64);
+    // the 256-bit value is lo + x¹²⁸ (h0 + x⁶⁴ h1): fold h1 · x¹⁹² ≡ (h1 · 0x87) x⁶⁴
+    let t = C::clmul64((hi >> 64) as u64, 0x87);
+    let lo = lo ^ (t << 64);
+    let h0 = (hi as u64) ^ ((t >> 64) as u64);
+    // then h0 · x¹²⁸ ≡ h0 · 0x87
+    lo ^ C::clmul64(h0, 0x87)
+}
+
 /// Four independent products, which the processor overlaps.
 #[inline(always)]
 fn mul4_k<C: Clmul>(a: &[u128; 4], b: &[u128; 4]) -> [u128; 4] {
@@ -413,21 +439,30 @@ fn vole_hash_step<C: Clmul>(h: &mut (C::V, u64), s: C::V, t: u64, block: &[u8; 1
     h.1 = reduce64(C::clmul64(h.1, t)) ^ w1;
 }
 
-/// [`clmul_3x1`].
+/// [`leaf_hashes`].
 #[inline(always)]
-fn clmul_3x1_k<C: Clmul>(u: &[u128; 3], x: u128) -> [u128; 4] {
-    let xv = C::load(x);
-    let mut p = [C::load(0); 4];
-    for (i, &ui) in u.iter().enumerate() {
-        let (lo, hi) = C::clmul(C::load(ui), xv);
-        p[i] = C::xor(p[i], lo);
-        p[i + 1] = C::xor(p[i + 1], hi);
+fn leaf_hashes_k<C: Clmul>(u: &[u128; 3], x0s: &[[u8; 16]], coms: &mut [[u8; 48]]) {
+    let (u0, u1, u2) = (C::load(u[0]), C::load(u[1]), C::load(u[2]));
+    for (x0, com) in x0s.iter().zip(coms) {
+        let x = C::load(u128::from_le_bytes(*x0));
+        // the 512-bit product u · x0, in the limbs l0, h0 + l1, h1 + l2 and h2
+        let (l0, h0) = C::clmul(u0, x);
+        let (l1, h1) = C::clmul(u1, x);
+        let (l2, h2) = C::clmul(u2, x);
+        // x³⁸⁴ ≡ x¹² + x³ + x² + 1: the top limb reduced into the two lowest, without overflow
+        // (top · (x¹² + x³ + x² + 1) has degree below 140)
+        let top = C::store(h2);
+        let r_lo = top ^ (top << 2) ^ (top << 3) ^ (top << 12);
+        let r_hi = (top >> 126) ^ (top >> 125) ^ (top >> 116);
+        let p = [
+            C::store(l0) ^ r_lo,
+            C::store(C::xor(h0, l1)) ^ r_hi,
+            C::store(C::xor(h1, l2)),
+        ];
+        for (limb, pi) in com.as_chunks_mut::<16>().0.iter_mut().zip(p) {
+            *limb = (u128::from_le_bytes(*limb) ^ pi).to_le_bytes();
+        }
     }
-    let mut out = [0u128; 4];
-    for (o, v) in out.iter_mut().zip(p) {
-        *o = C::store(v);
-    }
-    out
 }
 
 /// $`a \cdot b`$ in $`\mathrm{GF}(2^{128})`$, one call where the instructions are detected at run
@@ -519,16 +554,18 @@ pub(crate) fn vole_hash(s: Gf128, t: Gf64, x0: &[u8]) -> (Gf128, Gf64) {
     (Gf128(h0), Gf64(h1))
 }
 
-/// The 512-bit carry-less product of `x` and $`u_0 + x^{128} u_1 + x^{256} u_2`$, in four
-/// 128-bit limbs (`uhash::leaf_hash`), in one call.
+/// `LeafHash` of the leaves of an instance (`uhash::leaf_hashes`), in one call: for each pair of
+/// `x0s` and `coms`, $`u \cdot x_0`$ added to `com`, in
+/// $`\mathrm{GF}(2^{384}) = \mathrm{GF}(2)[x]/(x^{384} + x^{12} + x^3 + x^2 + 1)`$, for
+/// $`u = u_0 + x^{128} u_1 + x^{256} u_2`$ and $`x_0`$ the element of the 16 bytes of `x0`.
 #[inline(always)]
-pub(crate) fn clmul_3x1(u: &[u128; 3], x: u128) -> [u128; 4] {
+pub(crate) fn leaf_hashes(u: &[u128; 3], x0s: &[[u8; 16]], coms: &mut [[u8; 48]]) {
     match Backend::detect() {
         #[cfg(target_arch = "aarch64")]
-        Backend::Pmull(t) => arm::clmul_3x1(t, u, x),
+        Backend::Pmull(t) => arm::leaf_hashes(t, u, x0s, coms),
         #[cfg(target_arch = "x86_64")]
-        Backend::Pclmul(t) | Backend::Vpclmul(t, _) => x86::clmul_3x1(t, u, x),
-        Backend::Portable => clmul_3x1_k::<Portable>(u, x),
+        Backend::Pclmul(t) | Backend::Vpclmul(t, _) => x86::leaf_hashes(t, u, x0s, coms),
+        Backend::Portable => leaf_hashes_k::<Portable>(u, x0s, coms),
     }
 }
 
@@ -638,7 +675,40 @@ mod arm {
         };
     }
 
-    entry!(mul, mul_tf, (a: u128, b: u128) -> u128, super::mul_k::<Pmull>(a, b));
+    entry!(mul, mul_tf, (a: u128, b: u128) -> u128, mul_single(a, b));
+
+    /// A single product ([`super::mul`]), inlined where the target has PMULL and a call elsewhere:
+    /// the halves of the operands taken from the general registers, the partial products in vector
+    /// registers, four PMULL for the schoolbook product and two for the reduction by
+    /// $`x^{128} \equiv \mathtt{0x87}`$. With the operands moved into vector registers first, as in
+    /// the kernels, the plain check of a statement of degree 16 ran 2 % to 3 % slower in the Apple
+    /// M4's own build (five alternated runs), and only a chain of dependent products gained.
+    #[inline(always)]
+    fn mul_single(a: u128, b: u128) -> u128 {
+        // SAFETY: NEON is part of every AArch64 target, and this is inlined only into functions
+        // compiled with `aes`, which a `Token` shows the processor has.
+        unsafe {
+            let (a0, a1) = (a as u64, (a >> 64) as u64);
+            let (b0, b1) = (b as u64, (b >> 64) as u64);
+            let lo: uint64x2_t = vreinterpretq_u64_p128(vmull_p64(a0, b0));
+            let hi: uint64x2_t = vreinterpretq_u64_p128(vmull_p64(a1, b1));
+            let mid = veorq_u64(
+                vreinterpretq_u64_p128(vmull_p64(a0, b1)),
+                vreinterpretq_u64_p128(vmull_p64(a1, b0)),
+            );
+            let zero = vdupq_n_u64(0);
+            // lo += mid · x⁶⁴, hi += mid / x⁶⁴
+            let lo = veorq_u64(lo, vextq_u64::<1>(zero, mid));
+            let hi = veorq_u64(hi, vextq_u64::<1>(mid, zero));
+            // the 256-bit value is lo + x¹²⁸ (h0 + x⁶⁴ h1): fold h1 · x¹⁹² ≡ (h1 · 0x87) x⁶⁴
+            let t = vreinterpretq_u64_p128(vmull_p64(vgetq_lane_u64::<1>(hi), 0x87));
+            let lo = veorq_u64(lo, vextq_u64::<1>(zero, t));
+            let h0 = vgetq_lane_u64::<0>(hi) ^ vgetq_lane_u64::<1>(t);
+            // then h0 · x¹²⁸ ≡ h0 · 0x87
+            let r = veorq_u64(lo, vreinterpretq_u64_p128(vmull_p64(h0, 0x87)));
+            (vgetq_lane_u64::<0>(r) as u128) | ((vgetq_lane_u64::<1>(r) as u128) << 64)
+        }
+    }
     entry!(mul4, mul4_tf, (a: &[u128; 4], b: &[u128; 4]) -> [u128; 4], super::mul4_k::<Pmull>(a, b));
     entry!(
         zk_absorb,
@@ -653,16 +723,18 @@ mod arm {
         super::vole_hash_k::<Pmull>(s, t, x0)
     );
     entry!(
-        clmul_3x1,
-        clmul_3x1_tf,
-        (u: &[u128; 3], x: u128) -> [u128; 4],
-        super::clmul_3x1_k::<Pmull>(u, x)
+        leaf_hashes,
+        leaf_hashes_tf,
+        (u: &[u128; 3], x0s: &[[u8; 16]], coms: &mut [[u8; 48]]) -> (),
+        super::leaf_hashes_k::<Pmull>(u, x0s, coms)
     );
     entry!(gf64_mul, gf64_mul_tf, (a: u64, b: u64) -> u64, super::reduce64(Pmull::clmul64(a, b)));
 }
 
-/// The products with PCLMULQDQ on x86-64, as those of `arm`, the elements in vector registers,
-/// and four at once with VPCLMULQDQ and AVX2 where the processor has them.
+/// The products with PCLMULQDQ on x86-64, as those of `arm`: in the kernels the elements stay in
+/// vector registers, a single product moves their halves through the general registers
+/// ([`super::mul_halves_k`]), and four at once run on VPCLMULQDQ and AVX2 where the processor has
+/// them.
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
 mod x86 {
@@ -787,7 +859,7 @@ mod x86 {
         };
     }
 
-    entry!(mul, mul_tf, (a: u128, b: u128) -> u128, super::mul_k::<Pclmul>(a, b));
+    entry!(mul, mul_tf, (a: u128, b: u128) -> u128, super::mul_halves_k::<Pclmul>(a, b));
     entry!(mul4, mul4_tf, (a: &[u128; 4], b: &[u128; 4]) -> [u128; 4], super::mul4_k::<Pclmul>(a, b));
     entry!(
         zk_absorb,
@@ -802,10 +874,10 @@ mod x86 {
         super::vole_hash_k::<Pclmul>(s, t, x0)
     );
     entry!(
-        clmul_3x1,
-        clmul_3x1_tf,
-        (u: &[u128; 3], x: u128) -> [u128; 4],
-        super::clmul_3x1_k::<Pclmul>(u, x)
+        leaf_hashes,
+        leaf_hashes_tf,
+        (u: &[u128; 3], x0s: &[[u8; 16]], coms: &mut [[u8; 48]]) -> (),
+        super::leaf_hashes_k::<Pclmul>(u, x0s, coms)
     );
     entry!(gf64_mul, gf64_mul_tf, (a: u64, b: u64) -> u64, super::reduce64(Pclmul::clmul64(a, b)));
 
@@ -985,6 +1057,26 @@ mod tests {
         Gf128(rng.r#gen())
     }
 
+    /// $`u \cdot x_0`$ in $`\mathrm{GF}(2^{384})`$ by shift and add, in three 128-bit limbs: the
+    /// reference of `LeafHash`'s product.
+    fn gf384_mul_ref(u: [u128; 3], x0: u128) -> [u128; 3] {
+        let mut a = u;
+        let mut r = [0u128; 3];
+        for i in 0..128 {
+            if (x0 >> i) & 1 == 1 {
+                for (rk, ak) in r.iter_mut().zip(a) {
+                    *rk ^= ak;
+                }
+            }
+            // a · x, with x³⁸⁴ ≡ x¹² + x³ + x² + 1
+            let carry = a[2] >> 127;
+            a[2] = (a[2] << 1) | (a[1] >> 127);
+            a[1] = (a[1] << 1) | (a[0] >> 127);
+            a[0] = (a[0] << 1) ^ (0u128.wrapping_sub(carry) & 0x100d);
+        }
+        r
+    }
+
     /// Multiplication against shift-and-add, and the dispatched path against the portable one.
     #[test]
     fn multiplication_paths_agree() {
@@ -1007,7 +1099,8 @@ mod tests {
 
     /// The kernels of every instruction set that the processor has against the portable ones:
     /// four products, `ZKHash`'s absorption of 0 to 8 inputs, `VOLEHash`'s chains over every
-    /// length up to 100 bytes and longer, the product of `LeafHash`, and products in GF(2⁶⁴).
+    /// length up to 100 bytes and longer, `LeafHash` of 0 to 17 leaves (also against shift and
+    /// add), and products in GF(2⁶⁴).
     #[test]
     fn kernels_agree_with_the_portable_ones() {
         let mut rng = StdRng::seed_from_u64(0x6b65_726e);
@@ -1047,8 +1140,35 @@ mod tests {
                 );
             }
             let u: [u128; 3] = core::array::from_fn(|_| rng.r#gen());
-            let x: u128 = rng.r#gen();
-            assert_eq!(clmul_3x1(&u, x), clmul_3x1_k::<Portable>(&u, x));
+            for n in [0usize, 1, 2, 5, 17] {
+                let mut x0s: Vec<[u8; 16]> =
+                    (0..n).map(|_| rng.r#gen::<u128>().to_le_bytes()).collect();
+                if n > 1 {
+                    // a zero x0 leaves its com as it is (the verifier's hidden leaves)
+                    x0s[1] = [0; 16];
+                }
+                let coms: Vec<[u8; 48]> = (0..n)
+                    .map(|_| core::array::from_fn(|_| rng.r#gen()))
+                    .collect();
+                let expected: Vec<[u8; 48]> = x0s
+                    .iter()
+                    .zip(&coms)
+                    .map(|(x0, com)| {
+                        let p = gf384_mul_ref(u, u128::from_le_bytes(*x0));
+                        let mut out = *com;
+                        for (limb, pi) in out.as_chunks_mut::<16>().0.iter_mut().zip(p) {
+                            *limb = (u128::from_le_bytes(*limb) ^ pi).to_le_bytes();
+                        }
+                        out
+                    })
+                    .collect();
+                let mut got = coms.clone();
+                leaf_hashes(&u, &x0s, &mut got);
+                assert_eq!(got, expected, "{n} leaves");
+                let mut got = coms.clone();
+                leaf_hashes_k::<Portable>(&u, &x0s, &mut got);
+                assert_eq!(got, expected, "{n} leaves, portable");
+            }
             let (c, d): (u64, u64) = (rng.r#gen(), rng.r#gen());
             assert_eq!((Gf64(c) * Gf64(d)).0, reduce64(portable::clmul64(c, d)));
         }

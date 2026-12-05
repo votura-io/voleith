@@ -37,7 +37,7 @@ use voleith::{
     Gf128, Statement,
     cs::{CheckEval, L4, ProverEval, fold_failure, x_if_bit},
     field, prg,
-    uhash::{VoleHasher, ZkHashKey, leaf_hash},
+    uhash::{self, VoleHasher, ZkHashKey, leaf_hash},
 };
 
 /// The fixed secrets.
@@ -292,6 +292,24 @@ const TARGETS: &[Target] = &[
             expect(test.run(fixed, draw(control, fixed, bytes::<64>), |x| {
                 let _ = black_box(leaf_hash(&LEAF_HASH_KEY, x));
             }))
+        },
+    },
+    Target {
+        name: "LeafHash of 16 secret leaves in one call (uhash::leaf_hashes)",
+        kind: Kind::Clean,
+        run: |test, control| {
+            const LEAF_HASH_KEY: [u8; 48] = [0x5c; 48];
+            let fixed = |_: &mut Rng| [0x3a; 16 * 64];
+            expect(
+                test.run(fixed, draw(control, fixed, bytes::<{ 16 * 64 }>), |x| {
+                    let (x0s, rest) = x.split_at(16 * 16);
+                    let mut coms: [[u8; 48]; 16] = core::array::from_fn(|j| {
+                        rest[48 * j..48 * j + 48].try_into().expect("48 bytes")
+                    });
+                    uhash::leaf_hashes(&LEAF_HASH_KEY, x0s.as_chunks::<16>().0, &mut coms);
+                    let _ = black_box(coms);
+                }),
+            )
         },
     },
     Target {

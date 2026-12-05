@@ -15,30 +15,43 @@ by the vectors of faest-rs, and the API of 0.1.2 holds, with additions.
   the instructions, where each product was a call of its own: the prover's four points per
   operation (`cs::L4`), with VPCLMULQDQ two at a time where the processor has it and AVX2, a batch
   of eight inputs of `ZKHash`, whose sums of products are now reduced once, a row of `VOLEHash`,
-  and the three products of `LeafHash`. The products of a statement's own code, compiled without
-  the instructions, still go one call each. The kernels are written once over the carry-less
+  and `LeafHash` of all the leaves of an instance, which the vector commitment and its
+  reconstruction now hash in one call per instance, where each of a leaf's three products was a
+  call. The products of a statement's own code, compiled without the instructions, still go one
+  call each. The kernels are written once over the carry-less
   multiplication of an instruction set (`field`) and compiled for each, and the functions that run
   the instructions take a token that only their detection makes, so that calling them is safe.
-- On x86-64 a product keeps its operands in vector registers, where it moved each half through
-  the general registers around each PCLMULQDQ.
+- On x86-64 the products inside those calls keep their operands in vector registers. A single
+  product, which code compiled without the instructions calls, still moves each half through the
+  general registers around each PCLMULQDQ, as before: kept in vector registers it made the plain
+  check of the witness 5 % to 6 % slower than with 0.1.2 on an AMD EPYC (1.24 against 1.17 ms,
+  nine alternated runs) and gained only in a chain of dependent products.
 - Where the target has the instructions (every Apple target), the prover's four points stay four
   products that inline: the call of one function for the four ran slower there (the prover's pass
   on the M4, 630 against 590 µs).
 - `field::backend` names `"vpclmulqdq"` where the four points run on it.
+- CI's timing screen on GitHub's macOS runner no longer fails the run. There the product in
+  GF(2^128) flagged on the first attempt in most runs since 0.1.1, and twice its control flagged
+  too, the same input in both classes, so a flag there is no evidence of a leak. On an Apple M4
+  with DIT set, the control of the same target flagged as well, in 4 of 10 runs, and never in 10
+  without DIT (README, "What is not tested").
 - Time: on an AMD EPYC (Milan, Zen 3), one core of a shared virtual machine under load, the median
   of five runs of the same harness built against both versions in alternated order (rustc
-  1.100.0), proving takes 3 % to 24 % less time than with 0.1.2, the most for the constraints of
-  degree 16 (16 % to 24 %), and verifying 0 % to 4 % less: the verifier's products come from the
-  statement's code, one call each. The prover's pass at four points is 1.39 times as fast, `ZKHash`
-  1.96 times, `LeafHash` 2.15 times, a row of `VOLEHash` 1.19 times. The plain check of the witness
-  takes 5 % longer (1.23 against 1.17 ms), about 0.3 % of a proof. On an Apple M4 built as for
-  Linux AArch64 (`-C target-feature=-aes`, PMULL detected at run time), three runs: proving takes
-  4 % to 20 % less time, verifying between 1 % more and 6 % less, the prover's pass 1.42 times as
-  fast. In the M4's own build, where PMULL is compiled in, proving and verifying take 0 % to 3 %
-  less time, `ZKHash` is 1.22 times as fast and a chain of dependent products 1.45 times, and the
-  plain check takes 1 % to 2 % longer.
-- A proof of the statements of the tests uses at most 9,000 bytes of stack on x86-64 Linux and
-  7,928 on AArch64 macOS (9,400 and 7,960 with 0.1.2).
+  1.100.0), proving takes 5 % to 25 % less time than with 0.1.2, the most for the constraints of
+  degree 16 (18 % to 25 %), and verifying 3 % to 6 % less: the verifier's products come from the
+  statement's code, one call each. The prover's pass at four points is 1.39 times as fast,
+  `ZKHash` 1.99 times, a row of `VOLEHash` 1.17 times, `LeafHash` of a small commitment's 22,528
+  leaves 2.15 times (269 against 579 µs, a call per instance against one per leaf), and the vector
+  commitment takes 14 % to 17 % less time. The plain check of the witness takes 1 % longer in these
+  runs (1.19 against 1.17 ms), and 0.0 % to 0.2 % longer in nine runs that compared the single
+  product alone. A loop of independent single products takes 5 % longer (7.0 against 6.7 µs). On
+  an Apple M4, twelve alternated runs: built as for Linux AArch64 (`-C target-feature=-aes`, PMULL
+  detected at run time), proving takes 5 % to 22 % less time, verifying 3 % to 6 % less, and the
+  prover's pass is 1.43 times as fast. In the M4's own build, where PMULL is compiled in, proving
+  takes between 1 % more and 3 % less time, verifying 0 % to 2 % less, `ZKHash` is 1.21 times as
+  fast, the plain check is unchanged, and a loop of independent single products takes 4 % longer.
+- A proof of the statements of the tests uses at most 8,936 bytes of stack on x86-64 Linux and
+  8,216 on AArch64 macOS (9,400 and 7,960 with 0.1.2).
 
 ### Added
 
@@ -47,6 +60,9 @@ by the vectors of faest-rs, and the API of 0.1.2 holds, with additions.
   proofs accepted. CI runs each target for a minute. And `tests/proofs.rs` flips every bit of a
   proof of a small statement under both profiles, each to be refused (ignored by default, run by
   CI): none of the proof is left unbound.
+- `uhash::leaf_hashes`, hidden from the documentation: `LeafHash` of the leaves of an instance in
+  one call, public for side-channel-toolkit's assembly checker, whose probes read it with a number
+  of leaves known at run time, and a target of the timing screen for it.
 - `field::mul4_batched` and `field::zk_absorb`, hidden from the documentation: the four products in
   one call and the absorption of `ZKHash`, public for side-channel-toolkit's assembly checker,
   whose probes now read them (`examples/asmcheck_probes.rs`), VPCLMULQDQ among the instructions
