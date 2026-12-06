@@ -23,7 +23,7 @@
 //! Bit `i` of a state is bit `i mod 64` of lane `i / 64`, lane `x + 5y`, which is bit `i mod 8`
 //! of byte `i / 8` of the sponge's byte string.
 
-use crate::cs::{Eval, Val};
+use crate::cs::{Eval, Kernel, Val};
 
 /// The number of rounds of Keccak-f\[1600\].
 pub const ROUNDS: usize = 24;
@@ -302,53 +302,69 @@ const fn rho_pi_sources() -> [(u16, u8); STATE_BITS] {
 /// [`rho_pi_sources`], computed once.
 static RHO_PI: [(u16, u8); STATE_BITS] = rho_pi_sources();
 
-/// $`\theta`$, $`\rho`$ and $`\pi`$ on values, built in output order.
-fn linear_vals<E: Eval>(e: &E, a: &[Val<E::L>]) -> Vec<Val<E::L>> {
-    // column parities
-    let mut c = e.take_vals(5 * 64);
+// The layers below and the body of `constrain_permutation` run inside `Eval::run_kernel`: they are
+// `#[inline(always)]`, and their loops are plain loops over slices that they write by index. A
+// loop through an iterator adapter and a closure runs in the adapter's own function, compiled
+// without the instructions of the kernel (its products stayed calls, 14 % of the prover's pass on
+// the AMD EPYC), and a loop that pushes checks the capacity at every value (20 % on the Apple M4).
+// So the vectors are taken at full length once per permutation and reused, round after round.
+
+/// A vector of `n` values from the evaluator, zero, for the layers to write by index.
+#[inline(always)]
+fn take_full<E: Eval>(e: &E, n: usize) -> Vec<Val<E::L>> {
+    let mut v = e.take_vals(n);
+    v.clear();
+    v.resize(n, Val::default());
+    v
+}
+
+/// $`\theta`$, $`\rho`$ and $`\pi`$ of `a` into `out` (1600 values, in output order), with `c`
+/// and `d` (320 values each) for the column parities and $`\theta`$'s column effects.
+#[inline(always)]
+fn linear_into<E: Eval>(
+    e: &E,
+    a: &[Val<E::L>],
+    c: &mut [Val<E::L>],
+    d: &mut [Val<E::L>],
+    out: &mut [Val<E::L>],
+) {
     for x in 0..5 {
         for z in 0..64 {
             let mut p = a[64 * x + z];
             for y in 1..5 {
                 p = e.add(p, a[64 * (x + 5 * y) + z]);
             }
-            c.push(p);
+            c[64 * x + z] = p;
         }
     }
-    // θ's column effects D[x][z]
-    let mut d = e.take_vals(5 * 64);
     for x in 0..5 {
         for z in 0..64 {
-            d.push(e.add(
+            d[64 * x + z] = e.add(
                 c[64 * ((x + 4) % 5) + z],
                 c[64 * ((x + 1) % 5) + (z + 63) % 64],
-            ));
+            );
         }
     }
-    let mut out = e.take_vals(STATE_BITS);
-    out.extend(RHO_PI.iter().map(|&(src, x)| {
+    for (slot, &(src, x)) in out.iter_mut().zip(RHO_PI.iter()) {
         let src = src as usize;
-        e.add(a[src], d[64 * x as usize + src % 64])
-    }));
-    e.give_vals(c);
-    e.give_vals(d);
-    out
+        *slot = e.add(a[src], d[64 * x as usize + src % 64]);
+    }
 }
 
-/// $`\chi`$ on values, for the first `bits` output bits (rows are within lanes of one plane).
-fn chi_vals<E: Eval>(e: &E, a: &[Val<E::L>], bits: usize) -> Vec<Val<E::L>> {
-    let mut out = e.take_vals(bits);
-    out.extend((0..bits).map(|i| {
+/// $`\chi`$ of `a` into `out`, its first `out.len()` bits (rows are within lanes of one plane).
+#[inline(always)]
+fn chi_into<E: Eval>(e: &E, a: &[Val<E::L>], out: &mut [Val<E::L>]) {
+    for (i, slot) in out.iter_mut().enumerate() {
         let (lane, z) = (i / 64, i % 64);
         let (x, y) = (lane % 5, lane / 5);
         let b = a[64 * ((x + 1) % 5 + 5 * y) + z];
         let c = a[64 * ((x + 2) % 5 + 5 * y) + z];
-        e.add(a[i], e.mul(e.not(b), c))
-    }));
-    out
+        *slot = e.add(a[i], e.mul(e.not(b), c));
+    }
 }
 
 /// $`\iota`$ of round `r` on values: the set bits of `RC[r]` in lane 0 are negated.
+#[inline(always)]
 fn iota_vals<E: Eval>(e: &E, a: &mut [Val<E::L>], r: usize) {
     for z in 0..64 {
         if (RC[r] >> z) & 1 == 1 && z < a.len() {
@@ -357,26 +373,23 @@ fn iota_vals<E: Eval>(e: &E, a: &mut [Val<E::L>], r: usize) {
     }
 }
 
-/// $`\chi^{-1}`$ on values.
-fn chi_inverse_vals<E: Eval>(e: &E, b: &[Val<E::L>]) -> Vec<Val<E::L>> {
-    let mut out = e.take_vals(STATE_BITS);
-    out.extend((0..STATE_BITS).map(|i| {
+/// $`\chi^{-1}`$ of `b` into `out` (1600 values).
+#[inline(always)]
+fn chi_inverse_into<E: Eval>(e: &E, b: &[Val<E::L>], out: &mut [Val<E::L>]) {
+    for (i, slot) in out.iter_mut().enumerate() {
         let (lane, z) = (i / 64, i % 64);
         let (x, y) = (lane % 5, lane / 5);
-        let r = |k: usize| b[64 * ((x + k) % 5 + 5 * y) + z];
-        let inner = e.add(r(2), e.mul(e.not(r(3)), r(4)));
-        e.add(r(0), e.mul(e.not(r(1)), inner))
-    }));
-    out
-}
-
-/// Round `r` on values, computing the first `bits` output bits.
-fn round_vals<E: Eval>(e: &E, a: &[Val<E::L>], r: usize, bits: usize) -> Vec<Val<E::L>> {
-    let l = linear_vals(e, a);
-    let mut out = chi_vals(e, &l, bits);
-    e.give_vals(l);
-    iota_vals(e, &mut out, r);
-    out
+        let row = 64 * 5 * y + z;
+        let r = [
+            b[row + 64 * x],
+            b[row + 64 * ((x + 1) % 5)],
+            b[row + 64 * ((x + 2) % 5)],
+            b[row + 64 * ((x + 3) % 5)],
+            b[row + 64 * ((x + 4) % 5)],
+        ];
+        let inner = e.add(r[2], e.mul(e.not(r[3]), r[4]));
+        *slot = e.add(r[0], e.mul(e.not(r[1]), inner));
+    }
 }
 
 /// The constraints of a permutation under `layout`: `input` is the input state as values (any
@@ -393,45 +406,83 @@ pub fn constrain_permutation<E: Eval>(
     offset: usize,
     output_bits: usize,
 ) -> Vec<Val<E::L>> {
+    e.run_kernel(Permutation {
+        layout,
+        input,
+        offset,
+        output_bits,
+    })
+}
+
+/// [`constrain_permutation`] as a kernel of the evaluator ([`Eval::run_kernel`]).
+struct Permutation<'a, L> {
+    layout: &'a Layout,
+    input: Vec<Val<L>>,
+    offset: usize,
+    output_bits: usize,
+}
+
+impl<E: Eval> Kernel<E> for Permutation<'_, E::L> {
+    type Output = Vec<Val<E::L>>;
+    #[inline(always)]
+    fn run(self, e: &mut E) -> Vec<Val<E::L>> {
+        permutation(e, self.layout, self.input, self.offset, self.output_bits)
+    }
+}
+
+/// The body of [`constrain_permutation`]: two state vectors that take turns, and the scratch of
+/// the linear layer and of $`\chi^{-1}`$, every vector taken from the evaluator and given back to
+/// it but the one returned ([`Eval::take_vals`]).
+#[inline(always)]
+fn permutation<E: Eval>(
+    e: &mut E,
+    layout: &Layout,
+    input: Vec<Val<E::L>>,
+    offset: usize,
+    output_bits: usize,
+) -> Vec<Val<E::L>> {
     debug_assert!(layout.is_valid());
     debug_assert_eq!(input.len(), STATE_BITS);
-    // every vector is taken from the evaluator and given back to it ([`Eval::take_vals`])
     let mut state = input;
+    let mut next = take_full(e, STATE_BITS);
+    let mut lin = take_full(e, STATE_BITS);
+    let mut inverse = take_full(e, STATE_BITS);
+    let mut c = take_full(e, 5 * 64);
+    let mut d = take_full(e, 5 * 64);
     let mut r = 0;
     for (k, &(f, b)) in layout.segments.iter().enumerate() {
-        let mut fwd = state;
         for _ in 0..f {
-            let next = round_vals(e, &fwd, r, STATE_BITS);
-            e.give_vals(fwd);
-            fwd = next;
+            linear_into(e, &state, &mut c, &mut d, &mut lin);
+            chi_into(e, &lin, &mut next);
+            iota_vals(e, &mut next, r);
+            core::mem::swap(&mut state, &mut next);
             r += 1;
         }
-        let mut committed = e.take_vals(STATE_BITS);
-        committed.extend((0..STATE_BITS).map(|i| e.bit(offset + STATE_BITS * k + i)));
+        // the committed state, into `next`
+        for (i, slot) in next.iter_mut().enumerate() {
+            *slot = e.bit(offset + STATE_BITS * k + i);
+        }
         if b == 0 {
-            for (x, y) in fwd.iter().zip(&committed) {
+            for (x, y) in state.iter().zip(&next) {
                 let c = e.add(*x, *y);
                 e.constrain_zero(c);
             }
         } else {
-            // π ρ θ of round r forward meets χ⁻¹ ι_r of the committed state
-            let meet = linear_vals(e, &fwd);
-            // the committed bits read again (a lookup), so that `committed` stays the next state
-            let mut back = e.take_vals(STATE_BITS);
-            back.extend((0..STATE_BITS).map(|i| e.bit(offset + STATE_BITS * k + i)));
-            iota_vals(e, &mut back, r);
-            let inverse = chi_inverse_vals(e, &back);
-            e.give_vals(back);
-            for (x, y) in meet.iter().zip(&inverse) {
+            // π ρ θ of round r forward meets χ⁻¹ ι_r of the committed state. The committed state
+            // is copied, not read again, which would cost a product per bit and lane in the
+            // evaluators of `prove` (`cs::ProverPass`).
+            linear_into(e, &state, &mut c, &mut d, &mut lin);
+            state.copy_from_slice(&next);
+            iota_vals(e, &mut state, r);
+            chi_inverse_into(e, &state, &mut inverse);
+            for (x, y) in lin.iter().zip(&inverse) {
                 let c = e.add(*x, *y);
                 e.constrain_zero(c);
             }
-            e.give_vals(meet);
-            e.give_vals(inverse);
             r += 1;
         }
-        e.give_vals(fwd);
-        state = committed;
+        // the committed state is the next start
+        core::mem::swap(&mut state, &mut next);
     }
     let finals = layout.final_rounds();
     for j in 0..finals {
@@ -440,10 +491,14 @@ pub fn constrain_permutation<E: Eval>(
         } else {
             STATE_BITS
         };
-        let next = round_vals(e, &state, r, bits);
-        e.give_vals(state);
-        state = next;
+        linear_into(e, &state, &mut c, &mut d, &mut lin);
+        chi_into(e, &lin, &mut next[..bits]);
+        iota_vals(e, &mut next[..bits], r);
+        core::mem::swap(&mut state, &mut next);
         r += 1;
+    }
+    for v in [next, lin, inverse, c, d] {
+        e.give_vals(v);
     }
     state.truncate(output_bits);
     state

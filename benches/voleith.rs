@@ -11,16 +11,17 @@
 //! | `prg` | `stream/2857`, `nodes/8`, `leaves/4` | the kernels of the vector commitment and of the expansion: a key and 2857 bytes (`prg::stream`), eight nodes of the tree (`prg::node_blocks`), four leaves (`prg::leaf_blocks`) |
 //! | `vole` | `commit/<profile>`, `reconstruct/<profile>` | the VOLE commitment of 2857-byte rows (the length of an attestation) |
 //! | `vole` | `transpose/22856` | 22,856 columns of 128 rows to field elements |
+//! | `keccak` | `prover-passes/16-points`, `verifier-pass/1-point`, `plain-check` | one permutation's constraints (degree-16 layout) as `prove` and `verify` run them: the prover at its 16 points, the verifier at Δ, and the plain check of the witness |
 
 use std::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, Throughput};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use voleith::{
-    Eval, Gf128, Profile, bavc,
-    cs::{L4, ProverEval, VerifierEval},
+    Eval, Gf128, Profile, Statement, bavc,
     gadgets::keccak::{Byte, Layout, constrain_permutation, shake256_input},
     prg::{self, Prg},
+    proof,
     uhash::ZkHashKey,
     vole,
 };
@@ -137,37 +138,56 @@ fn vole_layer(c: &mut Criterion) {
     group.finish();
 }
 
-/// One permutation's constraints (degree-16 layout) at four points (the prover) and at one
-/// point (the verifier).
+/// One permutation of SHAKE256 under the degree-16 layout, its output bits constrained to zero.
+struct Permutation;
+
+impl Statement for Permutation {
+    type Prepared = ();
+    fn witness_bits(&self) -> usize {
+        320 + Layout::DEGREE_16.committed_bits()
+    }
+    fn degree(&self) -> usize {
+        16
+    }
+    fn write_public(&self, _: &mut Vec<u8>) {}
+    fn prepare(&self, _: &[u8; 56]) {}
+    fn constraints<E: Eval>(&self, _: &(), e: &mut E) {
+        let input: Vec<Byte> = (0..40).map(|i| Byte::Witness(8 * i)).collect();
+        let state = shake256_input(e, &input);
+        let out = constrain_permutation(e, &Layout::DEGREE_16, state, 320, 256);
+        for v in &out {
+            e.constrain_zero(*v);
+        }
+        e.give_vals(out);
+    }
+}
+
+/// One permutation's constraints (degree-16 layout) as `prove` and `verify` run them: the prover
+/// at its 16 points, the verifier at Δ, and the plain check (on a witness that does not satisfy
+/// them, which takes the same time).
 fn keccak_gadget(c: &mut Criterion) {
-    let layout = Layout::DEGREE_16;
-    let bits = 320 + layout.committed_bits();
+    let bits = Permutation.witness_bits();
     let mut rng = StdRng::seed_from_u64(2);
     let v: Vec<Gf128> = (0..bits).map(|_| Gf128(rng.r#gen())).collect();
     let w: Vec<u8> = (0..bits / 8).map(|_| rng.r#gen()).collect();
     let key = ZkHashKey::new(&[3; 56]);
-    let input: Vec<Byte> = (0..40).map(|i| Byte::Witness(8 * i)).collect();
     let mut group = c.benchmark_group("keccak");
-    group.bench_function("prover-pass/4-points", |b| {
-        b.iter(|| {
-            let x = L4([Gf128(0), Gf128(1), Gf128(2), Gf128(3)]);
-            let mut e = ProverEval::new(&v, &w, x, 16, key.start());
-            let state = shake256_input(&e, &input);
-            let out = constrain_permutation(&mut e, &layout, state, 320, 256);
-            let n = out.len();
-            e.give_vals(out);
-            black_box((n, e.hashes()))
-        })
+    group.bench_function("prover-passes/16-points", |b| {
+        b.iter(|| black_box(proof::prover_hashes(&Permutation, &(), &v, &w, &key)))
     });
     group.bench_function("verifier-pass/1-point", |b| {
         b.iter(|| {
-            let mut e = VerifierEval::new(&v, Gf128(0x1234), 16, key.start());
-            let state = shake256_input(&e, &input);
-            let out = constrain_permutation(&mut e, &layout, state, 320, 256);
-            let n = out.len();
-            e.give_vals(out);
-            black_box((n, e.hash()))
+            black_box(proof::verifier_hash(
+                &Permutation,
+                &(),
+                &v,
+                Gf128(0x1234),
+                &key,
+            ))
         })
+    });
+    group.bench_function("plain-check", |b| {
+        b.iter(|| black_box(proof::plain_check(&Permutation, &(), &w)))
     });
     group.finish();
 }

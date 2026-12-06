@@ -3,6 +3,63 @@
 All notable changes to this crate are listed here. The crate follows [semantic
 versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
+## [Unreleased]
+
+Proofs are those of 0.1.3 and the versions before it byte for byte, pinned by
+`tests/pinned_proofs.rs`, and the API of 0.1.3 holds, with hidden additions.
+
+### Changed
+
+- The constraint passes of `prove` and `verify` hold their values dehomogenized. At a point
+  x ≠ 0, the homogeneous value of degree e of a constraint is xᵉ times its value at
+  yᵢ = wᵢ + vᵢ·x⁻¹, so a sum of values of different degrees, a NOT and a lift need no product,
+  and the hash of a pass is multiplied by x^d once, at the end. Keccak's χ makes one product per
+  bit instead of two, χ⁻¹ two instead of four, and a constraint none instead of one. The prover's
+  points are 1, …, d instead of 0, …, d − 1, which gives the same polynomial, with the inverses of
+  the points from one inversion per proof. The verifier falls back to the homogeneous evaluation
+  where Δ = 0. The public evaluators `ProverEval`, `VerifierEval` and `CheckEval` give what they
+  gave, and `CheckEval` no longer multiplies by one when it lifts a value.
+- The products of the passes come from a backend chosen once per proof, without a detection per
+  product where the instructions are detected at run time (x86-64, and AArch64 but on Apple's
+  targets). The SHAKE256 permutation and the UOV equation run as kernels compiled with that
+  backend's instructions, so their products inline (`Eval::run_kernel`, hidden). A statement's own
+  code reaches each product through one call, as before, without the detection.
+- The permutation's layers write by index into vectors that it takes once and reuses round after
+  round. Pushing each value cost the prover's pass 20 % on an Apple M4, and loops through iterator
+  adapters and closures kept their products as calls under the kernel on x86-64 (14 % of the
+  prover's pass on an AMD EPYC).
+- The timing screen times the passes and the plain check that `prove` runs (the hidden
+  `proof::prover_hashes` and `proof::plain_check`) instead of the public evaluators, the criterion
+  benchmarks `keccak/*` likewise, and the assembly checker reads the new term of a committed bit
+  (`voleith_probe_bit_term`).
+- Time: on an AMD EPYC (Milan, Zen 3), one core of a shared virtual machine under load (load
+  average about 75), the median of 24 runs of the same harness built against 0.1.3 and 0.1.4 in
+  alternated order, each pair of runs with an environment of another size (rustc 1.100.0):
+  proving takes 7 % to 55 % less time (degree 16: 33 % under the small profile, 51 % to 55 % under
+  the fast one), verifying 3 % to 22 % less. The prover's passes at its 16 points run 2.70 times
+  as fast, the verifier's pass 2.14 times and the plain check 2.37 to 2.41 times. On an Apple M4
+  (rustc 1.100.1, the same method), in its own build, where the products inlined already, proving
+  takes 1 % to 17 % less time and verifying stays within 2 %, the passes 1.22 to 1.85 times as
+  fast. Built as for Linux AArch64, where the instructions are detected at run time, proving
+  takes 3 % to 39 % less and verifying 0 % to 15 % less, the passes 1.88 to 2.50 times as fast.
+  The other building blocks are unchanged within 2 %, but for the single-leaf `LeafHash`, whose
+  code 0.1.4 does not change: it has two modes per process on both machines (566 and 611 µs on
+  the EPYC, in both versions), and 0.1.4's process landed in the slower one more often (a median
+  7 % higher on the EPYC, 5 % on the M4 as for Linux AArch64).
+- A proof uses at most 9,064 bytes of stack on x86-64 Linux (rustc 1.100.0) and 8,280 on AArch64
+  macOS (rustc 1.100.1), against 8,936 and 8,216 with 0.1.3, inside the 16 KiB that `prove`
+  overwrites, and leaves nothing there (`examples/stack_depth.rs`).
+
+### Added
+
+- Hidden from the documentation, not part of the API: `cs::Kernel` and `Eval::run_kernel`, for
+  the gadgets, and `proof::plain_check`, `proof::prover_hashes` and `proof::verifier_hash`, for the
+  tests of wiping, the timing screen and benchmarks.
+- A test that the evaluators of `prove` and `verify` agree with the public ones, on a small system
+  and on the SHAKE256 permutation of degree 16, at four points, at one, at Δ and in the plain
+  check, with the portable products and with this processor's. `tests/wipe.rs` watches the plain
+  check and the passes of `prove` too.
+
 ## [0.1.3] - 2026-12-06
 
 Proofs are those of 0.1.2, 0.1.1 and 0.1.0 byte for byte, pinned by `tests/pinned_proofs.rs` and

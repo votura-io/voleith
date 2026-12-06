@@ -42,8 +42,8 @@ use side_channel_toolkit::wipe::Secret;
 
 use crate::{
     bavc::{self, LeafCommitment, Seed},
-    cs::{CheckEval, L4, ProverEval, Statement, VerifierEval},
-    field::Gf128,
+    cs::{CheckPass, L4, ProverPass, Statement, VerifierEval, VerifierPass, batch_inverse},
+    field::{self, Gf128, Products, WithProducts},
     oracle::{Hasher, Oracle},
     profile::{LAMBDA, LAMBDA_BYTES, Profile},
     uhash::{
@@ -240,11 +240,173 @@ fn mask_elements(columns: &[Gf128], witness_bits: usize, degree: usize) -> Vec<G
         .collect()
 }
 
-/// The coefficients $`A_0, \dots, A_d`$ of the polynomial of degree at most $`d`$ through
-/// $`(x_j, z_j) = (j, z_j)`$, $`j = 0, \dots, d`$ (Lagrange interpolation).
+/// The plain check of [`prove`]: the index of the first constraint that `witness` violates, if
+/// any. Public for the tests of wiping and for benchmarks, not part of the API.
+#[doc(hidden)]
+pub fn plain_check<S: Statement>(
+    statement: &S,
+    prepared: &S::Prepared,
+    witness: &[u8],
+) -> Option<usize> {
+    field::with_products(PlainCheck {
+        statement,
+        prepared,
+        witness,
+        degree: statement.degree(),
+    })
+}
+
+/// The prover's hashes of the constraints at the points $`1, \dots, d`$, for the tags `tags` of
+/// the witness bits: the passes of [`prove`]. Public for the tests of wiping and for benchmarks,
+/// not part of the API.
+#[doc(hidden)]
+pub fn prover_hashes<S: Statement>(
+    statement: &S,
+    prepared: &S::Prepared,
+    tags: &[Gf128],
+    witness: &[u8],
+    key: &ZkHashKey,
+) -> Secret<Vec<Gf128>> {
+    field::with_products(ProverPasses {
+        statement,
+        prepared,
+        tags,
+        witness,
+        degree: statement.degree(),
+        key,
+    })
+}
+
+/// The verifier's hash of the constraints at `delta` for the keys `keys` of the witness bits:
+/// the pass of [`verify`]. Public for benchmarks, not part of the API.
+#[doc(hidden)]
+pub fn verifier_hash<S: Statement>(
+    statement: &S,
+    prepared: &S::Prepared,
+    keys: &[Gf128],
+    delta: Gf128,
+    key: &ZkHashKey,
+) -> Gf128 {
+    field::with_products(VerifierPasses {
+        statement,
+        prepared,
+        keys,
+        delta,
+        degree: statement.degree(),
+        key,
+    })
+}
+
+/// The plain check of `witness` ([`CheckPass`]): the index of the first constraint that it
+/// violates, if any.
+struct PlainCheck<'a, S: Statement> {
+    statement: &'a S,
+    prepared: &'a S::Prepared,
+    witness: &'a [u8],
+    degree: usize,
+}
+
+impl<S: Statement> WithProducts for PlainCheck<'_, S> {
+    type Output = Option<usize>;
+    fn run<P: Products>(self, p: P) -> Option<usize> {
+        let mut check = CheckPass::new(self.witness, self.degree as u32, p);
+        self.statement.constraints(self.prepared, &mut check);
+        check.first_failure()
+    }
+}
+
+/// The prover's hashes of the constraints at the points $`1, \dots, d`$ ([`ProverPass`]): four
+/// points per pass, the remainder one per pass.
+struct ProverPasses<'a, S: Statement> {
+    statement: &'a S,
+    prepared: &'a S::Prepared,
+    tags: &'a [Gf128],
+    witness: &'a [u8],
+    degree: usize,
+    key: &'a ZkHashKey,
+}
+
+impl<S: Statement> WithProducts for ProverPasses<'_, S> {
+    type Output = Secret<Vec<Gf128>>;
+    fn run<P: Products>(self, p: P) -> Secret<Vec<Gf128>> {
+        let d = self.degree;
+        // the points and their inverses, with one inversion
+        let mut points: Vec<Gf128> = (1..=d as u128).map(Gf128).collect();
+        let mut inverses = batch_inverse(&points, p);
+        let mut z = Secret::new(Vec::with_capacity(d));
+        let full = d / 4;
+        for pass in 0..full {
+            let x = L4(core::array::from_fn(|i| points[4 * pass + i]));
+            let x_inv = L4(core::array::from_fn(|i| inverses[4 * pass + i]));
+            let mut eval = ProverPass::with_inverses(
+                self.tags,
+                self.witness,
+                x,
+                x_inv,
+                d as u32,
+                self.key.start(),
+                p,
+            );
+            self.statement.constraints(self.prepared, &mut eval);
+            z.extend_from_slice(&eval.hashes());
+        }
+        for point in 4 * full..d {
+            let mut eval = ProverPass::with_inverses(
+                self.tags,
+                self.witness,
+                points[point],
+                inverses[point],
+                d as u32,
+                self.key.start(),
+                p,
+            );
+            self.statement.constraints(self.prepared, &mut eval);
+            z.extend_from_slice(&eval.hashes());
+        }
+        // public values, wiped so that nothing the prover allocated goes back with data in it
+        if cfg!(feature = "zeroize") {
+            side_channel_toolkit::wipe::wipe_vec(&mut points);
+            side_channel_toolkit::wipe::wipe_vec(&mut inverses);
+        }
+        z
+    }
+}
+
+/// The verifier's hash of the constraints at $`\Delta`$ ([`VerifierPass`], or [`VerifierEval`]
+/// where $`\Delta = 0`$).
+struct VerifierPasses<'a, S: Statement> {
+    statement: &'a S,
+    prepared: &'a S::Prepared,
+    keys: &'a [Gf128],
+    delta: Gf128,
+    degree: usize,
+    key: &'a ZkHashKey,
+}
+
+impl<S: Statement> WithProducts for VerifierPasses<'_, S> {
+    type Output = Gf128;
+    fn run<P: Products>(self, p: P) -> Gf128 {
+        let d = self.degree as u32;
+        match VerifierPass::new(self.keys, self.delta, d, self.key.start(), p) {
+            Some(mut eval) => {
+                self.statement.constraints(self.prepared, &mut eval);
+                eval.hash()
+            }
+            None => {
+                let mut eval = VerifierEval::new(self.keys, self.delta, d, self.key.start());
+                self.statement.constraints(self.prepared, &mut eval);
+                eval.hash()
+            }
+        }
+    }
+}
+
+/// The coefficients $`A_0, \dots, A_{n-1}`$ of the polynomial of degree at most $`n - 1`$ through
+/// the $`n`$ points $`(x_j, z_j) = (j + 1, z_j)`$, $`j = 0, \dots, n - 1`$, the prover's points
+/// (Lagrange interpolation).
 fn interpolate(z: &[Gf128]) -> Vec<Gf128> {
     let n = z.len();
-    let xs: Vec<Gf128> = (0..n as u128).map(Gf128).collect();
+    let xs: Vec<Gf128> = (1..=n as u128).map(Gf128).collect();
     let mut coeffs = vec![Gf128::ZERO; n];
     for j in 0..n {
         // the numerator Π_{m ≠ j} (X − x_m) as coefficients, and the denominator
@@ -292,8 +454,8 @@ pub fn prove<S: Statement, R: RngCore + CryptoRng + ?Sized>(
 /// The bytes of stack that [`prove`] overwrites after the proof: the round keys that the AES
 /// kernels of the tree and of the leaves made as they went, and the other copies of secrets that
 /// the prover's frames held (`side_channel_toolkit::wipe::wipe_stack`). About twice what a proof of
-/// the statements of the tests uses in an optimized build: at most 8,936 bytes on x86-64 Linux
-/// (rustc 1.100.0) and 8,216 on AArch64 macOS (rustc 1.100.1), measured on 2026-12-05 for 0.1.3 by
+/// the statements of the tests uses in an optimized build: at most 9,064 bytes on x86-64 Linux
+/// (rustc 1.100.0) and 8,280 on AArch64 macOS (rustc 1.100.1), measured on 2026-12-06 for 0.1.4 by
 /// `examples/stack_depth.rs`, which
 /// also checks that no byte with data is left in the wiped area after a proof. The code of a
 /// statement's constraints runs inside the proof and counts toward it. A larger wipe would only
@@ -340,9 +502,13 @@ fn prove_inner<S: Statement, R: RngCore + CryptoRng + ?Sized>(
     if check {
         let zero_chall = [0u8; ZK_HASH_SEED_BYTES];
         let prepared = statement.prepare(&zero_chall);
-        let mut check = CheckEval::new(witness, d as u32);
-        statement.constraints(&prepared, &mut check);
-        if let Some(index) = check.first_failure() {
+        let failure = field::with_products(PlainCheck {
+            statement,
+            prepared: &prepared,
+            witness,
+            degree: d,
+        });
+        if let Some(index) = failure {
             return Err(Error::WitnessDoesNotSatisfy(index));
         }
     }
@@ -424,27 +590,16 @@ fn prove_inner<S: Statement, R: RngCore + CryptoRng + ?Sized>(
     // The combined polynomial has degree at most d − 1: its X^d coefficient is the combination
     // of the constraints' values, which the plain check found zero one by one (a cheating
     // prover that skips the check sends a polynomial that the verifier's check at Δ refuses).
-    // So d points suffice, the points 0, …, d − 1: four per pass, the remainder one per pass.
-    let mut z = Secret::new(Vec::with_capacity(d));
-    let full = d / 4;
-    for pass in 0..full {
-        let base = 4 * pass as u128;
-        let x = L4(core::array::from_fn(|i| Gf128(base + i as u128)));
-        let mut eval = ProverEval::new(&columns[..ell], witness, x, d as u32, key.start());
-        statement.constraints(&prepared, &mut eval);
-        z.extend_from_slice(&eval.hashes());
-    }
-    for point in 4 * full..d {
-        let mut eval = ProverEval::new(
-            &columns[..ell],
-            witness,
-            Gf128(point as u128),
-            d as u32,
-            key.start(),
-        );
-        statement.constraints(&prepared, &mut eval);
-        z.extend_from_slice(&eval.hashes());
-    }
+    // So d points suffice, the points 1, …, d (none zero, `cs::ProverPass`): four per pass, the
+    // remainder one per pass.
+    let z = field::with_products(ProverPasses {
+        statement,
+        prepared: &prepared,
+        tags: &columns[..ell],
+        witness,
+        degree: d,
+        key: &key,
+    });
     debug_assert_eq!(z.len(), d);
     trace.phase("constraints at d points");
     let a = Secret::new(interpolate(&z));
@@ -587,10 +742,15 @@ pub fn verify<S: Statement>(
     let prepared = statement.prepare(&chall2);
     let key = ZkHashKey::new(&chall2);
     trace.phase("transpose, prepare");
-    let mut eval = VerifierEval::new(&columns[..ell], delta, d as u32, key.start());
-    statement.constraints(&prepared, &mut eval);
+    let mut a0 = field::with_products(VerifierPasses {
+        statement,
+        prepared: &prepared,
+        keys: &columns[..ell],
+        delta,
+        degree: d,
+        key: &key,
+    });
     trace.phase("constraints at Δ");
-    let mut a0 = eval.hash();
     let mut power = Gf128::ONE;
     for q_k in &q_masks {
         a0 += *q_k * power;
@@ -619,10 +779,11 @@ pub fn verify<S: Statement>(
 mod tests {
     use super::*;
 
+    /// The values at the prover's points 1, …, n give back the n coefficients.
     #[test]
     fn interpolation_recovers_the_coefficients() {
         let coeffs: Vec<Gf128> = (0..9u128).map(|i| Gf128(i * 0x9e37_79b9 + 1)).collect();
-        let z: Vec<Gf128> = (0..coeffs.len() as u128)
+        let z: Vec<Gf128> = (1..=coeffs.len() as u128)
             .map(|x| {
                 let x = Gf128(x);
                 coeffs.iter().rev().fold(Gf128::ZERO, |acc, &c| acc * x + c)

@@ -28,6 +28,8 @@ use core::{
     ops::{Add, AddAssign, Mul, MulAssign, Sub, SubAssign},
 };
 
+use crate::cs::{Eval, Kernel};
+
 /// The carry-less multiplication that this build runs on this processor: `"pmull"`,
 /// `"pclmulqdq"`, `"vpclmulqdq"` (PCLMULQDQ, and VPCLMULQDQ for four products at once) or
 /// `"portable"`.
@@ -536,6 +538,182 @@ pub fn mul4_batched(a: &[Gf128; 4], b: &[Gf128; 4]) -> [Gf128; 4] {
     p.map(Gf128)
 }
 
+/// The products of one backend, chosen once per proof by [`with_products`], so that the products
+/// of a statement's constraints and the absorptions of `ZKHash` go to it without a detection each.
+/// Each implementation holds the token that shows the processor has its instructions.
+pub(crate) trait Products: Copy {
+    /// $`a \cdot b`$.
+    fn mul(self, a: Gf128, b: Gf128) -> Gf128;
+    /// The four products $`a_i b_i`$ ([`mul4`]).
+    fn mul4(self, a: &[Gf128; 4], b: &[Gf128; 4]) -> [Gf128; 4];
+    /// The four products $`a_i c`$. Where the products inline, four of them on the scalar, so
+    /// that no array of four copies of `c` is made in memory (which LLVM made with a call of
+    /// `memset_pattern16` on macOS).
+    #[inline(always)]
+    fn scale4(self, a: &[Gf128; 4], c: Gf128) -> [Gf128; 4] {
+        if COMPILED_IN {
+            return [
+                self.mul(a[0], c),
+                self.mul(a[1], c),
+                self.mul(a[2], c),
+                self.mul(a[3], c),
+            ];
+        }
+        self.mul4(a, &[c; 4])
+    }
+    /// `ZKHash`'s absorption ([`zk_absorb`]).
+    fn zk_absorb(self, h: [Gf128; 2], xs: &[Gf128], pows: [&[Gf128]; 2]) -> [Gf128; 2];
+    /// Runs `k` with `e` compiled with this backend's instructions where they are detected at run
+    /// time, so that the products of `k` inline (`cs::Eval::run_kernel`). A plain call where the
+    /// target has them, and for the portable products.
+    fn run_kernel<E: Eval, K: Kernel<E>>(self, k: K, e: &mut E) -> K::Output;
+}
+
+/// The portable carry-less multiplication.
+#[derive(Clone, Copy)]
+pub(crate) struct PortableProducts;
+
+impl Products for PortableProducts {
+    #[inline(always)]
+    fn run_kernel<E: Eval, K: Kernel<E>>(self, k: K, e: &mut E) -> K::Output {
+        k.run(e)
+    }
+    #[inline(always)]
+    fn mul(self, a: Gf128, b: Gf128) -> Gf128 {
+        Gf128(mul_k::<Portable>(a.0, b.0))
+    }
+    #[inline(always)]
+    fn mul4(self, a: &[Gf128; 4], b: &[Gf128; 4]) -> [Gf128; 4] {
+        mul4_k::<Portable>(&a.map(|x| x.0), &b.map(|x| x.0)).map(Gf128)
+    }
+    #[inline(always)]
+    fn zk_absorb(self, h: [Gf128; 2], xs: &[Gf128], pows: [&[Gf128]; 2]) -> [Gf128; 2] {
+        zk_absorb_k::<Portable>(h, xs, pows)
+    }
+}
+
+/// PMULL of AArch64.
+#[cfg(target_arch = "aarch64")]
+#[derive(Clone, Copy)]
+pub(crate) struct PmullProducts(arm::Token);
+
+#[cfg(target_arch = "aarch64")]
+impl Products for PmullProducts {
+    #[inline(always)]
+    fn run_kernel<E: Eval, K: Kernel<E>>(self, k: K, e: &mut E) -> K::Output {
+        if COMPILED_IN {
+            return k.run(e);
+        }
+        arm::run_kernel(self.0, k, e)
+    }
+    #[inline(always)]
+    fn mul(self, a: Gf128, b: Gf128) -> Gf128 {
+        Gf128(arm::mul(self.0, a.0, b.0))
+    }
+    #[inline(always)]
+    fn mul4(self, a: &[Gf128; 4], b: &[Gf128; 4]) -> [Gf128; 4] {
+        // as `mul4`: four products that inline where the target has PMULL
+        if COMPILED_IN {
+            return core::array::from_fn(|i| self.mul(a[i], b[i]));
+        }
+        arm::mul4(self.0, &a.map(|x| x.0), &b.map(|x| x.0)).map(Gf128)
+    }
+    #[inline(always)]
+    fn zk_absorb(self, h: [Gf128; 2], xs: &[Gf128], pows: [&[Gf128]; 2]) -> [Gf128; 2] {
+        arm::zk_absorb(self.0, h, xs, pows)
+    }
+}
+
+/// PCLMULQDQ of x86-64.
+#[cfg(target_arch = "x86_64")]
+#[derive(Clone, Copy)]
+pub(crate) struct PclmulProducts(x86::Token);
+
+#[cfg(target_arch = "x86_64")]
+impl Products for PclmulProducts {
+    #[inline(always)]
+    fn run_kernel<E: Eval, K: Kernel<E>>(self, k: K, e: &mut E) -> K::Output {
+        if COMPILED_IN {
+            return k.run(e);
+        }
+        x86::run_kernel(self.0, k, e)
+    }
+    #[inline(always)]
+    fn mul(self, a: Gf128, b: Gf128) -> Gf128 {
+        Gf128(x86::mul(self.0, a.0, b.0))
+    }
+    #[inline(always)]
+    fn mul4(self, a: &[Gf128; 4], b: &[Gf128; 4]) -> [Gf128; 4] {
+        if COMPILED_IN {
+            return core::array::from_fn(|i| self.mul(a[i], b[i]));
+        }
+        x86::mul4(self.0, &a.map(|x| x.0), &b.map(|x| x.0)).map(Gf128)
+    }
+    #[inline(always)]
+    fn zk_absorb(self, h: [Gf128; 2], xs: &[Gf128], pows: [&[Gf128]; 2]) -> [Gf128; 2] {
+        x86::zk_absorb(self.0, h, xs, pows)
+    }
+}
+
+/// PCLMULQDQ, and VPCLMULQDQ with AVX2 for four products at once.
+#[cfg(target_arch = "x86_64")]
+#[derive(Clone, Copy)]
+pub(crate) struct VpclmulProducts(x86::Token, x86::WideToken);
+
+#[cfg(target_arch = "x86_64")]
+impl Products for VpclmulProducts {
+    #[inline(always)]
+    fn run_kernel<E: Eval, K: Kernel<E>>(self, k: K, e: &mut E) -> K::Output {
+        if COMPILED_IN && cfg!(all(target_feature = "vpclmulqdq", target_feature = "avx2")) {
+            return k.run(e);
+        }
+        x86::run_kernel_wide(self.0, self.1, k, e)
+    }
+    #[inline(always)]
+    fn mul(self, a: Gf128, b: Gf128) -> Gf128 {
+        Gf128(x86::mul(self.0, a.0, b.0))
+    }
+    /// Always the kernel of VPCLMULQDQ, two products per instruction, which inlines where the
+    /// target has the instructions: four single products, as `mul4` makes them there, made the
+    /// prover's passes of a build with `-C target-cpu=native` 1.23 times as slow on an AMD EPYC.
+    #[inline(always)]
+    fn mul4(self, a: &[Gf128; 4], b: &[Gf128; 4]) -> [Gf128; 4] {
+        x86::mul4_wide(self.0, self.1, &a.map(|x| x.0), &b.map(|x| x.0)).map(Gf128)
+    }
+    /// The kernel of VPCLMULQDQ, as [`Self::mul4`].
+    #[inline(always)]
+    fn scale4(self, a: &[Gf128; 4], c: Gf128) -> [Gf128; 4] {
+        self.mul4(a, &[c; 4])
+    }
+    #[inline(always)]
+    fn zk_absorb(self, h: [Gf128; 2], xs: &[Gf128], pows: [&[Gf128]; 2]) -> [Gf128; 2] {
+        x86::zk_absorb(self.0, h, xs, pows)
+    }
+}
+
+/// A computation over the products of a backend, which [`with_products`] runs with those of this
+/// processor: a closure cannot be generic over the backend, a trait method can.
+pub(crate) trait WithProducts {
+    /// What the computation gives.
+    type Output;
+    /// Runs it with the products `p`.
+    fn run<P: Products>(self, p: P) -> Self::Output;
+}
+
+/// Runs `w` with the products of this processor, detected once ([`Backend::detect`]).
+#[inline]
+pub(crate) fn with_products<W: WithProducts>(w: W) -> W::Output {
+    match Backend::detect() {
+        #[cfg(target_arch = "aarch64")]
+        Backend::Pmull(t) => w.run(PmullProducts(t)),
+        #[cfg(target_arch = "x86_64")]
+        Backend::Pclmul(t) => w.run(PclmulProducts(t)),
+        #[cfg(target_arch = "x86_64")]
+        Backend::Vpclmul(t, wide) => w.run(VpclmulProducts(t, wide)),
+        Backend::Portable => w.run(PortableProducts),
+    }
+}
+
 /// `ZKHash`'s absorption of the inputs `xs` (`uhash::ZkHasher`): for both keys, the state `h[k]`
 /// times `pows[k][r]` plus $`\sum_j x_j \cdot \mathit{pows}_k[r - 1 - j]`$, with
 /// $`r = |\mathit{xs}|`$ and `pows[k]` the powers of the key from 0 to at least $`r`$. Public for
@@ -766,6 +944,22 @@ mod arm {
         super::leaf_hashes_k::<Pmull>(u, x0s, coms)
     );
     entry!(gf64_mul, gf64_mul_tf, (a: u64, b: u64) -> u64, super::reduce64(Pmull::clmul64(a, b)));
+
+    /// [`super::Products::run_kernel`]: `k` with `e`, compiled with `aes` (PMULL).
+    #[inline(always)]
+    pub(super) fn run_kernel<E: super::Eval, K: super::Kernel<E>>(
+        _: Token,
+        k: K,
+        e: &mut E,
+    ) -> K::Output {
+        // SAFETY: the token shows that the processor has PMULL.
+        unsafe { run_kernel_tf(k, e) }
+    }
+
+    #[target_feature(enable = "aes")]
+    fn run_kernel_tf<E: super::Eval, K: super::Kernel<E>>(k: K, e: &mut E) -> K::Output {
+        k.run(e)
+    }
 }
 
 /// The products with PCLMULQDQ on x86-64, as those of `arm`: in the kernels the elements stay in
@@ -923,6 +1117,39 @@ mod x86 {
         super::leaf_hashes_k::<Pclmul>(u, x0s, coms)
     );
     entry!(gf64_mul, gf64_mul_tf, (a: u64, b: u64) -> u64, super::reduce64(Pclmul::clmul64(a, b)));
+
+    /// [`super::Products::run_kernel`]: `k` with `e`, compiled with PCLMULQDQ.
+    #[inline(always)]
+    pub(super) fn run_kernel<E: super::Eval, K: super::Kernel<E>>(
+        _: Token,
+        k: K,
+        e: &mut E,
+    ) -> K::Output {
+        // SAFETY: the token shows that the processor has PCLMULQDQ.
+        unsafe { run_kernel_tf(k, e) }
+    }
+
+    #[target_feature(enable = "pclmulqdq")]
+    fn run_kernel_tf<E: super::Eval, K: super::Kernel<E>>(k: K, e: &mut E) -> K::Output {
+        k.run(e)
+    }
+
+    /// [`super::Products::run_kernel`] with VPCLMULQDQ and AVX2 as well.
+    #[inline(always)]
+    pub(super) fn run_kernel_wide<E: super::Eval, K: super::Kernel<E>>(
+        _: Token,
+        _: WideToken,
+        k: K,
+        e: &mut E,
+    ) -> K::Output {
+        // SAFETY: the tokens show that the processor has PCLMULQDQ, AVX2 and VPCLMULQDQ.
+        unsafe { run_kernel_wide_tf(k, e) }
+    }
+
+    #[target_feature(enable = "pclmulqdq,avx2,vpclmulqdq")]
+    fn run_kernel_wide_tf<E: super::Eval, K: super::Kernel<E>>(k: K, e: &mut E) -> K::Output {
+        k.run(e)
+    }
 
     /// [`super::mul4`] with VPCLMULQDQ.
     #[inline(always)]

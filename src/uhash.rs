@@ -3,7 +3,7 @@
 //! for the random linear combination of the constraints, and `LeafHash` for the leaf
 //! commitments of the vector commitment.
 
-use crate::field::{Gf64, Gf128};
+use crate::field::{Gf64, Gf128, Products};
 
 /// The extra bits of the VOLE check ($`B`$).
 pub const B_BITS: usize = 16;
@@ -143,6 +143,31 @@ impl ZkHasher {
     pub fn linear(&self) -> Gf128 {
         let (h0, h1) = self.absorbed();
         self.key.r0 * h0 + self.key.r1 * h1
+    }
+
+    /// [`Self::update`] with the products `p`, chosen once per proof.
+    #[inline(always)]
+    pub(crate) fn update_with<P: Products>(&mut self, x: Gf128, p: P) {
+        self.buffer[self.filled] = x;
+        self.filled += 1;
+        if self.filled == BATCH {
+            [self.h0, self.h1] = p.zk_absorb(
+                [self.h0, self.h1],
+                &self.buffer,
+                [&self.s_pows, &self.t_pows],
+            );
+            self.filled = 0;
+        }
+    }
+
+    /// [`Self::linear`] with the products `p`.
+    pub(crate) fn linear_with<P: Products>(&self, p: P) -> Gf128 {
+        let [h0, h1] = p.zk_absorb(
+            [self.h0, self.h1],
+            &self.buffer[..self.filled],
+            [&self.s_pows, &self.t_pows],
+        );
+        p.mul(self.key.r0, h0) + p.mul(self.key.r1, h1)
     }
 
     /// The output $`r_0 h_0 + r_1 h_1 + x_1`$.

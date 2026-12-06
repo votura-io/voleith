@@ -13,7 +13,7 @@
 use uov::PublicKey;
 
 use crate::{
-    cs::{Eval, Val},
+    cs::{Eval, Kernel, Val},
     field::{ALPHA, Gf128},
 };
 
@@ -71,8 +71,56 @@ pub fn constrain<E: Eval>(
     gamma: &[Gf128],
     target: &[Val<E::L>],
 ) {
+    e.run_kernel(Equation {
+        n,
+        combined,
+        s_offset,
+        gamma,
+        target,
+    });
+}
+
+/// [`constrain`] as a kernel of the evaluator ([`Eval::run_kernel`]).
+struct Equation<'a, L> {
+    n: usize,
+    combined: &'a [Gf128],
+    s_offset: usize,
+    gamma: &'a [Gf128],
+    target: &'a [Val<L>],
+}
+
+impl<E: Eval> Kernel<E> for Equation<'_, E::L> {
+    type Output = ();
+    #[inline(always)]
+    fn run(self, e: &mut E) {
+        equation(
+            e,
+            self.n,
+            self.combined,
+            self.s_offset,
+            self.gamma,
+            self.target,
+        );
+    }
+}
+
+/// The body of [`constrain`], with plain loops: it runs inside the kernel (`keccak`'s layers say
+/// why).
+#[inline(always)]
+fn equation<E: Eval>(
+    e: &mut E,
+    n: usize,
+    combined: &[Gf128],
+    s_offset: usize,
+    gamma: &[Gf128],
+    target: &[Val<E::L>],
+) {
     let mut s = e.take_vals(n);
-    s.extend((0..n).map(|j| e.byte(s_offset + 8 * j)));
+    s.clear();
+    s.resize(n, Val::default());
+    for (j, slot) in s.iter_mut().enumerate() {
+        *slot = e.byte(s_offset + 8 * j);
+    }
     let mut quad: Option<Val<E::L>> = None;
     let mut idx = 0;
     for j in 0..n {

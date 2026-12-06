@@ -35,7 +35,7 @@ use side_channel_toolkit::{
 };
 use voleith::{
     Gf128, Statement,
-    cs::{CheckEval, L4, ProverEval, fold_failure, x_if_bit},
+    cs::{L4, fold_failure, x_if_bit},
     field, prg,
     uhash::{self, VoleHasher, ZkHashKey, leaf_hash},
 };
@@ -207,18 +207,16 @@ const TARGETS: &[Target] = &[
         },
     },
     Target {
-        name: "a prover's pass at four points, products of degree 16, secret witness",
+        name: "the prover's passes at its 16 points, products of degree 16, secret witness",
         kind: Kind::Clean,
         run: |test, control| {
             let witness = products_witness();
             let key = ZkHashKey::new(&[0x33; 56]);
             let fixed = |rng: &mut Rng| (witness, tags(rng));
             let random = |rng: &mut Rng| (bytes::<WITNESS_BYTES>(rng), tags(rng));
-            let x = L4([Gf128(0), Gf128(1), Gf128(2), Gf128(3)]);
+            // the passes that `prove` runs, with the products of this processor
             expect(test.run(fixed, draw(control, fixed, random), |(w, v)| {
-                let mut e = ProverEval::new(v, w, x, 16, key.start());
-                PRODUCTS.constraints(&(), &mut e);
-                let _ = black_box(e.hashes());
+                let _ = black_box(voleith::proof::prover_hashes(&PRODUCTS, &(), v, w, &key));
             }))
         },
     },
@@ -229,10 +227,9 @@ const TARGETS: &[Target] = &[
             let witness = products_witness();
             let fixed = |_: &mut Rng| witness;
             let random = bytes::<WITNESS_BYTES>;
+            // the plain check that `prove` runs
             expect(test.run(fixed, draw(control, fixed, random), |w| {
-                let mut e = CheckEval::new(w, 16);
-                PRODUCTS.constraints(&(), &mut e);
-                let _ = black_box(e.first_failure());
+                let _ = black_box(voleith::proof::plain_check(&PRODUCTS, &(), w));
             }))
         },
     },

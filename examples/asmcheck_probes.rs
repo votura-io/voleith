@@ -95,6 +95,20 @@ pub extern "C" fn voleith_probe_x_if_bit(x: &L4, byte: &u8, out: &mut L4) {
     *out = x_if_bit(*x, *byte, 5);
 }
 
+/// A committed bit's term in the evaluators of `prove`, which hold $`w_i + v_i x^{-1}`$: the
+/// witness bit as a field element, the mask at one lane, added to the scaled tags of four points.
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_bit_term(tags: &L4, byte: &u8, out: &mut L4) {
+    let bit = x_if_bit(Gf128::ONE, *byte, 5).0;
+    let [a, b, c, d] = tags.0;
+    *out = L4([
+        Gf128(a.0 ^ bit),
+        Gf128(b.0 ^ bit),
+        Gf128(c.0 ^ bit),
+        Gf128(d.0 ^ bit),
+    ]);
+}
+
 /// The plain check over eight constraint values: the constraints before the first that is not
 /// zero, found without a branch on the values.
 #[unsafe(no_mangle)]

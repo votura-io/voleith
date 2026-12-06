@@ -1,10 +1,11 @@
 //! The wiping of the prover's evaluators and of the VOLE commitment, checked by an allocator that
 //! inspects every block that comes back to it while a test watches.
 //!
-//! An evaluation of the prover ([`CheckEval`], and [`ProverEval`] at four points and at one) of
-//! each statement of `common`, which give back the vectors that they take and that the gadgets
-//! return, hands nothing back to the allocator with data in it with the feature `zeroize`, and
-//! does without it. A statement that drops a gadget's output instead shows that the inspection
+//! An evaluation of the prover ([`CheckEval`], [`ProverEval`] at four points and at one, and the
+//! plain check and the passes of `prove` at every point, the evaluators of `cs` that `prove`
+//! runs) of each statement of `common`, which give back the vectors that they take and that the
+//! gadgets return, hands nothing back to the allocator with data in it with the feature
+//! `zeroize`, and does without it. A statement that drops a gadget's output instead shows that the inspection
 //! sees such a block. The VOLE commitment frees no secret while it works, and its drop wipes `u`,
 //! the rows of `V` and the node keys.
 
@@ -155,6 +156,19 @@ fn plain_check<S: Statement>(st: &S, w: &[u8]) -> Freed {
     })
 }
 
+/// The plain check and the passes of `prove` on `st` and `w`, through the functions of `proof`
+/// that `prove` runs, watched.
+fn proof_passes<S: Statement>(st: &S, w: &[u8]) -> Freed {
+    let prepared = st.prepare(&[7; 56]);
+    let v = tags(st.witness_bits());
+    let key = ZkHashKey::new(&[3; 56]);
+    watch(|| {
+        let failure = voleith::proof::plain_check(st, &prepared, w);
+        assert_eq!(failure, None, "a satisfying witness");
+        drop(voleith::proof::prover_hashes(st, &prepared, &v, w, &key));
+    })
+}
+
 /// Every evaluation of the prover frees nothing with data in it with the feature `zeroize`, and
 /// something without it.
 fn evaluations_of<S: Statement>(name: &str, st: &S, w: &[u8]) {
@@ -163,6 +177,7 @@ fn evaluations_of<S: Statement>(name: &str, st: &S, w: &[u8]) {
         ("the plain check", plain_check(st, w)),
         ("the prover at four points", prover_pass(st, w, four)),
         ("the prover at one point", prover_pass(st, w, Gf128(5))),
+        ("the passes of prove", proof_passes(st, w)),
     ] {
         assert!(freed.blocks > 0, "{name}, {what}: nothing freed");
         if cfg!(feature = "zeroize") {

@@ -50,17 +50,25 @@ at run time, and reproduce its test vectors byte for byte:
 
 A statement implements `Statement`: the number of its witness bits, its degree, the encoding of
 its public inputs, and its constraints. The constraints are written once, generically over an
-evaluator (`Eval`), and run under three of them:
+evaluator (`Eval`), and run three times:
 
-* `CheckEval` evaluates the constraints on the witness itself. The prover runs it first and
+* The plain check evaluates the constraints on the witness itself. The prover runs it first and
   refuses a witness that breaks a constraint, before it commits to anything.
-* `ProverEval` evaluates the constraints at d points and interpolates the coefficients of the
-  combined constraint polynomial. This costs d evaluations instead of products of polynomials.
-* `VerifierEval` evaluates them at X = Δ, the verifier's key of the VOLE.
+* The prover evaluates the constraints at the d points 1, …, d, four at a time, and interpolates
+  the coefficients of the combined constraint polynomial. This costs d evaluations instead of
+  products of polynomials.
+* The verifier evaluates them at X = Δ, its key of the VOLE.
 
-Values carry their degree, and a sum of values of different degrees is made homogeneous. A
-statement that needs randomness after the commitment, for instance coefficients that combine many
-constraints into one, derives it from the challenge `chall2` in `Statement::prepare`
+Values carry their degree. In the homogeneous form of QuickSilver, a sum of values of different
+degrees multiplies the lower one by a power of X. At a point x ≠ 0, a value of degree e is
+xᵉ times the plain value of the constraint at yᵢ = wᵢ + vᵢ·x⁻¹. So the evaluators of `prove` and
+`verify` hold these plain values: sums, NOT and lifts need no product, and the hash of a pass is
+multiplied by x^d once, at the end. In Keccak's χ, this makes one product per bit instead of two.
+The public evaluators `CheckEval`, `ProverEval` and `VerifierEval` give the same results the
+homogeneous way, at any point, for tests of a statement.
+
+A statement that needs randomness after the commitment, for instance coefficients that combine
+many constraints into one, derives it from the challenge `chall2` in `Statement::prepare`
 (`cs::challenge_coefficients`).
 
 ## Gadgets
@@ -83,11 +91,12 @@ multiplication built from integer products. AES-128 uses `AESE` and `AESMC` on A
 on x86-64, with VAES for the expansion of the leaves, and the `aes` crate elsewhere.
 
 voleith detects these instructions at run time, unless the target guarantees them, as Apple's
-targets do. A statement's own code is then compiled without them and reaches each product through
-a call. voleith's loops run inside one call each, compiled with the instructions: the prover's four
-points per operation, a batch of `ZKHash` with its sums reduced once, a row of `VOLEHash`, and
-`LeafHash` of all the leaves of an instance. Building with the instructions enabled, for instance
-with `-C target-cpu=native`, lets the statement's products inline too.
+targets do, and chooses them once per proof. A statement's own code is then compiled without them
+and reaches each product through one direct call. The gadgets' loops (the SHAKE256 permutation and
+the UOV equation) and voleith's own loops run inside functions compiled with the instructions,
+where the products inline: the prover's four points per operation, a batch of `ZKHash`, a row of
+`VOLEHash`, and `LeafHash` of all the leaves of an instance. Building with the instructions
+enabled, for instance with `-C target-cpu=native`, lets the statement's own products inline too.
 
 The vector commitment expands eight nodes of its tree at a time and commits four leaves at a time,
 making their key schedules as their rounds run. The expansion of the leaves makes eight key

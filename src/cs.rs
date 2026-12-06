@@ -32,7 +32,7 @@
 use side_channel_toolkit::{ct::Mask, wipe::Secret};
 
 use crate::{
-    field::Gf128,
+    field::{Gf128, Products},
     uhash::{ZK_HASH_SEED_BYTES, ZkHasher},
 };
 
@@ -254,9 +254,23 @@ pub trait Eval {
         }
     }
 
+    /// Runs `k` with this evaluator. The evaluators of `prove` and `verify` run it compiled with
+    /// the instructions of their products where these are detected at run time, so that the
+    /// products of the gadgets' loops inline. By default, a plain call. Hidden: for voleith's
+    /// gadgets, not part of the API.
+    #[doc(hidden)]
+    #[inline(always)]
+    fn run_kernel<K: Kernel<Self>>(&mut self, k: K) -> K::Output
+    where
+        Self: Sized,
+    {
+        k.run(self)
+    }
+
     /// The embedded $`\mathrm{GF}(2^8)`$ element of the committed bits
     /// $`\mathit{start}, \dots, \mathit{start} + 7`$, least significant first:
     /// $`\sum_b \beta^b \mathrm{bit}(\mathit{start} + b)`$ (degree 1).
+    #[inline(always)]
     fn byte(&self, start: usize) -> Val<Self::L> {
         let mut acc = self.bit(start);
         for b in 1..8 {
@@ -268,6 +282,17 @@ pub trait Eval {
         }
         acc
     }
+}
+
+/// Code that [`Eval::run_kernel`] runs: the loops of voleith's gadgets. Its `run` must be
+/// `#[inline(always)]`, and so must what it calls, without closures in its loops, for the code to
+/// take the instructions of the function that it is inlined into. Hidden: not part of the API.
+#[doc(hidden)]
+pub trait Kernel<E: Eval> {
+    /// What the code gives.
+    type Output;
+    /// Runs the code with `e`.
+    fn run(self, e: &mut E) -> Self::Output;
 }
 
 /// `x` where bit `bit` of `byte` is 1, else zero, without a branch or an address that depends on
@@ -645,6 +670,31 @@ impl Eval for CheckEval<'_> {
             side_channel_toolkit::wipe::wipe_vec(&mut v);
         }
     }
+
+    /// $`a + b`$: at $`X = 1`$ a lift multiplies by one, so none is made.
+    #[inline(always)]
+    fn add(&self, a: Val<Gf128>, b: Val<Gf128>) -> Val<Gf128> {
+        Val {
+            v: a.v + b.v,
+            deg: a.deg.max(b.deg),
+        }
+    }
+
+    /// $`a + 1`$.
+    #[inline(always)]
+    fn not(&self, a: Val<Gf128>) -> Val<Gf128> {
+        Val {
+            v: a.v + Gf128::ONE,
+            deg: a.deg,
+        }
+    }
+
+    /// `a` as it is, with the degree `deg`.
+    #[inline(always)]
+    fn lift(&self, a: Val<Gf128>, deg: u32) -> Val<Gf128> {
+        debug_assert!(deg >= a.deg);
+        Val { v: a.v, deg }
+    }
 }
 
 impl Drop for CheckEval<'_> {
@@ -656,6 +706,446 @@ impl Drop for CheckEval<'_> {
             side_channel_toolkit::wipe::wipe_vec(&mut self.ones);
         }
     }
+}
+
+// The evaluators of `prove` and `verify`: those above, with the products of a backend chosen once
+// per proof (`field::with_products`), and dehomogenized.
+//
+// At a point $`x \ne 0`$, a homogeneous polynomial $`C`$ of degree $`e`$ in the committed bits and
+// $`X`$ has $`C(p(x), x) = x^e f(p(x)/x)`$, where $`f`$ is $`C`$ at $`X = 1`$. So these evaluators
+// hold $`f(y)`$ for $`y_i = p_i(x)/x = w_i + v_i x^{-1}`$ instead of $`C(p(x), x)`$: a sum of
+// values of different degrees, a NOT ($`+X^e`$ becomes $`+1`$) and a lift need no power of $`x`$,
+// which saves the second product of every bit of Keccak's $`\chi`$. A constraint lifted to the
+// degree $`d`$ of the statement is $`x^d`$ times its held value, and `ZKHash` is linear, so the
+// hash of the held values is multiplied by $`x^d`$ once, at the end. The prover's points are
+// $`1, \dots, d`$, and the verifier's $`\Delta`$ is zero with probability $`2^{-128}`$ only, where
+// `VerifierEval` serves.
+
+/// The products of a [`Lanes`] type with the backend `P`, and sums with a constant that make no
+/// copies of it in memory: a splat of four lanes on every NOT made LLVM call `memset_pattern16` on
+/// macOS, which cost the prover's pass more than the products that dehomogenizing saved.
+pub(crate) trait LanesWith: Lanes {
+    /// The lanes whose values are `f(0), f(1), …`.
+    fn from_lanes(f: impl Fn(usize) -> Gf128) -> Self;
+    /// Lane-wise product.
+    fn mul_with<P: Products>(self, rhs: Self, p: P) -> Self;
+    /// Every lane times `c`.
+    fn scale_with<P: Products>(self, c: Gf128, p: P) -> Self;
+    /// Every lane plus the field element `c`.
+    fn plus(self, c: u128) -> Self;
+}
+
+impl LanesWith for Gf128 {
+    #[inline(always)]
+    fn from_lanes(f: impl Fn(usize) -> Gf128) -> Self {
+        f(0)
+    }
+    #[inline(always)]
+    fn mul_with<P: Products>(self, rhs: Self, p: P) -> Self {
+        p.mul(self, rhs)
+    }
+    #[inline(always)]
+    fn scale_with<P: Products>(self, c: Gf128, p: P) -> Self {
+        p.mul(self, c)
+    }
+    #[inline(always)]
+    fn plus(self, c: u128) -> Self {
+        Gf128(self.0 ^ c)
+    }
+}
+
+impl LanesWith for L4 {
+    #[inline(always)]
+    fn from_lanes(f: impl Fn(usize) -> Gf128) -> Self {
+        Self(core::array::from_fn(f))
+    }
+    #[inline(always)]
+    fn mul_with<P: Products>(self, rhs: Self, p: P) -> Self {
+        Self(p.mul4(&self.0, &rhs.0))
+    }
+    #[inline(always)]
+    fn scale_with<P: Products>(self, c: Gf128, p: P) -> Self {
+        Self(p.scale4(&self.0, c))
+    }
+    #[inline(always)]
+    fn plus(self, c: u128) -> Self {
+        let [a, b, e, f] = self.0;
+        Self([
+            Gf128(a.0 ^ c),
+            Gf128(b.0 ^ c),
+            Gf128(e.0 ^ c),
+            Gf128(f.0 ^ c),
+        ])
+    }
+}
+
+/// The operations of a dehomogenized evaluation with the products `self.p` (above).
+macro_rules! dehomogenized {
+    () => {
+        #[inline(always)]
+        fn add(&self, a: Val<Self::L>, b: Val<Self::L>) -> Val<Self::L> {
+            Val {
+                v: a.v.add(b.v),
+                deg: a.deg.max(b.deg),
+            }
+        }
+
+        #[inline(always)]
+        fn mul(&self, a: Val<Self::L>, b: Val<Self::L>) -> Val<Self::L> {
+            Val {
+                v: a.v.mul_with(b.v, self.p),
+                deg: a.deg + b.deg,
+            }
+        }
+
+        #[inline(always)]
+        fn scale(&self, a: Val<Self::L>, c: Gf128) -> Val<Self::L> {
+            Val {
+                v: a.v.scale_with(c, self.p),
+                deg: a.deg,
+            }
+        }
+
+        #[inline(always)]
+        fn not(&self, a: Val<Self::L>) -> Val<Self::L> {
+            Val {
+                v: a.v.plus(1),
+                deg: a.deg,
+            }
+        }
+
+        #[inline(always)]
+        fn lift(&self, a: Val<Self::L>, deg: u32) -> Val<Self::L> {
+            debug_assert!(deg >= a.deg);
+            Val { v: a.v, deg }
+        }
+
+        /// `k` compiled with the instructions of the products `self.p`
+        /// ([`Products::run_kernel`]).
+        #[inline(always)]
+        fn run_kernel<K: Kernel<Self>>(&mut self, k: K) -> K::Output
+        where
+            Self: Sized,
+        {
+            let p = self.p;
+            p.run_kernel(k, self)
+        }
+    };
+}
+
+/// [`CheckEval`] with the products `p`.
+pub(crate) struct CheckPass<'a, P: Products> {
+    w: &'a [u8],
+    degree: u32,
+    ones: Vec<Gf128>,
+    count: usize,
+    failed: Mask,
+    leading: usize,
+    p: P,
+}
+
+impl<'a, P: Products> CheckPass<'a, P> {
+    /// The plain evaluation of the witness `w`.
+    pub(crate) fn new(w: &'a [u8], degree: u32, p: P) -> Self {
+        Self {
+            w,
+            degree,
+            ones: vec![Gf128::ONE; degree as usize + 1],
+            count: 0,
+            failed: Mask::FALSE,
+            leading: 0,
+            p,
+        }
+    }
+
+    /// The index of the first constraint that the witness violates, if any.
+    pub(crate) fn first_failure(&self) -> Option<usize> {
+        self.failed.declassify().then_some(self.leading)
+    }
+}
+
+impl<P: Products> Eval for CheckPass<'_, P> {
+    type L = Gf128;
+
+    #[inline(always)]
+    fn bit(&self, i: usize) -> Val<Gf128> {
+        Val {
+            v: Gf128::from_bit((self.w[i / 8] >> (i % 8)) & 1),
+            deg: 1,
+        }
+    }
+
+    fn degree(&self) -> u32 {
+        self.degree
+    }
+
+    #[inline(always)]
+    fn x_powers(&self) -> &[Gf128] {
+        &self.ones
+    }
+
+    #[inline(always)]
+    fn constrain_zero(&mut self, a: Val<Gf128>) {
+        assert!(
+            a.deg <= self.degree,
+            "a constraint of degree {} > {}",
+            a.deg,
+            self.degree
+        );
+        (self.failed, self.leading) = fold_failure(self.failed, self.leading, a.v.0);
+        self.count += 1;
+    }
+
+    fn give_vals(&self, mut v: Vec<Val<Gf128>>) {
+        if cfg!(feature = "zeroize") {
+            side_channel_toolkit::wipe::wipe_vec(&mut v);
+        }
+    }
+
+    dehomogenized!();
+}
+
+impl<P: Products> Drop for CheckPass<'_, P> {
+    fn drop(&mut self) {
+        if cfg!(feature = "zeroize") {
+            zeroize::Zeroize::zeroize(&mut self.leading);
+            side_channel_toolkit::wipe::wipe_vec(&mut self.ones);
+        }
+    }
+}
+
+/// The prover's evaluation at the points of `x` (one per lane, none of them zero), dehomogenized,
+/// with the products `p`: [`ProverEval`] with $`v_i + w_i x`$ divided by $`x`$.
+pub(crate) struct ProverPass<'a, L: LanesWith, P: Products> {
+    v: &'a [Gf128],
+    w: &'a [u8],
+    x_inv: L,
+    x_d: L,
+    degree: u32,
+    ones: Vec<L>,
+    hashers: Vec<ZkHasher>,
+    pool: Pool<L>,
+    p: P,
+}
+
+impl<'a, L: LanesWith, P: Products> ProverPass<'a, L, P> {
+    /// The evaluation at `x` of the tags `v` of the witness `w`.
+    ///
+    /// # Panics
+    /// If a point is zero.
+    #[cfg(test)]
+    pub(crate) fn new(
+        v: &'a [Gf128],
+        w: &'a [u8],
+        x: L,
+        degree: u32,
+        hasher: ZkHasher,
+        p: P,
+    ) -> Self {
+        let x_inv = L::from_lanes(|i| x.get(i).inv());
+        Self::with_inverses(v, w, x, x_inv, degree, hasher, p)
+    }
+
+    /// The evaluation with the inverses `x_inv` of the points given, which `prove` computes for all
+    /// of its points with one inversion ([`batch_inverse`]).
+    ///
+    /// # Panics
+    /// If a point is zero, or a lane of `x_inv` is not the inverse of the point.
+    pub(crate) fn with_inverses(
+        v: &'a [Gf128],
+        w: &'a [u8],
+        x: L,
+        x_inv: L,
+        degree: u32,
+        hasher: ZkHasher,
+        p: P,
+    ) -> Self {
+        assert!(
+            (0..L::N)
+                .all(|i| x.get(i) != Gf128::ZERO && p.mul(x.get(i), x_inv.get(i)) == Gf128::ONE),
+            "a point of the prover is zero, or an inverse is not its inverse"
+        );
+        let x_d = L::from_lanes(|i| (0..degree).fold(Gf128::ONE, |acc, _| p.mul(acc, x.get(i))));
+        Self {
+            v,
+            w,
+            x_inv,
+            x_d,
+            degree,
+            ones: vec![L::splat(Gf128::ONE); degree as usize + 1],
+            hashers: vec![hasher; L::N],
+            pool: Pool::new(),
+            p,
+        }
+    }
+
+    /// The hashes of the constraints at each point (their linear parts), the held hashes times
+    /// $`x^d`$, in a buffer wiped on drop.
+    pub(crate) fn hashes(&self) -> Secret<Vec<Gf128>> {
+        Secret::new(
+            self.hashers
+                .iter()
+                .enumerate()
+                .map(|(lane, h)| self.p.mul(h.linear_with(self.p), self.x_d.get(lane)))
+                .collect(),
+        )
+    }
+}
+
+impl<L: LanesWith, P: Products> Drop for ProverPass<'_, L, P> {
+    /// Wipes the hashers, which have absorbed evaluations of the constraints on the witness, with
+    /// the constants beside them, so that nothing that the evaluation allocated goes back to the
+    /// allocator with data in it (`tests/wipe.rs`). The pool wipes itself.
+    fn drop(&mut self) {
+        if cfg!(feature = "zeroize") {
+            side_channel_toolkit::wipe::wipe_vec(&mut self.hashers);
+            side_channel_toolkit::wipe::wipe_vec(&mut self.ones);
+        }
+    }
+}
+
+impl<L: LanesWith, P: Products> Eval for ProverPass<'_, L, P> {
+    type L = L;
+
+    #[inline(always)]
+    fn bit(&self, i: usize) -> Val<L> {
+        // w_i + v_i·x⁻¹, without a branch on the witness bit
+        let bit = x_if_bit(Gf128::ONE, self.w[i / 8], i % 8);
+        Val {
+            v: self.x_inv.scale_with(self.v[i], self.p).plus(bit.0),
+            deg: 1,
+        }
+    }
+
+    fn degree(&self) -> u32 {
+        self.degree
+    }
+
+    #[inline(always)]
+    fn x_powers(&self) -> &[L] {
+        &self.ones
+    }
+
+    #[inline(always)]
+    fn constrain_zero(&mut self, a: Val<L>) {
+        debug_assert!(
+            a.deg <= self.degree,
+            "a constraint of degree {} > {}",
+            a.deg,
+            self.degree
+        );
+        for (lane, h) in self.hashers.iter_mut().enumerate() {
+            h.update_with(a.v.get(lane), self.p);
+        }
+    }
+
+    fn take_vals(&self, n: usize) -> Vec<Val<L>> {
+        self.pool.take(n)
+    }
+
+    fn give_vals(&self, v: Vec<Val<L>>) {
+        self.pool.give(v);
+    }
+
+    dehomogenized!();
+}
+
+/// The inverses of the nonzero elements `xs` with one inversion and $`3(n - 1)`$ products
+/// (Montgomery's trick): an inversion costs about 250 products.
+pub(crate) fn batch_inverse<P: Products>(xs: &[Gf128], p: P) -> Vec<Gf128> {
+    let mut prefix = Vec::with_capacity(xs.len());
+    let mut acc = Gf128::ONE;
+    for &x in xs {
+        acc = p.mul(acc, x);
+        prefix.push(acc);
+    }
+    let mut inv = acc.inv();
+    let mut out = vec![Gf128::ZERO; xs.len()];
+    for i in (0..xs.len()).rev() {
+        out[i] = if i == 0 {
+            inv
+        } else {
+            p.mul(inv, prefix[i - 1])
+        };
+        inv = p.mul(inv, xs[i]);
+    }
+    // public values, wiped so that nothing the prover allocated goes back with data in it
+    if cfg!(feature = "zeroize") {
+        side_channel_toolkit::wipe::wipe_vec(&mut prefix);
+    }
+    out
+}
+
+/// The verifier's evaluation at $`\Delta \ne 0`$, dehomogenized, with the products `p`:
+/// [`VerifierEval`] with bit `i` $`q_i \Delta^{-1}`$.
+pub(crate) struct VerifierPass<'a, P: Products> {
+    q: &'a [Gf128],
+    delta_inv: Gf128,
+    delta_d: Gf128,
+    degree: u32,
+    ones: Vec<Gf128>,
+    hasher: ZkHasher,
+    p: P,
+}
+
+impl<'a, P: Products> VerifierPass<'a, P> {
+    /// The evaluation at `delta` of the keys `q`, or `None` if `delta` is zero.
+    pub(crate) fn new(
+        q: &'a [Gf128],
+        delta: Gf128,
+        degree: u32,
+        hasher: ZkHasher,
+        p: P,
+    ) -> Option<Self> {
+        (delta != Gf128::ZERO).then(|| Self {
+            q,
+            delta_inv: delta.inv(),
+            delta_d: (0..degree).fold(Gf128::ONE, |acc, _| p.mul(acc, delta)),
+            degree,
+            ones: vec![Gf128::ONE; degree as usize + 1],
+            hasher,
+            p,
+        })
+    }
+
+    /// The hash of the constraints so far (its linear part): the held hash times $`\Delta^d`$.
+    pub(crate) fn hash(&self) -> Gf128 {
+        self.p.mul(self.hasher.linear_with(self.p), self.delta_d)
+    }
+}
+
+impl<P: Products> Eval for VerifierPass<'_, P> {
+    type L = Gf128;
+
+    #[inline(always)]
+    fn bit(&self, i: usize) -> Val<Gf128> {
+        Val {
+            v: self.p.mul(self.q[i], self.delta_inv),
+            deg: 1,
+        }
+    }
+
+    fn degree(&self) -> u32 {
+        self.degree
+    }
+
+    #[inline(always)]
+    fn x_powers(&self) -> &[Gf128] {
+        &self.ones
+    }
+
+    #[inline(always)]
+    fn constrain_zero(&mut self, a: Val<Gf128>) {
+        debug_assert!(
+            a.deg <= self.degree,
+            "a constraint of degree {} > {}",
+            a.deg,
+            self.degree
+        );
+        self.hasher.update_with(a.v, self.p);
+    }
+
+    dehomogenized!();
 }
 
 #[cfg(test)]
@@ -745,5 +1235,152 @@ mod tests {
             at_delta += z[j] * l;
         }
         assert_eq!(at_delta, ver.hash());
+    }
+
+    /// The SHAKE256 preimage statement of degree 16 on the committed bits from 0.
+    struct Permutation16;
+
+    impl Statement for Permutation16 {
+        type Prepared = ();
+        fn witness_bits(&self) -> usize {
+            320 + crate::gadgets::keccak::Layout::DEGREE_16.committed_bits()
+        }
+        fn degree(&self) -> usize {
+            16
+        }
+        fn write_public(&self, _: &mut Vec<u8>) {}
+        fn prepare(&self, _: &[u8; ZK_HASH_SEED_BYTES]) {}
+        fn constraints<E: Eval>(&self, _: &(), e: &mut E) {
+            use crate::gadgets::keccak::{Byte, Layout, constrain_permutation, shake256_input};
+            let input: [Byte; 40] = core::array::from_fn(|i| Byte::Witness(8 * i));
+            let state = shake256_input(e, &input);
+            let out = constrain_permutation(e, &Layout::DEGREE_16, state, 320, 256);
+            for (i, v) in out.iter().enumerate() {
+                let c = e.add(*v, e.constant_bit((i % 3 == 0) as u8));
+                e.constrain_zero(c);
+            }
+            e.give_vals(out);
+        }
+    }
+
+    /// The small system of `evaluators_agree_on_a_small_system`, with a constant and a scaling.
+    struct Small;
+
+    impl Statement for Small {
+        type Prepared = ();
+        fn witness_bits(&self) -> usize {
+            16
+        }
+        fn degree(&self) -> usize {
+            5
+        }
+        fn write_public(&self, _: &mut Vec<u8>) {}
+        fn prepare(&self, _: &[u8; ZK_HASH_SEED_BYTES]) {}
+        fn constraints<E: Eval>(&self, _: &(), e: &mut E) {
+            let (a, b, c) = (e.bit(0), e.bit(1), e.bit(2));
+            let ac = e.mul(a, c);
+            let t = e.add(ac, a);
+            e.constrain_zero(t);
+            let abc = e.mul(e.mul(a, b), c);
+            let t = e.add(abc, e.scale(b, Gf128(0x77)));
+            e.constrain_zero(t);
+            let t = e.add(e.not(b), e.constant(Gf128(5)));
+            e.constrain_zero(t);
+            let byte = e.byte(8);
+            let t = e.mul(e.mul(byte, byte), e.lift(e.not(e.bit(3)), 2));
+            e.constrain_zero(t);
+        }
+    }
+
+    /// The evaluators of `prove` and `verify` (dehomogenized, with the products of a backend) give
+    /// what the homogeneous ones give: the prover's hashes at four nonzero points and at one, the
+    /// verifier's hash at Δ, and the plain check's verdict.
+    struct Agree<'a, S: Statement<Prepared = ()>> {
+        st: &'a S,
+        w: &'a [u8],
+        v: &'a [Gf128],
+        delta: Gf128,
+        key: ZkHashKey,
+    }
+
+    impl<S: Statement<Prepared = ()>> crate::field::WithProducts for Agree<'_, S> {
+        type Output = ();
+        fn run<P: Products>(self, p: P) {
+            let d = self.st.degree() as u32;
+            let x = L4([Gf128(1), Gf128(2), Gf128(7), Gf128(0x1234_5678)]);
+            let mut old = ProverEval::new(self.v, self.w, x, d, self.key.start());
+            self.st.constraints(&(), &mut old);
+            let mut new = ProverPass::new(self.v, self.w, x, d, self.key.start(), p);
+            self.st.constraints(&(), &mut new);
+            assert_eq!(*old.hashes(), *new.hashes(), "four points");
+            let x = Gf128(9);
+            let mut old = ProverEval::new(self.v, self.w, x, d, self.key.start());
+            self.st.constraints(&(), &mut old);
+            let mut new = ProverPass::new(self.v, self.w, x, d, self.key.start(), p);
+            self.st.constraints(&(), &mut new);
+            assert_eq!(*old.hashes(), *new.hashes(), "one point");
+            let mut old = VerifierEval::new(self.v, self.delta, d, self.key.start());
+            self.st.constraints(&(), &mut old);
+            let mut new = VerifierPass::new(self.v, self.delta, d, self.key.start(), p)
+                .expect("Δ is not zero");
+            self.st.constraints(&(), &mut new);
+            assert_eq!(old.hash(), new.hash(), "verifier");
+            assert!(VerifierPass::new(self.v, Gf128::ZERO, d, self.key.start(), p).is_none());
+            let mut old = CheckEval::new(self.w, d);
+            self.st.constraints(&(), &mut old);
+            let mut new = CheckPass::new(self.w, d, p);
+            self.st.constraints(&(), &mut new);
+            assert_eq!(old.first_failure(), new.first_failure(), "plain check");
+        }
+    }
+
+    #[test]
+    fn dehomogenized_evaluators_agree_with_the_homogeneous_ones() {
+        let key = ZkHashKey::new(&[0x5a; ZK_HASH_SEED_BYTES]);
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let small_w: Vec<u8> = (0..2).map(|_| next() as u8).collect();
+        let perm_w: Vec<u8> = (0..Permutation16.witness_bits() / 8)
+            .map(|_| next() as u8)
+            .collect();
+        let tags: Vec<Gf128> = (0..Permutation16.witness_bits())
+            .map(|_| Gf128((u128::from(next()) << 64) | u128::from(next())))
+            .collect();
+        let delta = Gf128(0xdead_beef_0bad_cafe_1234_5678_9abc_def0);
+        let small = Agree {
+            st: &Small,
+            w: &small_w,
+            v: &tags,
+            delta,
+            key,
+        };
+        crate::field::WithProducts::run(small, crate::field::PortableProducts);
+        crate::field::with_products(Agree {
+            st: &Small,
+            w: &small_w,
+            v: &tags,
+            delta,
+            key,
+        });
+        let perm = Agree {
+            st: &Permutation16,
+            w: &perm_w,
+            v: &tags,
+            delta,
+            key,
+        };
+        crate::field::WithProducts::run(perm, crate::field::PortableProducts);
+        crate::field::with_products(Agree {
+            st: &Permutation16,
+            w: &perm_w,
+            v: &tags,
+            delta,
+            key,
+        });
     }
 }

@@ -7,7 +7,7 @@ checked, what the checks found and where they stop.
 ## What the prover does with secrets
 
 * It builds the values of the witness bits with side-channel-toolkit's `ct::Mask`, without
-  branches (`cs::ProverEval::bit`).
+  branches (`cs::x_if_bit`).
 * Its other work on the witness is XOR, Keccak without tables, and products in GF(2¹²⁸):
   * PMULL on AArch64, whose timing Arm guarantees for all data under its DIT setting. `prove` sets
     DIT where the processor has it, with the feature `constant-time`.
@@ -44,7 +44,8 @@ division that depends on a secret. It reads:
 
 * the products of each backend, four products in one call, and VPCLMULQDQ on x86-64
 * the absorption of `ZKHash`, `VOLEHash`, and `LeafHash` of a leaf and of an instance's leaves
-* the term of a committed bit and the search of the plain check
+* the term of a committed bit, as the public evaluator and the passes of `prove` make it, and the
+  search of the plain check
 * rounds of Keccak
 * AES: eight nodes of the tree, four leaves, a key schedule, and a stream of 2857 bytes
 
@@ -55,18 +56,18 @@ multiply. CI runs it on x86-64 and arm64 Linux and on macOS, which Memcheck cann
 ## Timing
 
 `examples/timing_screen.rs` runs dudect's test (side-channel-toolkit's `timing`) on the same
-kernels, AES among them, on a prover's pass and on the plain check. Each test times a fixed secret
+kernels, AES among them, and on the prover's passes and the plain check that `prove` runs. Each test times a fixed secret
 against random ones and flags beyond |t| = 4.5. Each target has a control, which gives both classes
 the same input and must pass, and a power by square and multiply is a leak that must show. A test
 that flags is repeated once with another seed, and fails only if the repeat flags too.
 
-On 2026-12-06, for voleith 0.1.3 with side-channel-toolkit 0.1.7, with 100,000 measurements per
+On 2026-12-06, for voleith 0.1.4 with side-channel-toolkit 0.1.7, with 100,000 measurements per
 test, every test behaved as expected and none needed a repeat:
 
 | machine | largest \|t\|, clean | largest \|t\|, controls | the leak |
 |---|---|---|---|
-| AMD EPYC (Zen 3), one run | 2.92 | 3.14 | 8,509 |
-| Apple M4, two runs with DIT set and one without | 2.75 | 3.16 | 1,873 to 6,428 |
+| AMD EPYC (Zen 3), one run | 2.48 | 3.48 | 9,463 |
+| Apple M4, two runs with DIT set and one without | 3.05 | 4.19 | 3,904 to 5,196 |
 
 A screen that finds nothing shows that no leak was larger than what its runs could detect, not that
 there is none.
@@ -120,11 +121,12 @@ Two things are up to you:
 How the wiping is checked:
 
 * `tests/wipe.rs` installs an allocator that inspects every block freed while a test watches. The
-  prover's evaluation of each statement frees nothing with data in it, a gadget output that a
-  statement drops is seen, and the VOLE commitment frees no secret and wipes `u`, the rows of `V`
-  and the keys of the nodes when it is dropped.
-* `examples/stack_depth.rs` measures the stack that a proof uses: at most 8,936 bytes on x86-64
-  Linux and 8,216 on AArch64 macOS (rustc 1.100, 2026-12-05). It also checks that nothing is left
+  prover's evaluations of each statement, the plain check and the passes that `prove` runs among
+  them, free nothing with data in it, a gadget output that a statement drops is seen, and the VOLE
+  commitment frees no secret and wipes `u`, the rows of `V` and the keys of the nodes when it is
+  dropped.
+* `examples/stack_depth.rs` measures the stack that a proof uses: at most 9,064 bytes on x86-64
+  Linux and 8,280 on AArch64 macOS (rustc 1.100, 2026-12-06). It also checks that nothing is left
   in the 16 KiB that `prove` overwrites. CI runs it on x86-64 and arm64 Linux and on macOS.
 
 ## Limits
