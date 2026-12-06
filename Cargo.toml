@@ -57,8 +57,10 @@ zeroize = ["uov/zeroize", "shake/zeroize", "side-channel-toolkit/zeroize", "aes/
 
 [dev-dependencies]
 # The timing screen (`examples/timing_screen.rs`): dudect's test of side-channel-toolkit. Without
-# its default features, which would turn on its `zeroize` in the builds without voleith's.
-side-channel-toolkit = { version = "0.1.5", default-features = false, features = ["timing"] }
+# its default features, which would turn on its `zeroize` in the builds without voleith's. 0.1.7 at
+# least: its preparation of the inputs no longer biases a short target on Apple silicon with DIT
+# set (docs/side-channels.md).
+side-channel-toolkit = { version = "0.1.7", default-features = false, features = ["timing"] }
 # Keccak-f[1600] of RustCrypto, against which the plain rounds of the SHAKE256 gadget are tested
 # (already a dependency of `shake`).
 keccak = "0.2"
