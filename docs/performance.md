@@ -65,8 +65,9 @@ with them enabled lets those products inline:
 RUSTFLAGS='-C target-cpu=native' cargo build --release
 ```
 
-On the same EPYC, proving and verifying then take 9 % to 15 % less time (three runs). A binary
-built this way runs only on processors with those instructions.
+On the same EPYC, proving then takes 3 % to 11 % less time and verifying 8 % to 14 % less (three
+runs), in the code outside the constraint passes: the passes run on the processor's instructions
+in either build. A binary built this way runs only on processors with those instructions.
 
 ## How the numbers were measured
 

@@ -60,6 +60,14 @@ Proofs are those of 0.1.3 and the versions before it byte for byte, pinned by
   check, with the portable products and with this processor's. `tests/wipe.rs` watches the plain
   check and the passes of `prove` too.
 
+### Fixed
+
+- In a build with the instructions compiled in on x86-64 (`-C target-cpu=native` on a processor
+  with VPCLMULQDQ), the prover's four points ran as four single products instead of VPCLMULQDQ's
+  kernel, since 0.1.3: on an AMD EPYC its passes took 1.23 times as long as in the default build.
+  They use the kernel now, and such a build proves 3 % to 11 % and verifies 8 % to 14 % faster than
+  the default one (three runs).
+
 ## [0.1.3] - 2026-12-06
 
 Proofs are those of 0.1.2, 0.1.1 and 0.1.0 byte for byte, pinned by `tests/pinned_proofs.rs` and
