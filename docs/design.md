@@ -22,8 +22,9 @@ single message. voleith differs from FAEST version 2 in four ways:
   d − 1 VOLE masks.
 * **A context string.** It is hashed into the Fiat–Shamir transform, so a proof made for one
   context does not verify in another.
-* **Two hardening changes of FAEST version 3.** `iv = H4(iv_pre ‖ µ)`, and `iv_pre` is hashed
-  into `chall1`.
+* **Two hardening changes of FAEST version 3** (§1.1 of its specification). `iv = H4(iv_pre ‖ µ)`
+  instead of `H4(iv_pre)`, against a multi-target attack on the leaf commitments. And `iv_pre`
+  is hashed into `chall1`, against malleability through collisions of the 128-bit IV.
 * **Fixed-length proofs.** `Shape::proof_bytes` gives the length from the profile, the number of
   witness bits and the degree.
 

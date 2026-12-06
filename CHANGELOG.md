@@ -66,7 +66,8 @@ by the vectors of faest-rs, and the API of 0.1.2 holds, with additions.
 - `docs/`: how voleith works (`design.md`), what is tested (`testing.md`), side channels and
   wiping (`side-channels.md`) and performance (`performance.md`), in the package too. The README
   is shorter, with a usage example that runs, the size of proofs, and the time of proofs on an
-  Apple M4. The crate's documentation has the same example, as a test.
+  Apple M4. The crate's documentation opens with a shorter overview and has the same example,
+  as a test.
 - Fuzzing of `verify` (`fuzz/`, cargo-fuzz): arbitrary bytes cut or padded to a proof's length, and
   valid proofs with changes that the fuzzer chooses, must be refused without a panic, the unchanged
   proofs accepted. CI runs each target for a minute. And `tests/proofs.rs` flips every bit of a
