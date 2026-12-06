@@ -461,9 +461,9 @@ dependencies = [
 
 [[package]]
 name = "quadric-uov"
-version = "0.1.2"
+version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "da38a134978ba686508ec814dd82effa34d2dc18392f2333540e683d16b36128"
+checksum = "cdb088e7d81842e2193604ee5c79510b2cfa3b8752dbab2c0552b8d35362bc26"
 dependencies = [
  "aes",
  "rand_core",
