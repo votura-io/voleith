@@ -3,7 +3,7 @@
 All notable changes to this crate are listed here. The crate follows [semantic
 versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
-## [Unreleased]
+## [0.1.3] - 2026-12-06
 
 Proofs are those of 0.1.2, 0.1.1 and 0.1.0 byte for byte, pinned by `tests/pinned_proofs.rs` and
 by the vectors of faest-rs, and the API of 0.1.2 holds, with additions.
@@ -34,15 +34,16 @@ by the vectors of faest-rs, and the API of 0.1.2 holds, with additions.
   products that inline: the call of one function for the four ran slower there (the prover's pass
   on the M4, 630 against 590 µs).
 - `field::backend` names `"vpclmulqdq"` where the four points run on it.
-- CI's timing screen on GitHub's macOS runner no longer fails the run. There the product in
-  GF(2^128) flagged on the first attempt in most runs since 0.1.1, and twice its control flagged
-  too, the same input in both classes, so a flag there is no evidence of a leak. On an Apple M4
-  with DIT set, the control of the same target failed in 8 of 10 processes. The cause is in
-  side-channel-toolkit 0.1.5, whose preparation of the inputs swaps the input of the class to the
-  front of a pair, which for one class moves it onto itself: with the input read from its place
-  instead, the control failed in none of 10 processes and the full screen passed on the M4
-  (`docs/side-channels.md`). The job stays non-blocking until a release of
-  side-channel-toolkit changes the preparation.
+- The timing screen needs side-channel-toolkit 0.1.7 (the dev-dependency's minimum). Before it,
+  the product in GF(2^128) flagged on Apple silicon with DIT set, its control too, the same input
+  in both classes: on an Apple M4 the control failed in 8 of 10 processes, and on GitHub's macOS
+  runner the product flagged in most runs since 0.1.1. The cause was in side-channel-toolkit 0.1.5
+  and 0.1.6, whose preparation of the inputs swapped the input of the class to the front of a
+  pair, which for one class moved it onto itself. voleith found it, and 0.1.7 reads the input from
+  its place. With 0.1.7 the screen passed three runs on the M4, two with DIT set, and five runs in
+  a row on the macOS runner, one after a repeat of the product's clean test (|t| 12.77, then 2.05),
+  so that job fails the run again (`docs/side-channels.md`). The library's minimum of
+  side-channel-toolkit stays 0.1.5.
 - Time: on an AMD EPYC (Milan, Zen 3), one core of a shared virtual machine under load, the median
   of 24 runs of the same harness built against both versions in alternated order, each pair of
   runs with an environment of another size so that no one placement of the stack decides (rustc

@@ -60,33 +60,36 @@ against random ones and flags beyond |t| = 4.5. Each target has a control, which
 the same input and must pass, and a power by square and multiply is a leak that must show. A test
 that flags is repeated once with another seed, and fails only if the repeat flags too.
 
-On 2026-12-05, for voleith 0.1.3, with 100,000 measurements per test, every test behaved as
-expected and none needed a repeat:
+On 2026-12-06, for voleith 0.1.3 with side-channel-toolkit 0.1.7, with 100,000 measurements per
+test, every test behaved as expected and none needed a repeat:
 
 | machine | largest \|t\|, clean | largest \|t\|, controls | the leak |
 |---|---|---|---|
-| AMD EPYC (Zen 3), one run | 2.78 | 2.95 | 8,812 |
-| Apple M4, two runs with DIT set and one without | 3.02 | 3.33 | 3,366 to 3,769 |
+| AMD EPYC (Zen 3), one run | 2.92 | 3.14 | 8,509 |
+| Apple M4, two runs with DIT set and one without | 2.75 | 3.16 | 1,873 to 6,428 |
 
 A screen that finds nothing shows that no leak was larger than what its runs could detect, not that
 there is none.
 
-### A false alarm on Apple silicon
+### A false alarm on Apple silicon, fixed in side-channel-toolkit 0.1.7
 
-On Apple silicon with DIT set, the product in GF(2¹²⁸) flagged even in its control, where both
-classes get the same input. On an Apple M4 its control failed in 8 of 10 processes.
+Before side-channel-toolkit 0.1.7, the product in GF(2¹²⁸) flagged on Apple silicon with DIT set,
+even in its control, where both classes get the same input. On an Apple M4 its control failed in
+8 of 10 processes, and the timing job on GitHub's macOS runner failed in 3 of 5 runs on
+2026-12-05.
 
-The cause is in side-channel-toolkit 0.1.5 and 0.1.6. To give a measurement the input of its class,
-the toolkit swaps that input to the front of a pair, and for one class only the swap moves the
-input onto itself. On the M4 with DIT set, this difference outlived the preparation and made the
-next measurement about 0.1 % faster. Only this target was affected: at about a nanosecond per call
-it is the shortest, and the only one with one measurement after each preparation.
+The cause was in side-channel-toolkit 0.1.5 and 0.1.6. To give a measurement the input of its
+class, the toolkit swapped that input to the front of a pair, and for one class only the swap moved
+the input onto itself. On the M4 with DIT set, this difference outlived the preparation and made
+the next measurement about 0.1 % faster. Only this target was affected: at about a nanosecond per
+call it is the shortest, and the only one with one measurement after each preparation. voleith
+found it, and side-channel-toolkit 0.1.7 reads the input from its place instead.
 
-With the input read from its place instead, the control failed in none of 10 processes, and the
-full screen passed. The M4 results above were measured that way. Until voleith depends on a
-release of side-channel-toolkit with this fix, CI's timing job on GitHub's macOS runner, where the
-product flags in most runs, shows its result without failing the run. Whether the runner's flags
-have the same cause has not been checked.
+voleith's screen requires 0.1.7 since 0.1.3. With it, the M4 results above passed, and the job on
+GitHub's macOS runner passed five runs in a row, so it fails the run again. In one of those runs
+the product's clean test flagged on its first attempt (|t| 12.77) and passed its repeat (2.05), so
+the runner still gives a false alarm now and then, which the repeat absorbs. side-channel-toolkit's
+`docs/timing.md` lists the false alarms seen on that runner.
 
 ## Wiping
 
