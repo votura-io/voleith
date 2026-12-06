@@ -19,6 +19,7 @@ include = [
     "/docs/katex-header.html",
     "/docs/*.md",
     "/README.md",
+    "/SECURITY.md",
     "/CHANGELOG.md",
     "/LICENSE",
     "/NOTICE",

@@ -127,7 +127,8 @@ proof. voleith is single-threaded.
 * **Your part.** Wipe the witness that you pass in. In a statement, give back with
   `Eval::give_vals` every vector of values that you take from the evaluator or get from a gadget.
   A vector that you drop goes back to the allocator with secret values in it.
-* **Not audited.** No third party has reviewed this code.
+* **Not audited.** No third party has reviewed this code. Please report vulnerabilities
+  privately, as [SECURITY.md](SECURITY.md) describes.
 
 How each of these is checked, the results and the limits are in
 [docs/side-channels.md](docs/side-channels.md).

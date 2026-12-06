@@ -10,6 +10,9 @@ by the vectors of faest-rs, and the API of 0.1.2 holds, with additions.
 
 ### Changed
 
+- `SECURITY.md`, the policy for reporting vulnerabilities since 0.1.0, is in the package and the
+  README links it. Its examples now include a proof that verifies for another statement,
+  context or profile than its own.
 - Where the instructions of the products in GF(2^128) are detected at run time (x86-64, and AArch64
   but on Apple's targets), voleith's own loops of products run inside one call each, compiled with
   the instructions, where each product was a call of its own: the prover's four points per
