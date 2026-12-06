@@ -38,7 +38,7 @@ by the vectors of faest-rs, and the API of 0.1.2 holds, with additions.
   side-channel-toolkit 0.1.5, whose preparation of the inputs swaps the input of the class to the
   front of a pair, which for one class moves it onto itself: with the input read from its place
   instead, the control failed in none of 10 processes and the full screen passed on the M4
-  (README, "What is not tested"). The job stays non-blocking until a release of
+  (`docs/side-channels.md`). The job stays non-blocking until a release of
   side-channel-toolkit changes the preparation.
 - Time: on an AMD EPYC (Milan, Zen 3), one core of a shared virtual machine under load, the median
   of 24 runs of the same harness built against both versions in alternated order, each pair of
@@ -60,6 +60,10 @@ by the vectors of faest-rs, and the API of 0.1.2 holds, with additions.
 
 ### Added
 
+- `docs/`: how voleith works (`design.md`), what is tested (`testing.md`), side channels and
+  wiping (`side-channels.md`) and performance (`performance.md`), in the package too. The README
+  is shorter, with a usage example that runs, the size of proofs, and the time of proofs on an
+  Apple M4. The crate's documentation has the same example, as a test.
 - Fuzzing of `verify` (`fuzz/`, cargo-fuzz): arbitrary bytes cut or padded to a proof's length, and
   valid proofs with changes that the fuzzer chooses, must be refused without a panic, the unchanged
   proofs accepted. CI runs each target for a minute. And `tests/proofs.rs` flips every bit of a

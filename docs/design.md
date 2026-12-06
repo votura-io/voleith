@@ -1,0 +1,99 @@
+# How voleith works
+
+voleith is the VOLE-in-the-head proof system of FAEST, version 2 of its specification, with the
+AES statement of FAEST replaced by constraints that you write. This page outlines the parts. The
+[API documentation](https://docs.rs/voleith) describes each module in full.
+
+## The proof system
+
+A proof has three steps:
+
+1. The prover commits to the witness through vector oblivious linear evaluation (VOLE), which it
+   simulates "in its head" from a vector commitment to random seeds.
+2. It proves that the committed bits satisfy every constraint, with one random linear combination
+   of all of them.
+3. It opens every leaf of each vector commitment but one, chosen by a last challenge. This gives
+   the verifier its side of the VOLE, with which it checks the combination.
+
+The Fiat–Shamir transform derives the challenges from hashes of what came before, so a proof is a
+single message. voleith differs from FAEST version 2 in four ways:
+
+* **Your statement instead of AES.** Constraints may have any degree d ≥ 2, and are masked with
+  d − 1 VOLE masks.
+* **A context string.** It is hashed into the Fiat–Shamir transform, so a proof made for one
+  context does not verify in another.
+* **Two hardening changes of FAEST version 3.** `iv = H4(iv_pre ‖ µ)`, and `iv_pre` is hashed
+  into `chall1`.
+* **Fixed-length proofs.** `Shape::proof_bytes` gives the length from the profile, the number of
+  witness bits and the degree.
+
+`Profile::SMALL` and `Profile::FAST` have the VOLE parameters of FAEST-128s and FAEST-128f, at the
+security level λ = 128. The code is in the module `proof`.
+
+## Building blocks from FAEST
+
+These are ported from [faest-rs](https://github.com/ait-crypto/faest-rs) 0.3.0, with sizes chosen
+at run time, and reproduce its test vectors byte for byte:
+
+| module | what it holds |
+|---|---|
+| `prg` | the PRG: AES-128 in counter mode, with an IV and a tweak |
+| `bavc` | the batch all-but-one vector commitment, its leaf commitments and its opening |
+| `vole` | VOLE correlations from the vector commitment (`ConvertToVOLE`) |
+| `uhash` | the universal hashes `VOLEHash`, `ZKHash` and `LeafHash` |
+| `oracle` | the random oracles H0 to H4 |
+| `field` | GF(2¹²⁸) and the embedding of GF(2⁸) into it |
+| `profile` | the parameters, and the decoding of the last challenge into the leaves left closed |
+
+## Constraint systems
+
+A statement implements `Statement`: the number of its witness bits, its degree, the encoding of
+its public inputs, and its constraints. The constraints are written once, generically over an
+evaluator (`Eval`), and run under three of them:
+
+* `CheckEval` evaluates the constraints on the witness itself. The prover runs it first and
+  refuses a witness that breaks a constraint, before it commits to anything.
+* `ProverEval` evaluates the constraints at d points and interpolates the coefficients of the
+  combined constraint polynomial. This costs d evaluations instead of products of polynomials.
+* `VerifierEval` evaluates them at X = Δ, the verifier's key of the VOLE.
+
+Values carry their degree, and a sum of values of different degrees is made homogeneous. A
+statement that needs randomness after the commitment, for instance coefficients that combine many
+constraints into one, derives it from the challenge `chall2` in `Statement::prepare`
+(`cs::challenge_coefficients`).
+
+## Gadgets
+
+* **SHAKE256** (`gadgets::keccak`): one block of SHAKE256, so inputs of at most 135 bytes, with
+  committed intermediate states of the permutation. `Layout::DEGREE_2` commits all 23 states, with
+  constraints of degree 2. `Layout::DEGREE_16` commits 4: four segments of four forward rounds
+  that meet one inverse round, then four final rounds, without the inverse of θ. Its proofs are
+  about 3.8 times smaller. The segmented constraints follow PoMFRIT (ePrint 2026/109) and its
+  description in [vole-mole](https://github.com/cloudflareresearch/vole-mole), see `NOTICE`.
+* **UOV** (`gadgets::uov`): the verification equation of UOV as one constraint, its m equations
+  combined with coefficients from `chall2`. With the SHAKE256 gadget, one proof shows
+  P(s) = SHAKE256(msg ‖ salt) for a secret message, salt and signature.
+
+## Instruction sets
+
+Products in GF(2¹²⁸) use PMULL on AArch64 and PCLMULQDQ on x86-64, with VPCLMULQDQ for four
+products at once where the processor has it. Other processors get a portable carry-less
+multiplication built from integer products. AES-128 uses `AESE` and `AESMC` on AArch64 and AES-NI
+on x86-64, with VAES for the expansion of the leaves, and the `aes` crate elsewhere.
+
+voleith detects these instructions at run time, unless the target guarantees them, as Apple's
+targets do. A statement's own code is then compiled without them and reaches each product through
+a call. voleith's loops run inside one call each, compiled with the instructions: the prover's four
+points per operation, a batch of `ZKHash` with its sums reduced once, a row of `VOLEHash`, and
+`LeafHash` of all the leaves of an instance. Building with the instructions enabled, for instance
+with `-C target-cpu=native`, lets the statement's products inline too.
+
+The vector commitment expands eight nodes of its tree at a time and commits four leaves at a time,
+making their key schedules as their rounds run. The expansion of the leaves makes eight key
+schedules at a time and runs eight blocks of a stream at a time (sixteen with VAES). This keeps the
+AES units busy instead of waiting on one key's chain of rounds.
+
+Two configuration flags help testing:
+
+* `--cfg voleith_portable` selects the portable product and the `aes` crate everywhere.
+* With `--cfg aes_backend="soft"` as well, the `aes` crate uses its software AES.

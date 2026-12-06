@@ -11,6 +11,58 @@
 //! constrain one block of SHAKE256 and the verification equation of UOV.
 //!
 //! Version 0.1, not audited.
+//!
+//! # Example
+//!
+//! A proof that the prover knows a byte whose bits satisfy `x0 * x1 = x2`, the example of the
+//! README:
+//!
+//! ```
+//! use voleith::{Eval, Profile, Statement, prove, verify};
+//!
+//! /// "I know a byte whose bits satisfy x0 * x1 = x2."
+//! struct AndGate;
+//!
+//! impl Statement for AndGate {
+//!     type Prepared = ();
+//!
+//!     fn witness_bits(&self) -> usize {
+//!         8
+//!     }
+//!
+//!     fn degree(&self) -> usize {
+//!         2
+//!     }
+//!
+//!     // Binds the proof to this relation and its public inputs (there are none here)
+//!     fn write_public(&self, out: &mut Vec<u8>) {
+//!         out.extend_from_slice(b"example: x0 * x1 = x2");
+//!     }
+//!
+//!     // Nothing to derive from the challenge
+//!     fn prepare(&self, _chall2: &[u8; 56]) {}
+//!
+//!     fn constraints<E: Eval>(&self, _: &(), e: &mut E) {
+//!         // x0 * x1 + x2 is zero exactly when x0 * x1 = x2 (addition is XOR)
+//!         let product = e.mul(e.bit(0), e.bit(1));
+//!         let difference = e.add(product, e.bit(2));
+//!         e.constrain_zero(difference);
+//!     }
+//! }
+//!
+//! fn main() -> Result<(), voleith::Error> {
+//!     let mut rng = rand::rngs::OsRng;
+//!     let witness = [0b0000_0111]; // x0 = x1 = x2 = 1
+//!
+//!     let proof = prove(&Profile::FAST, &AndGate, &witness, b"my context", &mut rng)?;
+//!     verify(&Profile::FAST, &AndGate, b"my context", &proof)?;
+//!
+//!     // A witness that breaks a constraint is refused before anything is committed
+//!     assert!(prove(&Profile::FAST, &AndGate, &[0b0000_0011], b"my context", &mut rng).is_err());
+//!     println!("proof of {} bytes verified", proof.len());
+//!     Ok(())
+//! }
+//! ```
 
 mod aes;
 pub mod bavc;
