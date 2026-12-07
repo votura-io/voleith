@@ -2,7 +2,7 @@
 //! benchmark: see benches/voleith.rs).
 use std::time::Instant;
 
-use rand::{Rng, SeedableRng, rngs::StdRng};
+use rand::{RngExt, SeedableRng, rngs::StdRng};
 use shake::{
     Shake256,
     digest::{ExtendableOutput, Update, XofReader},
@@ -47,7 +47,7 @@ impl Statement for Preimage {
 
 fn main() {
     let mut rng = StdRng::seed_from_u64(1);
-    let x: [u8; 40] = core::array::from_fn(|_| rng.r#gen());
+    let x: [u8; 40] = core::array::from_fn(|_| rng.random());
     let mut y = [0u8; 32];
     let mut h = Shake256::default();
     h.update(&x);

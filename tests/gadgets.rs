@@ -4,7 +4,7 @@
 //! plain evaluation, proved and verified under both profiles, and a false instance proved by a
 //! prover that skips its checks is rejected.
 
-use rand::{Rng, SeedableRng, rngs::StdRng};
+use rand::{RngExt, SeedableRng, rngs::StdRng};
 use shake::{
     Shake256,
     digest::{ExtendableOutput, Update, XofReader},
@@ -89,7 +89,7 @@ fn preimage_witness(layout: &Layout, x: &[u8; X_BYTES]) -> Vec<u8> {
 fn shake256_preimage_under_both_layouts() {
     let mut rng = StdRng::seed_from_u64(0x7368_616b);
     for layout in [Layout::DEGREE_2, Layout::DEGREE_16] {
-        let x: [u8; X_BYTES] = core::array::from_fn(|_| rng.r#gen());
+        let x: [u8; X_BYTES] = core::array::from_fn(|_| rng.random());
         let y: [u8; 32] = shake256(&x, 32).try_into().unwrap();
         let st = Preimage { layout, y };
         let w = preimage_witness(&layout, &x);
@@ -258,7 +258,7 @@ fn uov_verification_circuit_over_one_witness() {
     let mut rng = StdRng::seed_from_u64(0x756f_7632);
     let pair = keygen(&Params::IP, &mut rng);
     let pk = pair.public.expand();
-    let msg: [u8; 32] = rng.r#gen();
+    let msg: [u8; 32] = rng.random();
     let sig = pair.secret.sign(&msg, &mut rng).unwrap();
     for layout in [Layout::DEGREE_2, Layout::DEGREE_16] {
         let st = UovVerification { pk: &pk, layout };

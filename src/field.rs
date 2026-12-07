@@ -1319,12 +1319,12 @@ static EMBED: [Gf128; 256] = {
 
 #[cfg(test)]
 mod tests {
-    use rand::{Rng, SeedableRng, rngs::StdRng};
+    use rand::{RngExt, SeedableRng, rngs::StdRng};
 
     use super::*;
 
     fn random(rng: &mut StdRng) -> Gf128 {
-        Gf128(rng.r#gen())
+        Gf128(rng.random())
     }
 
     /// $`u \cdot x_0`$ in $`\mathrm{GF}(2^{384})`$ by shift and add, in three 128-bit limbs: the
@@ -1409,16 +1409,16 @@ mod tests {
                     expected
                 );
             }
-            let u: [u128; 3] = core::array::from_fn(|_| rng.r#gen());
+            let u: [u128; 3] = core::array::from_fn(|_| rng.random());
             for n in [0usize, 1, 2, 5, 17] {
                 let mut x0s: Vec<[u8; 16]> =
-                    (0..n).map(|_| rng.r#gen::<u128>().to_le_bytes()).collect();
+                    (0..n).map(|_| rng.random::<u128>().to_le_bytes()).collect();
                 if n > 1 {
                     // a zero x0 leaves its com as it is (the verifier's hidden leaves)
                     x0s[1] = [0; 16];
                 }
                 let coms: Vec<[u8; 48]> = (0..n)
-                    .map(|_| core::array::from_fn(|_| rng.r#gen()))
+                    .map(|_| core::array::from_fn(|_| rng.random()))
                     .collect();
                 let expected: Vec<[u8; 48]> = x0s
                     .iter()
@@ -1447,12 +1447,12 @@ mod tests {
                     assert_eq!(leaf_hash_k::<Portable>(&u, &x), *e, "one leaf, portable");
                 }
             }
-            let (c, d): (u64, u64) = (rng.r#gen(), rng.r#gen());
+            let (c, d): (u64, u64) = (rng.random(), rng.random());
             assert_eq!((Gf64(c) * Gf64(d)).0, reduce64(portable::clmul64(c, d)));
         }
         let s = random(&mut rng);
-        let t = Gf64(rng.r#gen());
-        let data: Vec<u8> = (0..1100).map(|_| rng.r#gen()).collect();
+        let t = Gf64(rng.random());
+        let data: Vec<u8> = (0..1100).map(|_| rng.random()).collect();
         for len in (0..=100).chain([1082, 1100]) {
             let x0 = &data[..len];
             // Horner's rule with the products of the field
@@ -1526,7 +1526,7 @@ mod tests {
             r
         };
         for _ in 0..2000 {
-            let (a, b): (u64, u64) = (rng.r#gen(), rng.r#gen());
+            let (a, b): (u64, u64) = (rng.random(), rng.random());
             assert_eq!((Gf64(a) * Gf64(b)).0, mul_ref(a, b));
         }
     }

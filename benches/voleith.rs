@@ -20,7 +20,7 @@ mod common;
 use std::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, Throughput};
-use rand::{Rng, SeedableRng, rngs::StdRng};
+use rand::{RngExt, SeedableRng, rngs::StdRng};
 use voleith::{
     Eval, Gf128, Profile, Statement, bavc,
     gadgets::keccak::{Byte, Layout, constrain_permutation, shake256_input},
@@ -32,8 +32,8 @@ use voleith::{
 
 fn field(c: &mut Criterion) {
     let mut rng = StdRng::seed_from_u64(1);
-    let a: Vec<Gf128> = (0..1024).map(|_| Gf128(rng.r#gen())).collect();
-    let b: Vec<Gf128> = (0..1024).map(|_| Gf128(rng.r#gen())).collect();
+    let a: Vec<Gf128> = (0..1024).map(|_| Gf128(rng.random())).collect();
+    let b: Vec<Gf128> = (0..1024).map(|_| Gf128(rng.random())).collect();
     let mut group = c.benchmark_group("field");
     group.throughput(Throughput::Elements(1024));
     group.bench_function("mul/1024", |bench| {
@@ -172,8 +172,8 @@ impl Statement for Permutation {
 fn keccak_gadget(c: &mut Criterion) {
     let bits = Permutation.witness_bits();
     let mut rng = StdRng::seed_from_u64(2);
-    let v: Vec<Gf128> = (0..bits).map(|_| Gf128(rng.r#gen())).collect();
-    let w: Vec<u8> = (0..bits / 8).map(|_| rng.r#gen()).collect();
+    let v: Vec<Gf128> = (0..bits).map(|_| Gf128(rng.random())).collect();
+    let w: Vec<u8> = (0..bits / 8).map(|_| rng.random()).collect();
     let key = ZkHashKey::new(&[3; 56]);
     let kernels = proof::runs_kernels(&Permutation, &(), &w);
     let mut group = c.benchmark_group("keccak");
@@ -214,7 +214,9 @@ fn passes<S: Statement>(
     w: &[u8],
 ) {
     let mut rng = StdRng::seed_from_u64(3);
-    let v: Vec<Gf128> = (0..st.witness_bits()).map(|_| Gf128(rng.r#gen())).collect();
+    let v: Vec<Gf128> = (0..st.witness_bits())
+        .map(|_| Gf128(rng.random()))
+        .collect();
     let key = ZkHashKey::new(&[3; 56]);
     let prepared = st.prepare(&[1; 56]);
     // the evaluator that `prove` chooses for the statement

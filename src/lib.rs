@@ -13,7 +13,7 @@
 //! * The prover keeps the witness out of its branches and memory addresses, and wipes its secrets
 //!   when they are dropped (feature `zeroize`).
 //!
-//! Version 0.1, not audited. The design, the tests, the side-channel checks and the measurements
+//! Version 0.2, not audited. The design, the tests, the side-channel checks and the measurements
 //! are described in the [`docs/` folder](https://github.com/votura-io/voleith/tree/main/docs) of
 //! the repository.
 //!
@@ -23,7 +23,8 @@
 //! README:
 //!
 //! ```
-//! use voleith::{Eval, Profile, Statement, prove, verify};
+//! use rand::rngs::SysRng;
+//! use voleith::{Eval, Profile, Statement, prove, rand_core::UnwrapErr, verify};
 //!
 //! /// "I know a byte whose bits satisfy x0 * x1 = x2."
 //! struct AndGate;
@@ -56,7 +57,7 @@
 //! }
 //!
 //! fn main() -> Result<(), voleith::Error> {
-//!     let mut rng = rand::rngs::OsRng;
+//!     let mut rng = UnwrapErr(SysRng); // the operating system's generator, which panics if it fails
 //!     let witness = [0b0000_0111]; // x0 = x1 = x2 = 1
 //!
 //!     let proof = prove(&Profile::FAST, &AndGate, &witness, b"my context", &mut rng)?;
@@ -87,3 +88,6 @@ pub use crate::{
     profile::Profile,
     proof::{Error, Shape, prove, verify},
 };
+/// `rand_core` 0.10, whose `CryptoRng` [`prove`] takes, re-exported so that callers can name its
+/// traits and wrappers without depending on it.
+pub use rand_core;

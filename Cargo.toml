@@ -1,6 +1,6 @@
 [package]
 name = "voleith"
-version = "0.1.3"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 authors = ["Votura <contact@votura.io>"]
@@ -33,10 +33,13 @@ aes = { version = "0.9", default-features = false }
 # gadgets. With the feature `zeroize` (below), its own feature `zeroize` wipes the sponge on drop,
 # as `H3` absorbs the witness.
 shake = { version = "0.1", default-features = false }
-rand_core = { version = "0.6", default-features = false }
+# The generator that `prove` takes, a `CryptoRng` of `rand_core` 0.10, as quadric-uov 0.2.0 and
+# `rand` 0.10 have it. Re-exported as `voleith::rand_core`.
+rand_core = { version = "0.10", default-features = false }
 zeroize = { version = "1", default-features = false, features = ["alloc", "derive"] }
-# The UOV public map, for its gadget, and the arithmetic of GF(256).
-uov = { package = "quadric-uov", version = "0.1", default-features = false }
+# The UOV public map, for its gadget, and the arithmetic of GF(256). Its feature `std` detects AVX2,
+# SSSE3, AES-NI and VAES on x86-64 and the AES instructions on AArch64 at run time, as voleith does.
+uov = { package = "quadric-uov", version = "0.2", default-features = false, features = ["std"] }
 # Arm's DIT around a proof (with the feature `constant-time`), the hooks of the constant-time check
 # under Valgrind (`ctgrind`), the wiping of secrets (`wipe`), and the selections without a branch
 # on a secret (`ct`). 0.1.7 at least: its `wipe::wipe_stack_after` is inlined into `prove`, so that
@@ -67,7 +70,7 @@ side-channel-toolkit = { version = "0.1.7", default-features = false, features =
 # Keccak-f[1600] of RustCrypto, against which the plain rounds of the SHAKE256 gadget are tested
 # (already a dependency of `shake`).
 keccak = "0.2"
-rand = { version = "0.8", features = ["std", "std_rng"] }
+rand = { version = "0.10", features = ["std", "std_rng"] }
 serde_json = "1"
 sha2 = "0.11"
 criterion = "0.8"

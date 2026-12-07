@@ -4,7 +4,7 @@
 //! proof (every field), another context, another statement, another profile, a proof of the
 //! wrong length, a challenge that is not ground and a malformed opening.
 
-use rand::{Rng, SeedableRng, rngs::StdRng};
+use rand::{RngExt, SeedableRng, rngs::StdRng};
 use voleith::{
     Error, Eval, Gf128, Profile, Shape, Statement, cs::challenge_coefficients,
     proof::prove_unchecked, prove, verify,
@@ -23,13 +23,13 @@ impl Products {
         self.degree + 2
     }
 
-    fn witness<R: Rng>(&self, rng: &mut R) -> Vec<u8> {
+    fn witness<R: RngExt>(&self, rng: &mut R) -> Vec<u8> {
         let mut bits = vec![0u8; self.witness_bits()];
         for g in 0..self.groups {
             let base = g * self.group_bits();
             let mut product = 1u8;
             for j in 0..self.degree {
-                let b: u8 = rng.gen_range(0..2);
+                let b: u8 = rng.random_range(0..2);
                 bits[base + j] = b;
                 product &= b;
             }
@@ -130,10 +130,10 @@ impl Statement for ByteProducts {
     }
 }
 
-fn byte_witness<R: Rng>(n: usize, rng: &mut R) -> Vec<u8> {
+fn byte_witness<R: RngExt>(n: usize, rng: &mut R) -> Vec<u8> {
     (0..n)
         .flat_map(|_| {
-            let (a, b): (u8, u8) = (rng.r#gen(), rng.r#gen());
+            let (a, b): (u8, u8) = (rng.random(), rng.random());
             [a, b, uov::field::mul(a, b)]
         })
         .collect()

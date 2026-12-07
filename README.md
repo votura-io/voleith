@@ -13,13 +13,14 @@ Two gadgets come with it: one block of SHAKE256, and the verification equation o
 signature scheme ([quadric-uov](https://crates.io/crates/quadric-uov)). Together they prove that
 you hold a valid UOV signature on a message that you keep secret.
 
-Version 0.1, not audited. Proofs are the same byte for byte as those of 0.1.0.
+Version 0.2, not audited. Proofs are the same byte for byte as those of 0.1.0.
 
 ## Usage
 
 ```toml
 [dependencies]
-voleith = "0.1"
+voleith = "0.2"
+rand = "0.10" # for the operating system's random generator in the example
 ```
 
 A statement says how many secret bits it has, the degree of its constraints, how its public
@@ -27,7 +28,8 @@ inputs are encoded, and what the constraints are. You write the constraints once
 evaluator, and the same code serves the prover and the verifier:
 
 ```rust
-use voleith::{Eval, Profile, Statement, prove, verify};
+use rand::rngs::SysRng;
+use voleith::{Eval, Profile, Statement, prove, rand_core::UnwrapErr, verify};
 
 /// "I know a byte whose bits satisfy x0 * x1 = x2."
 struct AndGate;
@@ -60,7 +62,7 @@ impl Statement for AndGate {
 }
 
 fn main() -> Result<(), voleith::Error> {
-    let mut rng = rand::rngs::OsRng;
+    let mut rng = UnwrapErr(SysRng); // the operating system's generator, which panics if it fails
     let witness = [0b0000_0111]; // x0 = x1 = x2 = 1
 
     let proof = prove(&Profile::FAST, &AndGate, &witness, b"my context", &mut rng)?;
@@ -73,15 +75,16 @@ fn main() -> Result<(), voleith::Error> {
 }
 ```
 
-`prove` takes any random generator with the `rand_core` 0.6 traits, such as `OsRng` of `rand`
-0.8, and a context string: the proof verifies only with the same context.
+`prove` takes a random generator, a `CryptoRng` of `rand_core` 0.10 (re-exported as
+`voleith::rand_core`), such as `rand::rng()` or the operating system's generator above, and a
+context string: the proof verifies only with the same context.
 [`examples/timing.rs`](examples/timing.rs) proves knowledge of a SHAKE256 preimage with the gadget.
 
 ## Proof size and speed
 
 There are two profiles at the 128-bit security level, with the VOLE parameters of FAEST-128s and
 FAEST-128f: `Profile::SMALL` for shorter proofs and `Profile::FAST` for faster ones. Measured on
-an Apple M4 with one thread, the median of 24 runs of voleith 0.1.4 (small / fast):
+an Apple M4 with one thread, the median of 24 runs of voleith 0.2.0 (small / fast):
 
 | statement | proof | prove | verify |
 |---|---|---|---|

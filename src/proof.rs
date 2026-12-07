@@ -37,7 +37,7 @@
 //!
 //! and accepts iff the hash of the transcript is `chall3`.
 
-use rand_core::{CryptoRng, RngCore};
+use rand_core::CryptoRng;
 use side_channel_toolkit::wipe::Secret;
 
 use crate::{
@@ -508,13 +508,16 @@ fn interpolate(z: &[Gf128]) -> Vec<Gf128> {
 }
 
 /// Proves `statement` for `witness` (its bits, least significant first) under the context
-/// `ctx`, with the VOLE parameters of `profile`. `rng` gives 32 bytes of fresh randomness $`\rho`$.
+/// `ctx`, with the VOLE parameters of `profile`. `rng` gives 32 bytes of fresh randomness $`\rho`$
+/// in one request: a [`CryptoRng`] of `rand_core` 0.10 (re-exported as `voleith::rand_core`), such
+/// as `rand::rng()`, or the operating system's generator in `rand_core::UnwrapErr`. The same 32
+/// bytes give the same proof.
 ///
 /// # Errors
 /// [`Error::WitnessLength`], [`Error::UnsupportedStatement`],
 /// [`Error::WitnessDoesNotSatisfy`] (checked before anything is committed),
 /// [`Error::GrindingFailed`].
-pub fn prove<S: Statement, R: RngCore + CryptoRng + ?Sized>(
+pub fn prove<S: Statement, R: CryptoRng + ?Sized>(
     profile: &Profile,
     statement: &S,
     witness: &[u8],
@@ -530,7 +533,7 @@ pub fn prove<S: Statement, R: RngCore + CryptoRng + ?Sized>(
 /// kernels of the tree and of the leaves made as they went, and the other copies of secrets that
 /// the prover's frames held (`side_channel_toolkit::wipe::wipe_stack`). 1.7 times what a proof of
 /// the statements of the tests uses in an optimized build: at most 9,640 bytes on x86-64 Linux
-/// (rustc 1.100.0) and 8,888 on AArch64 macOS (rustc 1.100.1), measured on 2026-12-07 for 0.1.4 by
+/// (rustc 1.100.0) and 8,888 on AArch64 macOS (rustc 1.100.1), measured on 2026-12-07 for 0.2.0 by
 /// `examples/stack_depth.rs`, which also checks that no byte with data is left in the wiped area
 /// after a proof. The code of a statement's constraints runs inside the proof and counts toward it.
 /// A larger wipe would only cost stack, which a thread that proves then needs.
@@ -539,7 +542,7 @@ const PROVER_STACK_WIPE: usize = 16 * 1024;
 /// [`prove`] without the checks of the witness: a cheating prover, for the tests that a proof of
 /// a false statement is rejected. Never use it otherwise.
 #[doc(hidden)]
-pub fn prove_unchecked<S: Statement, R: RngCore + CryptoRng + ?Sized>(
+pub fn prove_unchecked<S: Statement, R: CryptoRng + ?Sized>(
     profile: &Profile,
     statement: &S,
     witness: &[u8],
@@ -552,7 +555,7 @@ pub fn prove_unchecked<S: Statement, R: RngCore + CryptoRng + ?Sized>(
 }
 
 #[inline(never)]
-fn prove_inner<S: Statement, R: RngCore + CryptoRng + ?Sized>(
+fn prove_inner<S: Statement, R: CryptoRng + ?Sized>(
     profile: &Profile,
     statement: &S,
     witness: &[u8],

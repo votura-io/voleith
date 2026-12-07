@@ -1,7 +1,8 @@
 # Performance
 
-All numbers are for voleith 0.1.4 with one thread. Times are given as small / fast, for
-`Profile::SMALL` and `Profile::FAST`.
+All numbers are for voleith 0.2.0 with one thread, measured on its code before the move to
+quadric-uov 0.2.0 and `rand_core` 0.10, which change no code that a proof runs. Times are given as
+small / fast, for `Profile::SMALL` and `Profile::FAST`.
 
 ## Proof sizes
 

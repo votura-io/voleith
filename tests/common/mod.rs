@@ -44,26 +44,24 @@ impl ShakeRng {
     }
 }
 
-impl rand_core::RngCore for ShakeRng {
-    fn next_u32(&mut self) -> u32 {
-        u32::from_le_bytes(self.bytes())
+impl rand_core::TryRng for ShakeRng {
+    type Error = core::convert::Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        Ok(u32::from_le_bytes(self.bytes()))
     }
 
-    fn next_u64(&mut self) -> u64 {
-        u64::from_le_bytes(self.bytes())
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        Ok(u64::from_le_bytes(self.bytes()))
     }
 
-    fn fill_bytes(&mut self, dest: &mut [u8]) {
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Self::Error> {
         self.0.read(dest);
-    }
-
-    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
-        self.fill_bytes(dest);
         Ok(())
     }
 }
 
-impl rand_core::CryptoRng for ShakeRng {}
+impl rand_core::TryCryptoRng for ShakeRng {}
 
 /// The first `n` bytes of SHAKE256 of `input`.
 pub fn shake256(input: &[u8], n: usize) -> Vec<u8> {

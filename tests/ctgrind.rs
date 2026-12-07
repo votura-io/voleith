@@ -29,38 +29,36 @@ mod common;
 use common::{
     ByteProducts, Preimage, Products, ShakeRng, UovCircuit, UovEquation, UovFixture, X_BYTES,
 };
-use rand_core::{CryptoRng, RngCore};
+use rand_core::{Rng, TryCryptoRng, TryRng};
 use side_channel_toolkit::ctgrind::{public, running_on_valgrind, secret};
 use voleith::{Profile, Statement, field, gadgets::keccak::Layout, prg, prove, verify};
 
 /// A random number generator whose every output is secret.
 struct SecretRng(ShakeRng);
 
-impl RngCore for SecretRng {
-    fn next_u32(&mut self) -> u32 {
+impl TryRng for SecretRng {
+    type Error = core::convert::Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
         let mut x = self.0.next_u32();
         secret(&mut x);
-        x
+        Ok(x)
     }
 
-    fn next_u64(&mut self) -> u64 {
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
         let mut x = self.0.next_u64();
         secret(&mut x);
-        x
+        Ok(x)
     }
 
-    fn fill_bytes(&mut self, dest: &mut [u8]) {
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Self::Error> {
         self.0.fill_bytes(dest);
         secret(dest);
-    }
-
-    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
-        self.fill_bytes(dest);
         Ok(())
     }
 }
 
-impl CryptoRng for SecretRng {}
+impl TryCryptoRng for SecretRng {}
 
 /// Runs `f`, its name printed first, so that Memcheck's reports can be placed.
 fn step<T>(name: &str, f: impl FnOnce() -> T) -> T {

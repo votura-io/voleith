@@ -547,7 +547,7 @@ pub fn shake256_input<E: Eval>(e: &E, input: &[Byte]) -> Vec<Val<E::L>> {
 
 #[cfg(test)]
 mod tests {
-    use rand::{Rng, SeedableRng, rngs::StdRng};
+    use rand::{RngExt, SeedableRng, rngs::StdRng};
     use shake::{
         Shake256,
         digest::{ExtendableOutput, Update, XofReader},
@@ -564,7 +564,7 @@ mod tests {
     fn rounds_match_the_keccak_crate() {
         let mut rng = StdRng::seed_from_u64(0x6b65_6363);
         for _ in 0..20 {
-            let s: State = core::array::from_fn(|_| rng.r#gen());
+            let s: State = core::array::from_fn(|_| rng.random());
             let mut expected = s;
             f1600(&mut expected);
             let mut t = s;
@@ -579,7 +579,7 @@ mod tests {
     fn chi_inverse_inverts_chi() {
         let mut rng = StdRng::seed_from_u64(0x6368_6969);
         for _ in 0..100 {
-            let s: State = core::array::from_fn(|_| rng.r#gen());
+            let s: State = core::array::from_fn(|_| rng.random());
             assert_eq!(chi_inverse(&chi(&s)), s);
             assert_eq!(chi(&chi_inverse(&s)), s);
         }

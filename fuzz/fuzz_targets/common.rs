@@ -6,7 +6,7 @@
 
 use std::sync::OnceLock;
 
-use rand_core::{CryptoRng, RngCore};
+use rand_core::{Rng, TryCryptoRng, TryRng};
 use voleith::{Eval, Profile, Shape, Statement, prove};
 
 /// `groups` products of `degree` bits: group `g` is `x_1, …, x_d, y, z` with the constraints
@@ -84,29 +84,33 @@ impl Statement for Products {
 /// A deterministic generator (xorshift), for the proofs of the targets only.
 pub struct Deterministic(u64);
 
-impl RngCore for Deterministic {
-    fn next_u32(&mut self) -> u32 {
-        self.next_u64() as u32
-    }
-    fn next_u64(&mut self) -> u64 {
+impl Deterministic {
+    fn step(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         self.0
     }
-    fn fill_bytes(&mut self, dest: &mut [u8]) {
+}
+
+impl TryRng for Deterministic {
+    type Error = core::convert::Infallible;
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        Ok(self.step() as u32)
+    }
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        Ok(self.step())
+    }
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Self::Error> {
         for chunk in dest.chunks_mut(8) {
-            let word = self.next_u64().to_le_bytes();
+            let word = self.step().to_le_bytes();
             chunk.copy_from_slice(&word[..chunk.len()]);
         }
-    }
-    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
-        self.fill_bytes(dest);
         Ok(())
     }
 }
 
-impl CryptoRng for Deterministic {}
+impl TryCryptoRng for Deterministic {}
 
 /// The context string of every proof here.
 pub const CTX: &[u8] = b"fuzz";

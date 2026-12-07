@@ -62,16 +62,24 @@ control, which gives both classes the same input and must pass, and a power by s
 multiply is a leak that must show. A test that flags is repeated once with another seed, and
 fails only if the repeat flags too.
 
-On 2026-12-07, for voleith 0.1.4 with side-channel-toolkit 0.1.7, with 100,000 measurements per
+On 2026-12-07, for voleith 0.2.0 with side-channel-toolkit 0.1.7, with 100,000 measurements per
 test, every one of the 30 tests behaved as expected and none needed a repeat:
 
 | machine | largest \|t\|, clean | largest \|t\|, controls | the leak |
 |---|---|---|---|
-| AMD EPYC (Zen 3), one run | 3.49 | 2.52 | 9,617 |
-| Apple M4, two runs with DIT set and one without | 2.87 | 3.48 | 2,044 to 5,733 |
+| AMD EPYC (Zen 3), one run | 3.81 | 2.46 | 8,480 |
+| Apple M4, two runs with DIT set and one without | 4.08 | 3.23 | 3,174 to 8,846 |
 
 A screen that finds nothing shows that no leak was larger than what its runs could detect, not that
 there is none.
+
+On GitHub's Linux runner, on 2026-12-07, the clean test of a committed bit's term
+(`cs::x_if_bit`) flagged in one run and in its repeat, |t| 11.31 and 10.10, from a crop of the
+slowest measurements: the means of the two classes differed by 0.003 ticks of about 6.4 a call,
+inside the interval of the test, and the control passed (2.51). The run again on another runner
+passed (2.30), and in the same run Memcheck found no branch or address that depends on the bit.
+The term has not changed since 0.1.1. We count it a false alarm of that runner, and the screen
+keeps the target.
 
 ### A false alarm on Apple silicon, fixed in side-channel-toolkit 0.1.7
 

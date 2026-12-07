@@ -6,7 +6,22 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
 ## [Unreleased]
 
 Proofs are those of 0.1.3 and the versions before it byte for byte, pinned by
-`tests/pinned_proofs.rs`, and the API of 0.1.3 holds, with hidden additions.
+`tests/pinned_proofs.rs`, and the same random bytes give the same proof. The API changes where it
+meets quadric-uov and `rand_core`, to follow quadric-uov 0.2.0, with hidden additions besides.
+
+### Changed (breaking)
+
+- quadric-uov 0.2.0: `gadgets::uov::combine` takes its `PublicKey`, so the keys of a UOV
+  statement come from that version. Its key generation and signing take a `CryptoRng` of
+  `rand_core` 0.10, its `Params::ALL` is a slice, and its `Error` is `#[non_exhaustive]`. voleith
+  turns on its feature `std`, which detects AVX2, SSSE3, AES-NI and VAES on x86-64 and the AES
+  instructions on AArch64 at run time, as voleith itself does.
+- `prove` takes a `CryptoRng` of `rand_core` 0.10, the version of `rand` 0.10 and of quadric-uov
+  0.2.0, instead of `RngCore + CryptoRng` of `rand_core` 0.6 (`rand` 0.8), so that a caller needs
+  one version of the crate. `rand::rng()` fits as it is, and the operating system's generator goes
+  in wrapped, `rand_core::UnwrapErr(rand::rngs::SysRng)`, which panics if it fails, as `OsRng` of
+  `rand_core` 0.6 did. voleith re-exports the crate as `voleith::rand_core`. A proof still makes
+  one request of 32 bytes.
 
 ### Changed
 
@@ -48,31 +63,37 @@ Proofs are those of 0.1.3 and the versions before it byte for byte, pinned by
   benchmarks `keccak/*` likewise, and the assembly checker reads the new terms of a committed bit
   and of a committed byte (`voleith_probe_bit_term`, `voleith_probe_byte_term`,
   `voleith_probe_byte_term_one`), which the timing screen times too.
-- Time: on an AMD EPYC (Milan, Zen 3), one core of a shared virtual machine under load (load
-  average about 76), the median of 24 runs of the same harness built against 0.1.3 and 0.1.4 in
-  alternated order, each run with an environment of another size (rustc 1.100.0): proving a
-  SHAKE256 preimage or a UOV signature on a secret message takes 7 % to 55 % less time (degree 16:
-  33 % under the small profile, 51 % to 55 % under the fast one), verifying 3 % to 21 % less. The
-  prover's passes at its 16 points run 2.70 times as fast, the verifier's pass 2.03 times and the
-  plain check 2.38 to 2.44 times. On an Apple M4 (rustc 1.100.1, the same method), in its own
-  build, where the products inlined already, proving takes 2 % to 17 % less time and verifying 0 %
-  to 3 % less, the passes 1.21 to 1.83 times as fast. Built as for Linux AArch64, where the
-  instructions are detected at run time, proving takes 4 % to 38 % less and verifying 0 % to 14 %
-  less, the passes 1.84 to 2.48 times as fast. Statements that multiply bits and bytes in their
-  own code, outside the gadgets (the fast profile, 16 runs in the same way): products of degree
-  16 prove as fast as with 0.1.3 within 1 % on both machines (5.79 against 5.75 ms on the EPYC,
-  2.24 against 2.23 ms on the M4, 2 % faster as for Linux AArch64), and products in GF(2⁸) 4 % to
-  13 % faster, verification of both within 2 %. The other building blocks are unchanged within
-  2 %.
+- Time: on an AMD EPYC (Milan, Zen 3), one core of a shared virtual machine under load (load average
+  about 76), the median of 24 runs of the same harness built against 0.1.3 and this version, before
+  its move to quadric-uov 0.2.0 and `rand_core` 0.10, which change no code that a proof runs, in
+  alternated order, each run with an environment of another size (rustc 1.100.0): proving a SHAKE256
+  preimage or a UOV signature on a secret message takes 7 % to 55 % less time (degree 16: 33 % under
+  the small profile, 51 % to 55 % under the fast one), verifying 3 % to 21 % less. The prover's
+  passes at its 16 points run 2.70 times as fast, the verifier's pass 2.03 times and the plain check
+  2.38 to 2.44 times. On an Apple M4 (rustc 1.100.1, the same method), in its own build, where the
+  products inlined already, proving takes 2 % to 17 % less time and verifying 0 % to 3 % less, the
+  passes 1.21 to 1.83 times as fast. Built as for Linux AArch64, where the instructions are detected
+  at run time, proving takes 4 % to 38 % less and verifying 0 % to 14 % less, the passes 1.84 to
+  2.48 times as fast. Statements that multiply bits and bytes in their own code, outside the gadgets
+  (the fast profile, 16 runs in the same way): products of degree 16 prove as fast as with 0.1.3
+  within 1 % on both machines (5.79 against 5.75 ms on the EPYC, 2.24 against 2.23 ms on the M4, 2 %
+  faster as for Linux AArch64), and products in GF(2⁸) 4 % to 13 % faster, verification of both
+  within 2 %. The other building blocks are unchanged within 2 %.
 - A proof uses at most 9,640 bytes of stack on x86-64 Linux (rustc 1.100.0) and 8,888 on AArch64
   macOS (rustc 1.100.1), against 8,936 and 8,216 with 0.1.3, inside the 16 KiB that `prove`
   overwrites, and leaves nothing there (`examples/stack_depth.rs`).
 - The binaries grow: a harness of three statements is 18 % larger on the M4 than with 0.1.3 (968
-  against 823 kB), since the prover's passes of a statement's code are compiled for both of its
-  evaluators.
+  against 823 kB, before the move to quadric-uov 0.2.0), since the prover's passes of a
+  statement's code are compiled for both of its evaluators.
+- Dependencies besides: side-channel-toolkit 0.1.7 at least instead of 0.1.5. `prove` relies on
+  its `wipe::wipe_stack_after` being inlined, so that the 16 KiB that it overwrites start right
+  below its frame, and on the assembly back ends of its `ct` on 32-bit Arm and RISC-V (0.1.6). In
+  the lockfile, block-buffer 0.12.2, and for the benchmarks `rand` 0.10 and serde_json 1.0.157
+  (RUSTSEC-2026-0649, which does not reach the library). The minimum Rust version stays 1.95.
 
 ### Added
 
+- `voleith::rand_core`, the re-export of `rand_core` 0.10, whose `CryptoRng` `prove` takes.
 - Hidden from the documentation, not part of the API: `cs::Kernel`, `cs::KernelOutput`,
   `Eval::run_kernel`, `Eval::kernel_input` and `Eval::lifted_constant`, for the gadgets,
   `cs::byte_term`, for the assembly checker and the timing screen, and `proof::plain_check`,

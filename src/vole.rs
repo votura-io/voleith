@@ -277,7 +277,7 @@ fn transpose8(mut x: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use rand::{Rng, SeedableRng, rngs::StdRng};
+    use rand::{RngExt, SeedableRng, rngs::StdRng};
 
     use super::*;
 
@@ -285,7 +285,7 @@ mod tests {
     fn transpose8_is_a_transposition() {
         let mut rng = StdRng::seed_from_u64(0x7472_616e);
         for _ in 0..100 {
-            let x: u64 = rng.r#gen();
+            let x: u64 = rng.random();
             let t = transpose8(x);
             for r in 0..8 {
                 for k in 0..8 {
