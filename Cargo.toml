@@ -38,8 +38,11 @@ zeroize = { version = "1", default-features = false, features = ["alloc", "deriv
 # The UOV public map, for its gadget, and the arithmetic of GF(256).
 uov = { package = "quadric-uov", version = "0.1", default-features = false }
 # Arm's DIT around a proof (with the feature `constant-time`), the hooks of the constant-time check
-# under Valgrind (`ctgrind`) and the wiping of secrets (`wipe`).
-side-channel-toolkit = { version = "0.1.5", default-features = false, features = ["std"] }
+# under Valgrind (`ctgrind`), the wiping of secrets (`wipe`), and the selections without a branch
+# on a secret (`ct`). 0.1.7 at least: its `wipe::wipe_stack_after` is inlined into `prove`, so that
+# the area wiped after a proof starts right below its frame, as `examples/stack_depth.rs` measures.
+# 0.1.6 runs `ct` on assembly on 32-bit Arm and RISC-V.
+side-channel-toolkit = { version = "0.1.7", default-features = false, features = ["std"] }
 
 [features]
 default = ["zeroize"]
