@@ -160,6 +160,16 @@ impl ZkHasher {
         }
     }
 
+    /// Multiplies the hash so far by `c`: what the inputs absorbed and buffered add to the linear
+    /// part is multiplied by `c`, since the hash is linear in its inputs. With the products `p`.
+    pub(crate) fn scale_with<P: Products>(&mut self, c: Gf128, p: P) {
+        self.h0 = p.mul(self.h0, c);
+        self.h1 = p.mul(self.h1, c);
+        for x in &mut self.buffer[..self.filled] {
+            *x = p.mul(*x, c);
+        }
+    }
+
     /// [`Self::linear`] with the products `p`.
     pub(crate) fn linear_with<P: Products>(&self, p: P) -> Gf128 {
         let [h0, h1] = p.zk_absorb(

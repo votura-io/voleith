@@ -85,9 +85,9 @@ an Apple M4 with one thread, the median of 24 runs of voleith 0.1.4 (small / fas
 
 | statement | proof | prove | verify |
 |---|---|---|---|
-| SHAKE256 preimage, degree 16 | 14.3 / 20.1 kB | 6.95 / 3.02 ms | 3.93 / 0.93 ms |
-| UOV signature on a secret message, degree 16 | 15.7 / 22.2 kB | 7.58 / 3.78 ms | 4.60 / 1.44 ms |
-| SHAKE256 preimage, degree 2 | 53.6 / 77.3 kB | 13.3 / 3.59 ms | 11.7 / 2.94 ms |
+| SHAKE256 preimage, degree 16 | 14.3 / 20.1 kB | 6.82 / 2.97 ms | 3.82 / 0.91 ms |
+| UOV signature on a secret message, degree 16 | 15.7 / 22.2 kB | 7.41 / 3.69 ms | 4.45 / 1.41 ms |
+| SHAKE256 preimage, degree 2 | 53.6 / 77.3 kB | 13.0 / 3.46 ms | 11.3 / 2.89 ms |
 
 At degree 16 the SHAKE256 gadget commits 4 intermediate states of the permutation, at degree 2
 all 23 of them, so degree 16 gives proofs about 3.8 times smaller. Results on an AMD EPYC server,

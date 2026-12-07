@@ -12,6 +12,10 @@
 //! | `vole` | `commit/<profile>`, `reconstruct/<profile>` | the VOLE commitment of 2857-byte rows (the length of an attestation) |
 //! | `vole` | `transpose/22856` | 22,856 columns of 128 rows to field elements |
 //! | `keccak` | `prover-passes/16-points`, `verifier-pass/1-point`, `plain-check` | one permutation's constraints (degree-16 layout) as `prove` and `verify` run them: the prover at its 16 points, the verifier at Δ, and the plain check of the witness |
+//! | `own-products` | `<statement>/prover-passes`, `<statement>/verifier-pass`, `<statement>/plain-check` | the same for statements that multiply committed bits and bytes in their own code, outside the gadgets: `tests/common`'s `Products` of degree 16 (1024 groups, 18,432 bits) and `ByteProducts` (2048 products in GF(2⁸), degree 2) |
+
+#[path = "../tests/common/mod.rs"]
+mod common;
 
 use std::hint::black_box;
 
@@ -171,9 +175,19 @@ fn keccak_gadget(c: &mut Criterion) {
     let v: Vec<Gf128> = (0..bits).map(|_| Gf128(rng.r#gen())).collect();
     let w: Vec<u8> = (0..bits / 8).map(|_| rng.r#gen()).collect();
     let key = ZkHashKey::new(&[3; 56]);
+    let kernels = proof::runs_kernels(&Permutation, &(), &w);
     let mut group = c.benchmark_group("keccak");
     group.bench_function("prover-passes/16-points", |b| {
-        b.iter(|| black_box(proof::prover_hashes(&Permutation, &(), &v, &w, &key)))
+        b.iter(|| {
+            black_box(proof::prover_hashes(
+                &Permutation,
+                &(),
+                &v,
+                &w,
+                &key,
+                kernels,
+            ))
+        })
     });
     group.bench_function("verifier-pass/1-point", |b| {
         b.iter(|| {
@@ -192,9 +206,51 @@ fn keccak_gadget(c: &mut Criterion) {
     group.finish();
 }
 
+/// The passes of one statement with random tags, as in [`keccak_gadget`].
+fn passes<S: Statement>(
+    group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
+    name: &str,
+    st: &S,
+    w: &[u8],
+) {
+    let mut rng = StdRng::seed_from_u64(3);
+    let v: Vec<Gf128> = (0..st.witness_bits()).map(|_| Gf128(rng.r#gen())).collect();
+    let key = ZkHashKey::new(&[3; 56]);
+    let prepared = st.prepare(&[1; 56]);
+    // the evaluator that `prove` chooses for the statement
+    let kernels = proof::runs_kernels(st, &prepared, w);
+    group.bench_function(format!("{name}/prover-passes"), |b| {
+        b.iter(|| black_box(proof::prover_hashes(st, &prepared, &v, w, &key, kernels)))
+    });
+    group.bench_function(format!("{name}/verifier-pass"), |b| {
+        b.iter(|| black_box(proof::verifier_hash(st, &prepared, &v, Gf128(0x1234), &key)))
+    });
+    group.bench_function(format!("{name}/plain-check"), |b| {
+        b.iter(|| black_box(proof::plain_check(st, &prepared, w)))
+    });
+}
+
+/// Statements that multiply committed bits and bytes in their own code, outside the gadgets: the
+/// code that the passes of `prove` and `verify` evaluate homogeneous (`cs`).
+fn own_products(c: &mut Criterion) {
+    let mut rng = common::ShakeRng::new("bench/own-products");
+    let products = common::Products {
+        degree: 16,
+        groups: 1024,
+    };
+    let w = products.witness(&mut rng);
+    let bytes = common::ByteProducts { n: 2048 };
+    let wb = bytes.witness(&mut rng);
+    let mut group = c.benchmark_group("own-products");
+    passes(&mut group, "products-d16", &products, &w);
+    passes(&mut group, "byte-products-d2", &bytes, &wb);
+    group.finish();
+}
+
 fn main() {
     let mut c = Criterion::default().configure_from_args();
     keccak_gadget(&mut c);
+    own_products(&mut c);
     field(&mut c);
     prg(&mut c);
     vole_layer(&mut c);

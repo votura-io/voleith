@@ -23,7 +23,10 @@
 //! Bit `i` of a state is bit `i mod 64` of lane `i / 64`, lane `x + 5y`, which is bit `i mod 8`
 //! of byte `i / 8` of the sponge's byte string.
 
-use crate::cs::{Eval, Kernel, Val};
+use crate::{
+    cs::{Eval, Kernel, Lanes, Val},
+    field::Gf128,
+};
 
 /// The number of rounds of Keccak-f\[1600\].
 pub const ROUNDS: usize = 24;
@@ -422,10 +425,10 @@ struct Permutation<'a, L> {
     output_bits: usize,
 }
 
-impl<E: Eval> Kernel<E> for Permutation<'_, E::L> {
-    type Output = Vec<Val<E::L>>;
+impl<L: Lanes> Kernel<L> for Permutation<'_, L> {
+    type Output = Vec<Val<L>>;
     #[inline(always)]
-    fn run(self, e: &mut E) -> Vec<Val<E::L>> {
+    fn run<E: Eval<L = L>>(self, e: &mut E) -> Vec<Val<L>> {
         permutation(e, self.layout, self.input, self.offset, self.output_bits)
     }
 }
@@ -444,6 +447,10 @@ fn permutation<E: Eval>(
     debug_assert!(layout.is_valid());
     debug_assert_eq!(input.len(), STATE_BITS);
     let mut state = input;
+    // the caller's values, in the form of the kernel's evaluator
+    for v in state.iter_mut() {
+        *v = e.kernel_input(*v);
+    }
     let mut next = take_full(e, STATE_BITS);
     let mut lin = take_full(e, STATE_BITS);
     let mut inverse = take_full(e, STATE_BITS);
@@ -470,7 +477,7 @@ fn permutation<E: Eval>(
         } else {
             // π ρ θ of round r forward meets χ⁻¹ ι_r of the committed state. The committed state
             // is copied, not read again, which would cost a product per bit and lane in the
-            // evaluators of `prove` (`cs::ProverPass`).
+            // evaluators of `prove` (`cs::ProverKernel`).
             linear_into(e, &state, &mut c, &mut d, &mut lin);
             state.copy_from_slice(&next);
             iota_vals(e, &mut state, r);
@@ -514,8 +521,9 @@ pub enum Byte {
 }
 
 /// The input state of a one-block SHAKE256 evaluation as values: the input bytes, the padding
-/// and the capacity, every value lifted to degree 1. The vector comes from the evaluator:
-/// [`constrain_permutation`] gives it back.
+/// and the capacity, every value lifted to degree 1 (the constants as `Eval::lifted_constant`
+/// makes them, without a product in the evaluators of `prove` and `verify`). The vector comes from
+/// the evaluator: [`constrain_permutation`] gives it back.
 pub fn shake256_input<E: Eval>(e: &E, input: &[Byte]) -> Vec<Val<E::L>> {
     assert!(
         input.len() < SHAKE256_RATE,
@@ -530,8 +538,8 @@ pub fn shake256_input<E: Eval>(e: &E, input: &[Byte]) -> Vec<Val<E::L>> {
         let bit = i % 8;
         match input.get(byte) {
             Some(Byte::Witness(start)) => e.bit(start + bit),
-            Some(Byte::Public(v)) => e.lift(e.constant_bit((v >> bit) & 1), 1),
-            None => e.lift(e.constant_bit((padding[byte] >> bit) & 1), 1),
+            Some(Byte::Public(v)) => e.lifted_constant(Gf128::from_bit((v >> bit) & 1), 1),
+            None => e.lifted_constant(Gf128::from_bit((padding[byte] >> bit) & 1), 1),
         }
     }));
     state

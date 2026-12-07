@@ -13,7 +13,7 @@
 use uov::PublicKey;
 
 use crate::{
-    cs::{Eval, Kernel, Val},
+    cs::{Eval, Kernel, Lanes, Val},
     field::{ALPHA, Gf128},
 };
 
@@ -89,10 +89,10 @@ struct Equation<'a, L> {
     target: &'a [Val<L>],
 }
 
-impl<E: Eval> Kernel<E> for Equation<'_, E::L> {
+impl<L: Lanes> Kernel<L> for Equation<'_, L> {
     type Output = ();
     #[inline(always)]
-    fn run(self, e: &mut E) {
+    fn run<E: Eval<L = L>>(self, e: &mut E) {
         equation(
             e,
             self.n,
@@ -138,7 +138,8 @@ fn equation<E: Eval>(
     }
     let mut acc = quad.expect("n ≥ 1");
     for (&g, &t) in gamma.iter().zip(target) {
-        acc = e.add(acc, e.scale(t, g));
+        // a value of the caller, in the form of the kernel's evaluator
+        acc = e.add(acc, e.scale(e.kernel_input(t), g));
     }
     e.give_vals(s);
     e.constrain_zero(acc);

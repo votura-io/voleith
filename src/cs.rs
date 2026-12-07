@@ -32,7 +32,7 @@
 use side_channel_toolkit::{ct::Mask, wipe::Secret};
 
 use crate::{
-    field::{Gf128, Products},
+    field::{ALPHA, Gf128, Products},
     uhash::{ZK_HASH_SEED_BYTES, ZkHasher},
 };
 
@@ -117,7 +117,9 @@ impl Lanes for L4 {
 }
 
 /// A value of a constraint system: the evaluation `v` of a homogeneous polynomial of degree
-/// `deg` in the committed bits and $`X`$.
+/// `deg` in the committed bits and $`X`$, or in the evaluators of `prove` and `verify`, for the
+/// values of voleith's gadgets, its dehomogenized evaluation (the flag `DEHOM` in `deg`, the
+/// notes on those evaluators below).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Val<L> {
     v: L,
@@ -128,7 +130,7 @@ impl<L: Lanes> Val<L> {
     /// The degree.
     #[inline(always)]
     pub fn degree(&self) -> u32 {
-        self.deg
+        self.deg & !DEHOM
     }
 }
 
@@ -254,17 +256,37 @@ pub trait Eval {
         }
     }
 
-    /// Runs `k` with this evaluator. The evaluators of `prove` and `verify` run it compiled with
-    /// the instructions of their products where these are detected at run time, so that the
-    /// products of the gadgets' loops inline. By default, a plain call. Hidden: for voleith's
-    /// gadgets, not part of the API.
+    /// Runs `k` with this evaluator, or with an evaluator of the same points whose values have
+    /// another form. The evaluators of `prove` and `verify` run it dehomogenized (the notes on
+    /// them below), and compiled with the instructions of their products where these are detected
+    /// at run time, so that the products of the gadgets' loops inline. By default, a plain call.
+    /// Hidden: for voleith's gadgets, not part of the API.
     #[doc(hidden)]
     #[inline(always)]
-    fn run_kernel<K: Kernel<Self>>(&mut self, k: K) -> K::Output
+    fn run_kernel<K: Kernel<Self::L>>(&mut self, k: K) -> K::Output
     where
         Self: Sized,
     {
         k.run(self)
+    }
+
+    /// A value of the caller of a kernel, in the form of this evaluator's values: the evaluator
+    /// that [`Eval::run_kernel`] runs a kernel with converts it, with one product at most. By
+    /// default, `v` as it is. Hidden: for voleith's gadgets, not part of the API.
+    #[doc(hidden)]
+    #[inline(always)]
+    fn kernel_input(&self, v: Val<Self::L>) -> Val<Self::L> {
+        v
+    }
+
+    /// The public constant `c` lifted to degree `deg`, for a value that a kernel takes
+    /// ([`Eval::kernel_input`]). By default [`Eval::lift`] of [`Eval::constant`]. The evaluators of
+    /// `prove` and `verify` make it without a product, in the form of their kernels' values.
+    /// Hidden: for voleith's gadgets, not part of the API.
+    #[doc(hidden)]
+    #[inline(always)]
+    fn lifted_constant(&self, c: Gf128, deg: u32) -> Val<Self::L> {
+        self.lift(self.constant(c), deg)
     }
 
     /// The embedded $`\mathrm{GF}(2^8)`$ element of the committed bits
@@ -286,13 +308,36 @@ pub trait Eval {
 
 /// Code that [`Eval::run_kernel`] runs: the loops of voleith's gadgets. Its `run` must be
 /// `#[inline(always)]`, and so must what it calls, without closures in its loops, for the code to
-/// take the instructions of the function that it is inlined into. Hidden: not part of the API.
+/// take the instructions of the function that it is inlined into. It runs with any evaluator of
+/// the lanes `L`, which may hold its values in another form than the caller's: it passes every
+/// value of its caller through [`Eval::kernel_input`] before it uses it. Hidden: not part of the
+/// API.
 #[doc(hidden)]
-pub trait Kernel<E: Eval> {
-    /// What the code gives.
-    type Output;
+pub trait Kernel<L: Lanes> {
+    /// What the code gives: its values only through this, which an evaluator may convert.
+    type Output: KernelOutput<L>;
     /// Runs the code with `e`.
-    fn run(self, e: &mut E) -> Self::Output;
+    fn run<E: Eval<L = L>>(self, e: &mut E) -> Self::Output;
+}
+
+/// What a [`Kernel`] gives back, with the values in it, which an evaluator converts to the form of
+/// its caller where that differs. Hidden: not part of the API.
+#[doc(hidden)]
+pub trait KernelOutput<L> {
+    /// The values given back.
+    fn values_mut(&mut self) -> &mut [Val<L>];
+}
+
+impl<L> KernelOutput<L> for () {
+    fn values_mut(&mut self) -> &mut [Val<L>] {
+        Default::default()
+    }
+}
+
+impl<L> KernelOutput<L> for Vec<Val<L>> {
+    fn values_mut(&mut self) -> &mut [Val<L>] {
+        self
+    }
 }
 
 /// `x` where bit `bit` of `byte` is 1, else zero, without a branch or an address that depends on
@@ -339,6 +384,13 @@ pub trait Statement {
 
     /// Emits the constraints. The vectors of values that it takes from `e` or receives from the
     /// gadgets go back to `e` ([`Eval::take_vals`]), so that the prover wipes them.
+    ///
+    /// `prove` and `verify` run it inside a function compiled with the instructions of their
+    /// products where these are detected at run time (on x86-64, and on AArch64 but Apple's
+    /// targets). A statement that multiplies values in its own code, outside voleith's gadgets,
+    /// can mark its implementation `#[inline(always)]`: it is then compiled into that function,
+    /// and its products inline instead of being calls. On an AMD EPYC, products of degree 16 then
+    /// prove 1.11 times as fast (`docs/performance.md`).
     fn constraints<E: Eval>(&self, prepared: &Self::Prepared, e: &mut E);
 }
 
@@ -709,15 +761,34 @@ impl Drop for CheckEval<'_> {
 }
 
 // The evaluators of `prove` and `verify`: those above, with the products of a backend chosen once
-// per proof (`field::with_products`), and dehomogenized.
+// per proof (`field::with_products`), and with values of two forms.
 //
 // At a point $`x \ne 0`$, a homogeneous polynomial $`C`$ of degree $`e`$ in the committed bits and
-// $`X`$ has $`C(p(x), x) = x^e f(p(x)/x)`$, where $`f`$ is $`C`$ at $`X = 1`$. So these evaluators
-// hold $`f(y)`$ for $`y_i = p_i(x)/x = w_i + v_i x^{-1}`$ instead of $`C(p(x), x)`$: a sum of
-// values of different degrees, a NOT ($`+X^e`$ becomes $`+1`$) and a lift need no power of $`x`$,
-// which saves the second product of every bit of Keccak's $`\chi`$. A constraint lifted to the
-// degree $`d`$ of the statement is $`x^d`$ times its held value, and `ZKHash` is linear, so the
-// hash of the held values is multiplied by $`x^d`$ once, at the end. The prover's points are
+// $`X`$ has $`C(p(x), x) = x^e f(p(x)/x)`$, where $`f`$ is $`C`$ at $`X = 1`$. A value holds
+// either $`C(p(x), x)`$, homogeneous, as `ProverEval` holds it, or $`f(y)`$ for
+// $`y_i = p_i(x)/x = w_i + v_i x^{-1}`$, dehomogenized. Dehomogenized, a sum of values of different
+// degrees, a NOT ($`+X^e`$ becomes $`+1`$) and a lift need no power of $`x`$, which saves the
+// second product of every bit of Keccak's $`\chi`$, but each committed bit read costs a product,
+// which the homogeneous form reads for free. Statements that multiply bits that they read, without
+// gadgets, were up to 23 % slower to prove dehomogenized throughout than homogeneous throughout.
+//
+// So a statement's code runs homogeneous (`ProverPass`, `VerifierPass`), and voleith's gadgets run
+// dehomogenized in their kernels (`ProverKernel`, `VerifierKernel`, through `Eval::run_kernel`). A
+// kernel converts a value of its caller (`Eval::kernel_input`), and the values that it returns stay
+// dehomogenized, flagged in their degree (`DEHOM`). The statement's operations convert where the
+// forms of their operands differ, one product at most, to the form of the operand of the higher
+// degree, and to the homogeneous form on a tie: a constant takes the form of the other operand. A
+// constraint is hashed as $`x^d f`$ for a constraint lifted to the degree $`d`$ of the statement,
+// as in `ProverEval`, and in a kernel as $`f`$: `ZKHash` is linear, so its state is multiplied by
+// $`x^{-d}`$ when a kernel starts and by $`x^d`$ when it ends.
+//
+// Testing the flag at each operation costs a statement without gadgets a few percent of the
+// prover's passes (5 % for products of degree 16 on an AMD EPYC, 2.03 against 1.93 ms without the
+// tests). The plain check, which `prove` runs first, finds whether the statement runs a kernel
+// (`CheckPass::ran_kernels`), and the prover's passes of a statement that runs none are
+// homogeneous only, without the tests (`ProverPass` without `FORMS`). Both give the same hashes,
+// and the choice depends on the code of the statement, not on the witness. The verifier's pass,
+// where the tests cost no measurable time, has the one evaluator. The prover's points are
 // $`1, \dots, d`$, and the verifier's $`\Delta`$ is zero with probability $`2^{-128}`$ only, where
 // `VerifierEval` serves.
 
@@ -779,22 +850,279 @@ impl LanesWith for L4 {
     }
 }
 
-/// The operations of a dehomogenized evaluation with the products `self.p` (above).
-macro_rules! dehomogenized {
-    () => {
+/// The powers $`x^0, \dots, x^d`$ with the products `p`.
+fn powers_with<L: LanesWith, P: Products>(x: L, d: u32, p: P) -> Vec<L> {
+    let mut out = Vec::with_capacity(d as usize + 1);
+    out.push(L::from_lanes(|_| Gf128::ONE));
+    for k in 1..=d as usize {
+        let next = out[k - 1].mul_with(x, p);
+        out.push(next);
+    }
+    out
+}
+
+/// The basis $`\beta^0, \dots, \beta^7`$ of the embedding of $`\mathrm{GF}(2^8)`$
+/// ([`Eval::byte`]).
+const BETA: [Gf128; 8] = [
+    Gf128::ONE,
+    ALPHA[0],
+    ALPHA[1],
+    ALPHA[2],
+    ALPHA[3],
+    ALPHA[4],
+    ALPHA[5],
+    ALPHA[6],
+];
+
+/// $`\sum_b c_b w_{\mathit{start} + b}`$ over the eight witness bits from `start`, without a
+/// branch or an address that depends on them: the part of the witness in the value of a committed
+/// byte ([`Eval::byte`]), whose bits need no product. Public for the assembly checker
+/// (`examples/asmcheck_probes.rs`), not part of the API.
+#[doc(hidden)]
+#[inline(always)]
+pub fn byte_term<L: Lanes>(c: &[L; 8], w: &[u8], start: usize) -> L {
+    let mut acc = x_if_bit(c[0], w[start / 8], start % 8);
+    for (b, &cb) in c.iter().enumerate().skip(1) {
+        let i = start + b;
+        acc = acc.add(x_if_bit(cb, w[i / 8], i % 8));
+    }
+    acc
+}
+
+/// $`\sum_b \beta^b t_b`$ for the tags or keys `t` of a byte's eight bits, the seven products in
+/// two calls of four.
+#[inline(always)]
+fn embed_tags<P: Products>(t: &[Gf128], p: P) -> Gf128 {
+    let lo = p.mul4(
+        &[t[1], t[2], t[3], t[4]],
+        &[BETA[1], BETA[2], BETA[3], BETA[4]],
+    );
+    let hi = p.mul4(
+        &[t[5], t[6], t[7], Gf128::ZERO],
+        &[BETA[5], BETA[6], BETA[7], Gf128::ZERO],
+    );
+    t[0] + lo[0] + lo[1] + lo[2] + lo[3] + hi[0] + hi[1] + hi[2]
+}
+
+/// The flag in the degree of a value that marks the dehomogenized form (the notes above), so that
+/// a value is as large as before and writing one stores no more: a separate flag made the passes
+/// of a SHAKE256 statement at one point 7 % to 10 % slower. Degrees stay far below it, since a
+/// statement of degree d needs d + 1 powers of its points.
+const DEHOM: u32 = 1 << 31;
+
+impl<L> Val<L> {
+    /// Whether the value is dehomogenized.
+    #[inline(always)]
+    fn is_dehom(&self) -> bool {
+        self.deg & DEHOM != 0
+    }
+}
+
+/// Whether `a` can enter a dehomogenized operation as it is: dehomogenized, or a constant, whose
+/// two forms are the same.
+#[inline(always)]
+fn dehomogenized<L>(a: &Val<L>) -> bool {
+    a.is_dehom() || a.deg == 0
+}
+
+/// $`a + b`$ in a statement's code ([`ProverPass`], [`VerifierPass`]), with the powers
+/// $`x^k`$ in `up` and $`x^{-k}`$ in `down`: as [`Eval::add`] for two homogeneous values, the
+/// statement's own, with one test of the flags, and else [`outer_add_forms`].
+#[inline(always)]
+fn outer_add<L: LanesWith, P: Products>(
+    up: &[L],
+    down: &[L],
+    p: P,
+    a: Val<L>,
+    b: Val<L>,
+) -> Val<L> {
+    if (a.deg | b.deg) & DEHOM == 0 {
+        return homogeneous_add(up, p, a, b);
+    }
+    outer_add_forms(up, down, p, a, b)
+}
+
+/// $`a + b`$ for two homogeneous values ([`Eval::add`]) with the products `p`.
+#[inline(always)]
+fn homogeneous_add<L: LanesWith, P: Products>(up: &[L], p: P, a: Val<L>, b: Val<L>) -> Val<L> {
+    if a.deg == b.deg {
+        Val {
+            v: a.v.add(b.v),
+            deg: a.deg,
+        }
+    } else if a.deg < b.deg {
+        Val {
+            v: a.v.mul_with(up[(b.deg - a.deg) as usize], p).add(b.v),
+            deg: b.deg,
+        }
+    } else {
+        Val {
+            v: b.v.mul_with(up[(a.deg - b.deg) as usize], p).add(a.v),
+            deg: a.deg,
+        }
+    }
+}
+
+/// [`outer_add`] where an operand is dehomogenized, a value of a kernel: a plain sum for two
+/// dehomogenized values, and else one product, which brings one operand to the form of the other
+/// (the notes above).
+#[inline(always)]
+fn outer_add_forms<L: LanesWith, P: Products>(
+    up: &[L],
+    down: &[L],
+    p: P,
+    a: Val<L>,
+    b: Val<L>,
+) -> Val<L> {
+    let (hi, lo) = if a.degree() >= b.degree() {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let (deg, lo_deg) = (hi.degree(), lo.degree());
+    if lo_deg == 0 {
+        // a constant takes the form of the other operand
+        return if hi.is_dehom() || deg == 0 {
+            Val {
+                v: hi.v.add(lo.v),
+                deg: hi.deg,
+            }
+        } else {
+            Val {
+                v: hi.v.add(lo.v.mul_with(up[deg as usize], p)),
+                deg,
+            }
+        };
+    }
+    match (hi.is_dehom(), lo.is_dehom()) {
+        (false, false) if lo_deg == deg => Val {
+            v: hi.v.add(lo.v),
+            deg,
+        },
+        (false, false) => Val {
+            v: hi.v.add(lo.v.mul_with(up[(deg - lo_deg) as usize], p)),
+            deg,
+        },
+        (true, true) => Val {
+            v: hi.v.add(lo.v),
+            deg: deg | DEHOM,
+        },
+        // the dehomogenized operand has the higher degree: the other divided by x^e
+        (true, false) if lo_deg < deg => Val {
+            v: hi.v.add(lo.v.mul_with(down[lo_deg as usize], p)),
+            deg: deg | DEHOM,
+        },
+        // a tie: the dehomogenized operand times x^e
+        (true, false) => Val {
+            v: hi.v.mul_with(up[deg as usize], p).add(lo.v),
+            deg,
+        },
+        // the homogeneous operand has the higher degree, or a tie: the other times x^deg
+        (false, true) => Val {
+            v: hi.v.add(lo.v.mul_with(up[deg as usize], p)),
+            deg,
+        },
+    }
+}
+
+/// $`a \cdot b`$ in a statement's code, as [`outer_add`]: one product for operands of the same
+/// form or a constant, two else.
+#[inline(always)]
+fn outer_mul<L: LanesWith, P: Products>(
+    up: &[L],
+    down: &[L],
+    p: P,
+    a: Val<L>,
+    b: Val<L>,
+) -> Val<L> {
+    if (a.deg | b.deg) & DEHOM == 0 {
+        return Val {
+            v: a.v.mul_with(b.v, p),
+            deg: a.deg + b.deg,
+        };
+    }
+    outer_mul_forms(up, down, p, a, b)
+}
+
+/// [`outer_mul`] where an operand is dehomogenized.
+#[inline(always)]
+fn outer_mul_forms<L: LanesWith, P: Products>(
+    up: &[L],
+    down: &[L],
+    p: P,
+    a: Val<L>,
+    b: Val<L>,
+) -> Val<L> {
+    let (da, db) = (a.degree(), b.degree());
+    let deg = da + db;
+    let (a_dehom, b_dehom) = (a.is_dehom() && da > 0, b.is_dehom() && db > 0);
+    if a_dehom == b_dehom || da == 0 || db == 0 {
+        return Val {
+            v: a.v.mul_with(b.v, p),
+            deg: if a_dehom || b_dehom { deg | DEHOM } else { deg },
+        };
+    }
+    // one of each form, both of degree at least 1
+    let (h, d) = if a_dehom { (b, a) } else { (a, b) };
+    let (hd, dd) = (h.degree(), d.degree());
+    if dd > hd {
+        Val {
+            v: d.v.mul_with(h.v.mul_with(down[hd as usize], p), p),
+            deg: deg | DEHOM,
+        }
+    } else {
+        Val {
+            v: h.v.mul_with(d.v.mul_with(up[dd as usize], p), p),
+            deg,
+        }
+    }
+}
+
+/// The value of the constraint $`a = 0`$ lifted to degree `d`, as a statement's code hashes it:
+/// $`x^d f`$ ([`ProverPass`], [`VerifierPass`]).
+#[inline(always)]
+fn outer_constraint<L: LanesWith, P: Products>(up: &[L], p: P, d: u32, a: Val<L>) -> L {
+    if a.is_dehom() {
+        a.v.mul_with(up[d as usize], p)
+    } else {
+        homogeneous_constraint(up, p, d, a)
+    }
+}
+
+/// The homogeneous value `a` lifted to degree `d`.
+#[inline(always)]
+fn homogeneous_constraint<L: LanesWith, P: Products>(up: &[L], p: P, d: u32, a: Val<L>) -> L {
+    if a.deg == d {
+        a.v
+    } else {
+        a.v.mul_with(up[(d - a.deg) as usize], p)
+    }
+}
+
+/// The operations of a statement's code in a pass of `prove` or `verify`: homogeneous, with the
+/// powers `self.x_pows` and `self.x_inv_pows` and the products `self.p`, and with the values of
+/// kernels in their form where `$forms` ([`outer_add`]). Without it, homogeneous only, with no test
+/// of the flag (the prover's passes of a statement without kernels, [`ProverPass`]).
+macro_rules! outer_operations {
+    ($forms:expr) => {
         #[inline(always)]
         fn add(&self, a: Val<Self::L>, b: Val<Self::L>) -> Val<Self::L> {
-            Val {
-                v: a.v.add(b.v),
-                deg: a.deg.max(b.deg),
+            if $forms {
+                outer_add(&self.x_pows, &self.x_inv_pows, self.p, a, b)
+            } else {
+                homogeneous_add(&self.x_pows, self.p, a, b)
             }
         }
 
         #[inline(always)]
         fn mul(&self, a: Val<Self::L>, b: Val<Self::L>) -> Val<Self::L> {
-            Val {
-                v: a.v.mul_with(b.v, self.p),
-                deg: a.deg + b.deg,
+            if $forms {
+                outer_mul(&self.x_pows, &self.x_inv_pows, self.p, a, b)
+            } else {
+                Val {
+                    v: a.v.mul_with(b.v, self.p),
+                    deg: a.deg + b.deg,
+                }
             }
         }
 
@@ -808,6 +1136,88 @@ macro_rules! dehomogenized {
 
         #[inline(always)]
         fn not(&self, a: Val<Self::L>) -> Val<Self::L> {
+            let v = if $forms && a.is_dehom() {
+                a.v.plus(1)
+            } else {
+                a.v.add(self.x_pows[a.deg as usize])
+            };
+            Val { v, deg: a.deg }
+        }
+
+        #[inline(always)]
+        fn lift(&self, a: Val<Self::L>, deg: u32) -> Val<Self::L> {
+            debug_assert!(deg >= a.degree());
+            if $forms && a.is_dehom() {
+                Val {
+                    v: a.v,
+                    deg: deg | DEHOM,
+                }
+            } else if deg == a.deg {
+                a
+            } else {
+                Val {
+                    v: a.v.mul_with(self.x_pows[(deg - a.deg) as usize], self.p),
+                    deg,
+                }
+            }
+        }
+
+        /// The constant dehomogenized, without a product: for a kernel ([`Eval::kernel_input`]).
+        /// Homogeneous only, [`Eval::lift`] of [`Eval::constant`].
+        #[inline(always)]
+        fn lifted_constant(&self, c: Gf128, deg: u32) -> Val<Self::L> {
+            if $forms {
+                Val {
+                    v: Self::L::splat(c),
+                    deg: if deg > 0 { deg | DEHOM } else { 0 },
+                }
+            } else {
+                self.lift(self.constant(c), deg)
+            }
+        }
+    };
+}
+
+/// The operations of a kernel in a pass of `prove` or `verify`: dehomogenized, with the inverse
+/// powers `self.x_inv_pows` and the products `self.p`. A sum keeps the larger degree with its flag.
+macro_rules! kernel_operations {
+    () => {
+        #[inline(always)]
+        fn add(&self, a: Val<Self::L>, b: Val<Self::L>) -> Val<Self::L> {
+            debug_assert!(
+                dehomogenized(&a) && dehomogenized(&b),
+                "a value of the caller"
+            );
+            Val {
+                v: a.v.add(b.v),
+                deg: a.deg.max(b.deg),
+            }
+        }
+
+        #[inline(always)]
+        fn mul(&self, a: Val<Self::L>, b: Val<Self::L>) -> Val<Self::L> {
+            debug_assert!(
+                dehomogenized(&a) && dehomogenized(&b),
+                "a value of the caller"
+            );
+            Val {
+                v: a.v.mul_with(b.v, self.p),
+                deg: (a.degree() + b.degree()) | DEHOM,
+            }
+        }
+
+        #[inline(always)]
+        fn scale(&self, a: Val<Self::L>, c: Gf128) -> Val<Self::L> {
+            debug_assert!(dehomogenized(&a), "a value of the caller");
+            Val {
+                v: a.v.scale_with(c, self.p),
+                deg: a.deg,
+            }
+        }
+
+        #[inline(always)]
+        fn not(&self, a: Val<Self::L>) -> Val<Self::L> {
+            debug_assert!(dehomogenized(&a), "a value of the caller");
             Val {
                 v: a.v.plus(1),
                 deg: a.deg,
@@ -816,14 +1226,39 @@ macro_rules! dehomogenized {
 
         #[inline(always)]
         fn lift(&self, a: Val<Self::L>, deg: u32) -> Val<Self::L> {
-            debug_assert!(deg >= a.deg);
-            Val { v: a.v, deg }
+            debug_assert!(deg >= a.degree());
+            debug_assert!(dehomogenized(&a), "a value of the caller");
+            Val {
+                v: a.v,
+                deg: deg | DEHOM,
+            }
         }
 
-        /// `k` compiled with the instructions of the products `self.p`
+        /// `v` dehomogenized: divided by $`x^e`$ where it is homogeneous of degree $`e \ge 1`$.
+        #[inline(always)]
+        fn kernel_input(&self, v: Val<Self::L>) -> Val<Self::L> {
+            if dehomogenized(&v) {
+                v
+            } else {
+                Val {
+                    v: v.v.mul_with(self.x_inv_pows[v.deg as usize], self.p),
+                    deg: v.deg | DEHOM,
+                }
+            }
+        }
+
+        #[inline(always)]
+        fn lifted_constant(&self, c: Gf128, deg: u32) -> Val<Self::L> {
+            Val {
+                v: Self::L::splat(c),
+                deg: deg | DEHOM,
+            }
+        }
+
+        /// `k` with this evaluator, compiled with the instructions of the products
         /// ([`Products::run_kernel`]).
         #[inline(always)]
-        fn run_kernel<K: Kernel<Self>>(&mut self, k: K) -> K::Output
+        fn run_kernel<K: Kernel<Self::L>>(&mut self, k: K) -> K::Output
         where
             Self: Sized,
         {
@@ -833,7 +1268,8 @@ macro_rules! dehomogenized {
     };
 }
 
-/// [`CheckEval`] with the products `p`.
+/// [`CheckEval`] with the products `p`: at $`X = 1`$ both forms of a value are the same, so this
+/// evaluator has one.
 pub(crate) struct CheckPass<'a, P: Products> {
     w: &'a [u8],
     degree: u32,
@@ -841,6 +1277,8 @@ pub(crate) struct CheckPass<'a, P: Products> {
     count: usize,
     failed: Mask,
     leading: usize,
+    /// Whether a kernel ran ([`Eval::run_kernel`]).
+    kernels: bool,
     p: P,
 }
 
@@ -854,6 +1292,7 @@ impl<'a, P: Products> CheckPass<'a, P> {
             count: 0,
             failed: Mask::FALSE,
             leading: 0,
+            kernels: false,
             p,
         }
     }
@@ -861,6 +1300,13 @@ impl<'a, P: Products> CheckPass<'a, P> {
     /// The index of the first constraint that the witness violates, if any.
     pub(crate) fn first_failure(&self) -> Option<usize> {
         self.failed.declassify().then_some(self.leading)
+    }
+
+    /// Whether the constraints ran a kernel, as voleith's gadgets do: the prover's passes then
+    /// hold the values of kernels dehomogenized ([`ProverPass`]). It depends on the code of the
+    /// statement, not on the witness.
+    pub(crate) fn ran_kernels(&self) -> bool {
+        self.kernels
     }
 }
 
@@ -871,6 +1317,15 @@ impl<P: Products> Eval for CheckPass<'_, P> {
     fn bit(&self, i: usize) -> Val<Gf128> {
         Val {
             v: Gf128::from_bit((self.w[i / 8] >> (i % 8)) & 1),
+            deg: 1,
+        }
+    }
+
+    /// The embedded byte, without a product.
+    #[inline(always)]
+    fn byte(&self, start: usize) -> Val<Gf128> {
+        Val {
+            v: byte_term(&BETA, self.w, start),
             deg: 1,
         }
     }
@@ -902,7 +1357,51 @@ impl<P: Products> Eval for CheckPass<'_, P> {
         }
     }
 
-    dehomogenized!();
+    #[inline(always)]
+    fn add(&self, a: Val<Gf128>, b: Val<Gf128>) -> Val<Gf128> {
+        Val {
+            v: a.v + b.v,
+            deg: a.deg.max(b.deg),
+        }
+    }
+
+    #[inline(always)]
+    fn mul(&self, a: Val<Gf128>, b: Val<Gf128>) -> Val<Gf128> {
+        Val {
+            v: self.p.mul(a.v, b.v),
+            deg: a.deg + b.deg,
+        }
+    }
+
+    #[inline(always)]
+    fn scale(&self, a: Val<Gf128>, c: Gf128) -> Val<Gf128> {
+        Val {
+            v: self.p.mul(a.v, c),
+            deg: a.deg,
+        }
+    }
+
+    #[inline(always)]
+    fn not(&self, a: Val<Gf128>) -> Val<Gf128> {
+        Val {
+            v: a.v + Gf128::ONE,
+            deg: a.deg,
+        }
+    }
+
+    #[inline(always)]
+    fn lift(&self, a: Val<Gf128>, deg: u32) -> Val<Gf128> {
+        debug_assert!(deg >= a.deg);
+        Val { v: a.v, deg }
+    }
+
+    /// `k` compiled with the instructions of the products `self.p` ([`Products::run_kernel`]).
+    #[inline(always)]
+    fn run_kernel<K: Kernel<Gf128>>(&mut self, k: K) -> K::Output {
+        self.kernels = true;
+        let p = self.p;
+        p.run_kernel(k, self)
+    }
 }
 
 impl<P: Products> Drop for CheckPass<'_, P> {
@@ -914,13 +1413,22 @@ impl<P: Products> Drop for CheckPass<'_, P> {
     }
 }
 
-/// The prover's evaluation at the points of `x` (one per lane, none of them zero), dehomogenized,
-/// with the products `p`: [`ProverEval`] with $`v_i + w_i x`$ divided by $`x`$.
-pub(crate) struct ProverPass<'a, L: LanesWith, P: Products> {
+/// The prover's evaluation at the points of `x` (one per lane, none of them zero), with the
+/// products `p`, for a statement's code: [`ProverEval`] with the values of kernels dehomogenized
+/// ([`ProverKernel`], the notes above). Without `FORMS`, the statement's values are homogeneous
+/// only, with no test of the flag of their form: for a statement whose plain check runs no kernel
+/// (the notes above).
+pub(crate) struct ProverPass<'a, L: LanesWith, P: Products, const FORMS: bool> {
     v: &'a [Gf128],
     w: &'a [u8],
+    x: L,
     x_inv: L,
-    x_d: L,
+    /// $`x^0, \dots, x^d`$.
+    x_pows: Vec<L>,
+    /// $`x^0, \dots, x^{-d}`$.
+    x_inv_pows: Vec<L>,
+    /// $`\beta^b x`$ for the bits of a committed byte ([`Eval::byte`]).
+    beta_x: [L; 8],
     degree: u32,
     ones: Vec<L>,
     hashers: Vec<ZkHasher>,
@@ -928,7 +1436,7 @@ pub(crate) struct ProverPass<'a, L: LanesWith, P: Products> {
     p: P,
 }
 
-impl<'a, L: LanesWith, P: Products> ProverPass<'a, L, P> {
+impl<'a, L: LanesWith, P: Products, const FORMS: bool> ProverPass<'a, L, P, FORMS> {
     /// The evaluation at `x` of the tags `v` of the witness `w`.
     ///
     /// # Panics
@@ -965,12 +1473,14 @@ impl<'a, L: LanesWith, P: Products> ProverPass<'a, L, P> {
                 .all(|i| x.get(i) != Gf128::ZERO && p.mul(x.get(i), x_inv.get(i)) == Gf128::ONE),
             "a point of the prover is zero, or an inverse is not its inverse"
         );
-        let x_d = L::from_lanes(|i| (0..degree).fold(Gf128::ONE, |acc, _| p.mul(acc, x.get(i))));
         Self {
             v,
             w,
+            x,
             x_inv,
-            x_d,
+            x_pows: powers_with(x, degree, p),
+            x_inv_pows: powers_with(x_inv, degree, p),
+            beta_x: core::array::from_fn(|b| x.scale_with(BETA[b], p)),
             degree,
             ones: vec![L::splat(Gf128::ONE); degree as usize + 1],
             hashers: vec![hasher; L::N],
@@ -979,40 +1489,46 @@ impl<'a, L: LanesWith, P: Products> ProverPass<'a, L, P> {
         }
     }
 
-    /// The hashes of the constraints at each point (their linear parts), the held hashes times
-    /// $`x^d`$, in a buffer wiped on drop.
+    /// The hashes of the constraints at each point (their linear parts), in a buffer wiped on
+    /// drop.
     pub(crate) fn hashes(&self) -> Secret<Vec<Gf128>> {
-        Secret::new(
-            self.hashers
-                .iter()
-                .enumerate()
-                .map(|(lane, h)| self.p.mul(h.linear_with(self.p), self.x_d.get(lane)))
-                .collect(),
-        )
+        Secret::new(self.hashers.iter().map(|h| h.linear_with(self.p)).collect())
     }
 }
 
-impl<L: LanesWith, P: Products> Drop for ProverPass<'_, L, P> {
+impl<L: LanesWith, P: Products, const FORMS: bool> Drop for ProverPass<'_, L, P, FORMS> {
     /// Wipes the hashers, which have absorbed evaluations of the constraints on the witness, with
-    /// the constants beside them, so that nothing that the evaluation allocated goes back to the
-    /// allocator with data in it (`tests/wipe.rs`). The pool wipes itself.
+    /// the powers and constants beside them, so that nothing that the evaluation allocated goes
+    /// back to the allocator with data in it (`tests/wipe.rs`). The pool wipes itself.
     fn drop(&mut self) {
         if cfg!(feature = "zeroize") {
             side_channel_toolkit::wipe::wipe_vec(&mut self.hashers);
+            side_channel_toolkit::wipe::wipe_vec(&mut self.x_pows);
+            side_channel_toolkit::wipe::wipe_vec(&mut self.x_inv_pows);
             side_channel_toolkit::wipe::wipe_vec(&mut self.ones);
         }
     }
 }
 
-impl<L: LanesWith, P: Products> Eval for ProverPass<'_, L, P> {
+impl<L: LanesWith, P: Products, const FORMS: bool> Eval for ProverPass<'_, L, P, FORMS> {
     type L = L;
 
     #[inline(always)]
     fn bit(&self, i: usize) -> Val<L> {
-        // w_i + v_i·x⁻¹, without a branch on the witness bit
-        let bit = x_if_bit(Gf128::ONE, self.w[i / 8], i % 8);
+        // v_i + w_i·x, without a branch on the witness bit
         Val {
-            v: self.x_inv.scale_with(self.v[i], self.p).plus(bit.0),
+            v: x_if_bit(self.x, self.w[i / 8], i % 8).plus(self.v[i].0),
+            deg: 1,
+        }
+    }
+
+    /// $`\sum_b \beta^b v_b + x \sum_b \beta^b w_b`$: the witness part without a product, from
+    /// the $`\beta^b x`$ of the pass.
+    #[inline(always)]
+    fn byte(&self, start: usize) -> Val<L> {
+        Val {
+            v: byte_term(&self.beta_x, self.w, start)
+                .plus(embed_tags(&self.v[start..start + 8], self.p).0),
             deg: 1,
         }
     }
@@ -1023,17 +1539,134 @@ impl<L: LanesWith, P: Products> Eval for ProverPass<'_, L, P> {
 
     #[inline(always)]
     fn x_powers(&self) -> &[L] {
-        &self.ones
+        &self.x_pows
     }
 
     #[inline(always)]
     fn constrain_zero(&mut self, a: Val<L>) {
         debug_assert!(
-            a.deg <= self.degree,
+            a.degree() <= self.degree,
             "a constraint of degree {} > {}",
-            a.deg,
+            a.degree(),
             self.degree
         );
+        let v = if FORMS {
+            outer_constraint(&self.x_pows, self.p, self.degree, a)
+        } else {
+            homogeneous_constraint(&self.x_pows, self.p, self.degree, a)
+        };
+        for (lane, h) in self.hashers.iter_mut().enumerate() {
+            h.update_with(v.get(lane), self.p);
+        }
+    }
+
+    fn take_vals(&self, n: usize) -> Vec<Val<L>> {
+        self.pool.take(n)
+    }
+
+    fn give_vals(&self, v: Vec<Val<L>>) {
+        self.pool.give(v);
+    }
+
+    /// `k` with [`ProverKernel`], the hashes at its scale meanwhile. Without `FORMS`, the values that
+    /// it gives back are then made homogeneous, one product each, so that the kernel's code is
+    /// compiled once for both.
+    #[inline(always)]
+    fn run_kernel<K: Kernel<L>>(&mut self, k: K) -> K::Output {
+        let (p, d) = (self.p, self.degree as usize);
+        for (lane, h) in self.hashers.iter_mut().enumerate() {
+            h.scale_with(self.x_inv_pows[d].get(lane), p);
+        }
+        let mut kernel = ProverKernel {
+            v: self.v,
+            w: self.w,
+            x_inv: self.x_inv,
+            x_inv_pows: &self.x_inv_pows,
+            ones: &self.ones,
+            degree: self.degree,
+            hashers: &mut self.hashers,
+            pool: &self.pool,
+            p,
+        };
+        let mut out = p.run_kernel(k, &mut kernel);
+        for (lane, h) in self.hashers.iter_mut().enumerate() {
+            h.scale_with(self.x_pows[d].get(lane), p);
+        }
+        if !FORMS {
+            for v in out.values_mut() {
+                if v.is_dehom() {
+                    let e = v.degree();
+                    *v = Val {
+                        v: v.v.mul_with(self.x_pows[e as usize], p),
+                        deg: e,
+                    };
+                }
+            }
+        }
+        out
+    }
+
+    outer_operations!(FORMS);
+}
+
+/// [`ProverPass`] for a kernel: dehomogenized, bit `i` is $`w_i + v_i x^{-1}`$. It holds copies of
+/// what its loops read, rather than a reference to the pass.
+pub(crate) struct ProverKernel<'s, L: LanesWith, P: Products> {
+    v: &'s [Gf128],
+    w: &'s [u8],
+    x_inv: L,
+    x_inv_pows: &'s [L],
+    ones: &'s [L],
+    degree: u32,
+    hashers: &'s mut [ZkHasher],
+    pool: &'s Pool<L>,
+    p: P,
+}
+
+impl<L: LanesWith, P: Products> Eval for ProverKernel<'_, L, P> {
+    type L = L;
+
+    #[inline(always)]
+    fn bit(&self, i: usize) -> Val<L> {
+        // w_i + v_i·x⁻¹, without a branch on the witness bit
+        let bit = x_if_bit(Gf128::ONE, self.w[i / 8], i % 8);
+        Val {
+            v: self.x_inv.scale_with(self.v[i], self.p).plus(bit.0),
+            deg: 1 | DEHOM,
+        }
+    }
+
+    /// $`\sum_b \beta^b w_b + x^{-1} \sum_b \beta^b v_b`$: one product at each point.
+    #[inline(always)]
+    fn byte(&self, start: usize) -> Val<L> {
+        let tags = embed_tags(&self.v[start..start + 8], self.p);
+        Val {
+            v: self
+                .x_inv
+                .scale_with(tags, self.p)
+                .plus(byte_term(&BETA, self.w, start).0),
+            deg: 1 | DEHOM,
+        }
+    }
+
+    fn degree(&self) -> u32 {
+        self.degree
+    }
+
+    #[inline(always)]
+    fn x_powers(&self) -> &[L] {
+        self.ones
+    }
+
+    #[inline(always)]
+    fn constrain_zero(&mut self, a: Val<L>) {
+        debug_assert!(
+            a.degree() <= self.degree,
+            "a constraint of degree {} > {}",
+            a.degree(),
+            self.degree
+        );
+        debug_assert!(dehomogenized(&a), "a value of the caller");
         for (lane, h) in self.hashers.iter_mut().enumerate() {
             h.update_with(a.v.get(lane), self.p);
         }
@@ -1047,7 +1680,7 @@ impl<L: LanesWith, P: Products> Eval for ProverPass<'_, L, P> {
         self.pool.give(v);
     }
 
-    dehomogenized!();
+    kernel_operations!();
 }
 
 /// The inverses of the nonzero elements `xs` with one inversion and $`3(n - 1)`$ products
@@ -1076,12 +1709,15 @@ pub(crate) fn batch_inverse<P: Products>(xs: &[Gf128], p: P) -> Vec<Gf128> {
     out
 }
 
-/// The verifier's evaluation at $`\Delta \ne 0`$, dehomogenized, with the products `p`:
-/// [`VerifierEval`] with bit `i` $`q_i \Delta^{-1}`$.
+/// The verifier's evaluation at $`\Delta \ne 0`$ with the products `p`, for a statement's code:
+/// [`VerifierEval`] with the values of kernels dehomogenized ([`VerifierKernel`]).
 pub(crate) struct VerifierPass<'a, P: Products> {
     q: &'a [Gf128],
     delta_inv: Gf128,
-    delta_d: Gf128,
+    /// $`\Delta^0, \dots, \Delta^d`$.
+    x_pows: Vec<Gf128>,
+    /// $`\Delta^0, \dots, \Delta^{-d}`$.
+    x_inv_pows: Vec<Gf128>,
     degree: u32,
     ones: Vec<Gf128>,
     hasher: ZkHasher,
@@ -1097,20 +1733,24 @@ impl<'a, P: Products> VerifierPass<'a, P> {
         hasher: ZkHasher,
         p: P,
     ) -> Option<Self> {
-        (delta != Gf128::ZERO).then(|| Self {
-            q,
-            delta_inv: delta.inv(),
-            delta_d: (0..degree).fold(Gf128::ONE, |acc, _| p.mul(acc, delta)),
-            degree,
-            ones: vec![Gf128::ONE; degree as usize + 1],
-            hasher,
-            p,
+        (delta != Gf128::ZERO).then(|| {
+            let delta_inv = delta.inv();
+            Self {
+                q,
+                delta_inv,
+                x_pows: powers_with(delta, degree, p),
+                x_inv_pows: powers_with(delta_inv, degree, p),
+                degree,
+                ones: vec![Gf128::ONE; degree as usize + 1],
+                hasher,
+                p,
+            }
         })
     }
 
-    /// The hash of the constraints so far (its linear part): the held hash times $`\Delta^d`$.
+    /// The hash of the constraints so far (its linear part).
     pub(crate) fn hash(&self) -> Gf128 {
-        self.p.mul(self.hasher.linear_with(self.p), self.delta_d)
+        self.hasher.linear_with(self.p)
     }
 }
 
@@ -1120,7 +1760,16 @@ impl<P: Products> Eval for VerifierPass<'_, P> {
     #[inline(always)]
     fn bit(&self, i: usize) -> Val<Gf128> {
         Val {
-            v: self.p.mul(self.q[i], self.delta_inv),
+            v: self.q[i],
+            deg: 1,
+        }
+    }
+
+    /// $`\sum_b \beta^b q_b`$.
+    #[inline(always)]
+    fn byte(&self, start: usize) -> Val<Gf128> {
+        Val {
+            v: embed_tags(&self.q[start..start + 8], self.p),
             deg: 1,
         }
     }
@@ -1131,21 +1780,100 @@ impl<P: Products> Eval for VerifierPass<'_, P> {
 
     #[inline(always)]
     fn x_powers(&self) -> &[Gf128] {
-        &self.ones
+        &self.x_pows
     }
 
     #[inline(always)]
     fn constrain_zero(&mut self, a: Val<Gf128>) {
         debug_assert!(
-            a.deg <= self.degree,
+            a.degree() <= self.degree,
             "a constraint of degree {} > {}",
-            a.deg,
+            a.degree(),
             self.degree
         );
+        let v = outer_constraint(&self.x_pows, self.p, self.degree, a);
+        self.hasher.update_with(v, self.p);
+    }
+
+    /// `k` with [`VerifierKernel`], the hash at its scale meanwhile.
+    #[inline(always)]
+    fn run_kernel<K: Kernel<Gf128>>(&mut self, k: K) -> K::Output {
+        let (p, d) = (self.p, self.degree as usize);
+        self.hasher.scale_with(self.x_inv_pows[d], p);
+        let mut kernel = VerifierKernel {
+            q: self.q,
+            delta_inv: self.delta_inv,
+            x_inv_pows: &self.x_inv_pows,
+            ones: &self.ones,
+            degree: self.degree,
+            hasher: &mut self.hasher,
+            p,
+        };
+        let out = p.run_kernel(k, &mut kernel);
+        self.hasher.scale_with(self.x_pows[d], p);
+        out
+    }
+
+    outer_operations!(true);
+}
+
+/// [`VerifierPass`] for a kernel: dehomogenized, bit `i` is $`q_i \Delta^{-1}`$, with copies of
+/// what its loops read, as [`ProverKernel`].
+pub(crate) struct VerifierKernel<'s, P: Products> {
+    q: &'s [Gf128],
+    delta_inv: Gf128,
+    x_inv_pows: &'s [Gf128],
+    ones: &'s [Gf128],
+    degree: u32,
+    hasher: &'s mut ZkHasher,
+    p: P,
+}
+
+impl<P: Products> Eval for VerifierKernel<'_, P> {
+    type L = Gf128;
+
+    #[inline(always)]
+    fn bit(&self, i: usize) -> Val<Gf128> {
+        Val {
+            v: self.p.mul(self.q[i], self.delta_inv),
+            deg: 1 | DEHOM,
+        }
+    }
+
+    /// $`\Delta^{-1} \sum_b \beta^b q_b`$.
+    #[inline(always)]
+    fn byte(&self, start: usize) -> Val<Gf128> {
+        Val {
+            v: self.p.mul(
+                embed_tags(&self.q[start..start + 8], self.p),
+                self.delta_inv,
+            ),
+            deg: 1 | DEHOM,
+        }
+    }
+
+    fn degree(&self) -> u32 {
+        self.degree
+    }
+
+    #[inline(always)]
+    fn x_powers(&self) -> &[Gf128] {
+        self.ones
+    }
+
+    #[inline(always)]
+    fn constrain_zero(&mut self, a: Val<Gf128>) {
+        debug_assert!(
+            a.degree() <= self.degree,
+            "a constraint of degree {} > {}",
+            a.degree(),
+            self.degree
+        );
+        debug_assert!(dehomogenized(&a), "a value of the caller");
         self.hasher.update_with(a.v, self.p);
     }
 
-    dehomogenized!();
+    kernel_operations!();
 }
 
 #[cfg(test)]
@@ -1292,9 +2020,94 @@ mod tests {
         }
     }
 
-    /// The evaluators of `prove` and `verify` (dehomogenized, with the products of a backend) give
-    /// what the homogeneous ones give: the prover's hashes at four nonzero points and at one, the
-    /// verifier's hash at Δ, and the plain check's verdict.
+    /// A kernel that takes three values of its caller and makes values of degrees 0 to 4 from them
+    /// and from committed bits and a byte, with a constraint of its own. In the evaluators of
+    /// `prove` and `verify` it runs dehomogenized.
+    struct Mix<'a, L> {
+        inputs: &'a [Val<L>],
+    }
+
+    impl<L: Lanes> Kernel<L> for Mix<'_, L> {
+        type Output = Vec<Val<L>>;
+        fn run<E: Eval<L = L>>(self, e: &mut E) -> Vec<Val<L>> {
+            let inputs: Vec<Val<L>> = self.inputs.iter().map(|&v| e.kernel_input(v)).collect();
+            let (a, b) = (e.bit(4), e.byte(8));
+            let mut out = e.take_vals(8);
+            out.push(e.constant(Gf128(3)));
+            out.push(a);
+            out.push(e.add(b, e.not(a)));
+            out.push(e.mul(e.not(a), inputs[0]));
+            out.push(e.lift(e.add(inputs[1], e.bit(5)), 3));
+            out.push(e.mul(e.mul(a, b), e.lifted_constant(Gf128(6), 2)));
+            out.push(e.add(inputs[2], e.constant(Gf128(7))));
+            e.constrain_zero(e.add(e.mul(a, inputs[1]), b));
+            out
+        }
+    }
+
+    /// The values of a kernel with a statement's own in every combination of forms, degrees and
+    /// order, and passed to a second kernel.
+    struct Mixed;
+
+    impl Statement for Mixed {
+        type Prepared = ();
+        fn witness_bits(&self) -> usize {
+            24
+        }
+        fn degree(&self) -> usize {
+            9
+        }
+        fn write_public(&self, _: &mut Vec<u8>) {}
+        fn prepare(&self, _: &[u8; ZK_HASH_SEED_BYTES]) {}
+        fn constraints<E: Eval>(&self, _: &(), e: &mut E) {
+            let (a, b, c) = (e.bit(0), e.bit(1), e.bit(2));
+            let ab = e.mul(a, b);
+            let c3 = e.lift(c, 3);
+            let out = e.run_kernel(Mix {
+                inputs: &[a, ab, c3],
+            });
+            // the degrees, whatever the form of the values
+            let degrees: Vec<u32> = out.iter().map(Val::degree).collect();
+            assert_eq!(degrees, [0, 1, 1, 2, 3, 4, 3]);
+            let own = [
+                e.constant(Gf128(11)),
+                a,
+                e.not(b),
+                ab,
+                c3,
+                e.byte(16),
+                e.lift(e.constant(Gf128(13)), 2),
+                e.lifted_constant(Gf128(17), 2),
+            ];
+            for &o in &out {
+                for &h in &own {
+                    e.constrain_zero(e.add(o, h));
+                    e.constrain_zero(e.add(h, o));
+                    e.constrain_zero(e.mul(o, h));
+                    e.constrain_zero(e.mul(h, o));
+                }
+                e.constrain_zero(e.not(o));
+                e.constrain_zero(e.scale(o, Gf128(0x55)));
+                e.constrain_zero(e.lift(o, 9));
+                e.constrain_zero(e.add(e.lift(o, 5), ab));
+            }
+            e.constrain_zero(e.add(out[1], out[4]));
+            e.constrain_zero(e.mul(out[3], out[5]));
+            let again = e.run_kernel(Mix {
+                inputs: &[out[1], out[3], out[4]],
+            });
+            for &o in &again {
+                e.constrain_zero(e.add(o, c));
+            }
+            e.give_vals(again);
+            e.give_vals(out);
+        }
+    }
+
+    /// The evaluators of `prove` and `verify` (a statement's code homogeneous, kernels
+    /// dehomogenized, with the products of a backend) give what the homogeneous ones give: the
+    /// prover's hashes at four nonzero points and at one, the verifier's hash at Δ, and the plain
+    /// check's verdict.
     struct Agree<'a, S: Statement<Prepared = ()>> {
         st: &'a S,
         w: &'a [u8],
@@ -1310,15 +2123,31 @@ mod tests {
             let x = L4([Gf128(1), Gf128(2), Gf128(7), Gf128(0x1234_5678)]);
             let mut old = ProverEval::new(self.v, self.w, x, d, self.key.start());
             self.st.constraints(&(), &mut old);
-            let mut new = ProverPass::new(self.v, self.w, x, d, self.key.start(), p);
+            let mut new = ProverPass::<_, _, true>::new(self.v, self.w, x, d, self.key.start(), p);
             self.st.constraints(&(), &mut new);
             assert_eq!(*old.hashes(), *new.hashes(), "four points");
+            let mut plain =
+                ProverPass::<_, _, false>::new(self.v, self.w, x, d, self.key.start(), p);
+            self.st.constraints(&(), &mut plain);
+            assert_eq!(
+                *old.hashes(),
+                *plain.hashes(),
+                "four points, homogeneous only"
+            );
             let x = Gf128(9);
             let mut old = ProverEval::new(self.v, self.w, x, d, self.key.start());
             self.st.constraints(&(), &mut old);
-            let mut new = ProverPass::new(self.v, self.w, x, d, self.key.start(), p);
+            let mut new = ProverPass::<_, _, true>::new(self.v, self.w, x, d, self.key.start(), p);
             self.st.constraints(&(), &mut new);
             assert_eq!(*old.hashes(), *new.hashes(), "one point");
+            let mut plain =
+                ProverPass::<_, _, false>::new(self.v, self.w, x, d, self.key.start(), p);
+            self.st.constraints(&(), &mut plain);
+            assert_eq!(
+                *old.hashes(),
+                *plain.hashes(),
+                "one point, homogeneous only"
+            );
             let mut old = VerifierEval::new(self.v, self.delta, d, self.key.start());
             self.st.constraints(&(), &mut old);
             let mut new = VerifierPass::new(self.v, self.delta, d, self.key.start(), p)
@@ -1332,6 +2161,26 @@ mod tests {
             self.st.constraints(&(), &mut new);
             assert_eq!(old.first_failure(), new.first_failure(), "plain check");
         }
+    }
+
+    /// The plain check finds whether a statement runs kernels.
+    #[test]
+    fn the_plain_check_finds_kernels() {
+        struct Finds;
+        impl crate::field::WithProducts for Finds {
+            type Output = ();
+            fn run<P: Products>(self, p: P) {
+                let w = [0x5au8; 3];
+                let mut check = CheckPass::new(&w, Small.degree() as u32, p);
+                Small.constraints(&(), &mut check);
+                assert!(!check.ran_kernels(), "a statement without gadgets");
+                let mut check = CheckPass::new(&w, Mixed.degree() as u32, p);
+                Mixed.constraints(&(), &mut check);
+                assert!(check.ran_kernels(), "a statement with kernels");
+            }
+        }
+        crate::field::WithProducts::run(Finds, crate::field::PortableProducts);
+        crate::field::with_products(Finds);
     }
 
     #[test]
@@ -1378,6 +2227,22 @@ mod tests {
         crate::field::with_products(Agree {
             st: &Permutation16,
             w: &perm_w,
+            v: &tags,
+            delta,
+            key,
+        });
+        let mixed_w: Vec<u8> = (0..3).map(|_| next() as u8).collect();
+        let mixed = Agree {
+            st: &Mixed,
+            w: &mixed_w,
+            v: &tags,
+            delta,
+            key,
+        };
+        crate::field::WithProducts::run(mixed, crate::field::PortableProducts);
+        crate::field::with_products(Agree {
+            st: &Mixed,
+            w: &mixed_w,
             v: &tags,
             delta,
             key,

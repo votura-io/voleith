@@ -6,8 +6,8 @@ checked, what the checks found and where they stop.
 
 ## What the prover does with secrets
 
-* It builds the values of the witness bits with side-channel-toolkit's `ct::Mask`, without
-  branches (`cs::x_if_bit`).
+* It builds the values of the witness bits and bytes with side-channel-toolkit's `ct::Mask`,
+  without branches (`cs::x_if_bit`, `cs::byte_term`).
 * Its other work on the witness is XOR, Keccak without tables, and products in GF(2¹²⁸):
   * PMULL on AArch64, whose timing Arm guarantees for all data under its DIT setting. `prove` sets
     DIT where the processor has it, with the feature `constant-time`.
@@ -44,8 +44,8 @@ division that depends on a secret. It reads:
 
 * the products of each backend, four products in one call, and VPCLMULQDQ on x86-64
 * the absorption of `ZKHash`, `VOLEHash`, and `LeafHash` of a leaf and of an instance's leaves
-* the term of a committed bit, as the public evaluator and the passes of `prove` make it, and the
-  search of the plain check
+* the terms of a committed bit and of a committed byte, as the public evaluator and the passes of
+  `prove` make them, and the search of the plain check
 * rounds of Keccak
 * AES: eight nodes of the tree, four leaves, a key schedule, and a stream of 2857 bytes
 
@@ -56,18 +56,19 @@ multiply. CI runs it on x86-64 and arm64 Linux and on macOS, which Memcheck cann
 ## Timing
 
 `examples/timing_screen.rs` runs dudect's test (side-channel-toolkit's `timing`) on the same
-kernels, AES among them, and on the prover's passes and the plain check that `prove` runs. Each test times a fixed secret
-against random ones and flags beyond |t| = 4.5. Each target has a control, which gives both classes
-the same input and must pass, and a power by square and multiply is a leak that must show. A test
-that flags is repeated once with another seed, and fails only if the repeat flags too.
+kernels, AES among them, and on the prover's passes and the plain check that `prove` runs. Each
+test times a fixed secret against random ones and flags beyond |t| = 4.5. Each target has a
+control, which gives both classes the same input and must pass, and a power by square and
+multiply is a leak that must show. A test that flags is repeated once with another seed, and
+fails only if the repeat flags too.
 
-On 2026-12-06, for voleith 0.1.4 with side-channel-toolkit 0.1.7, with 100,000 measurements per
-test, every test behaved as expected and none needed a repeat:
+On 2026-12-07, for voleith 0.1.4 with side-channel-toolkit 0.1.7, with 100,000 measurements per
+test, every one of the 30 tests behaved as expected and none needed a repeat:
 
 | machine | largest \|t\|, clean | largest \|t\|, controls | the leak |
 |---|---|---|---|
-| AMD EPYC (Zen 3), one run | 2.48 | 3.48 | 9,463 |
-| Apple M4, two runs with DIT set and one without | 3.05 | 4.19 | 3,904 to 5,196 |
+| AMD EPYC (Zen 3), one run | 3.49 | 2.52 | 9,617 |
+| Apple M4, two runs with DIT set and one without | 2.87 | 3.48 | 2,044 to 5,733 |
 
 A screen that finds nothing shows that no leak was larger than what its runs could detect, not that
 there is none.
@@ -105,7 +106,7 @@ With the feature `zeroize`, the secrets of a proof are wiped when they are dropp
 * the vectors of values that the prover's evaluators and the plain check hand out and get back
 * the sponges of the random oracles, and the key schedules of AES
 
-After a proof, `prove` overwrites 16 KiB of stack below its frame, about twice what a proof of the
+After a proof, `prove` overwrites 16 KiB of stack below its frame, 1.7 times what a proof of the
 test statements uses. Round keys that the AES kernels make as they go may stay there otherwise.
 Your statement's constraint code runs inside the proof and counts toward that depth.
 `Layout::write_witness` writes the witness of the SHAKE256 gadget without a copy on the heap, and
@@ -125,8 +126,8 @@ How the wiping is checked:
   them, free nothing with data in it, a gadget output that a statement drops is seen, and the VOLE
   commitment frees no secret and wipes `u`, the rows of `V` and the keys of the nodes when it is
   dropped.
-* `examples/stack_depth.rs` measures the stack that a proof uses: at most 9,064 bytes on x86-64
-  Linux and 8,280 on AArch64 macOS (rustc 1.100, 2026-12-06). It also checks that nothing is left
+* `examples/stack_depth.rs` measures the stack that a proof uses: at most 9,640 bytes on x86-64
+  Linux and 8,888 on AArch64 macOS (rustc 1.100, 2026-12-07). It also checks that nothing is left
   in the 16 KiB that `prove` overwrites. CI runs it on x86-64 and arm64 Linux and on macOS.
 
 ## Limits

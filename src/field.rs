@@ -566,7 +566,7 @@ pub(crate) trait Products: Copy {
     /// Runs `k` with `e` compiled with this backend's instructions where they are detected at run
     /// time, so that the products of `k` inline (`cs::Eval::run_kernel`). A plain call where the
     /// target has them, and for the portable products.
-    fn run_kernel<E: Eval, K: Kernel<E>>(self, k: K, e: &mut E) -> K::Output;
+    fn run_kernel<E: Eval, K: Kernel<E::L>>(self, k: K, e: &mut E) -> K::Output;
 }
 
 /// The portable carry-less multiplication.
@@ -575,7 +575,7 @@ pub(crate) struct PortableProducts;
 
 impl Products for PortableProducts {
     #[inline(always)]
-    fn run_kernel<E: Eval, K: Kernel<E>>(self, k: K, e: &mut E) -> K::Output {
+    fn run_kernel<E: Eval, K: Kernel<E::L>>(self, k: K, e: &mut E) -> K::Output {
         k.run(e)
     }
     #[inline(always)]
@@ -600,7 +600,7 @@ pub(crate) struct PmullProducts(arm::Token);
 #[cfg(target_arch = "aarch64")]
 impl Products for PmullProducts {
     #[inline(always)]
-    fn run_kernel<E: Eval, K: Kernel<E>>(self, k: K, e: &mut E) -> K::Output {
+    fn run_kernel<E: Eval, K: Kernel<E::L>>(self, k: K, e: &mut E) -> K::Output {
         if COMPILED_IN {
             return k.run(e);
         }
@@ -632,7 +632,7 @@ pub(crate) struct PclmulProducts(x86::Token);
 #[cfg(target_arch = "x86_64")]
 impl Products for PclmulProducts {
     #[inline(always)]
-    fn run_kernel<E: Eval, K: Kernel<E>>(self, k: K, e: &mut E) -> K::Output {
+    fn run_kernel<E: Eval, K: Kernel<E::L>>(self, k: K, e: &mut E) -> K::Output {
         if COMPILED_IN {
             return k.run(e);
         }
@@ -663,7 +663,7 @@ pub(crate) struct VpclmulProducts(x86::Token, x86::WideToken);
 #[cfg(target_arch = "x86_64")]
 impl Products for VpclmulProducts {
     #[inline(always)]
-    fn run_kernel<E: Eval, K: Kernel<E>>(self, k: K, e: &mut E) -> K::Output {
+    fn run_kernel<E: Eval, K: Kernel<E::L>>(self, k: K, e: &mut E) -> K::Output {
         if COMPILED_IN && cfg!(all(target_feature = "vpclmulqdq", target_feature = "avx2")) {
             return k.run(e);
         }
@@ -947,7 +947,7 @@ mod arm {
 
     /// [`super::Products::run_kernel`]: `k` with `e`, compiled with `aes` (PMULL).
     #[inline(always)]
-    pub(super) fn run_kernel<E: super::Eval, K: super::Kernel<E>>(
+    pub(super) fn run_kernel<E: super::Eval, K: super::Kernel<E::L>>(
         _: Token,
         k: K,
         e: &mut E,
@@ -957,7 +957,7 @@ mod arm {
     }
 
     #[target_feature(enable = "aes")]
-    fn run_kernel_tf<E: super::Eval, K: super::Kernel<E>>(k: K, e: &mut E) -> K::Output {
+    fn run_kernel_tf<E: super::Eval, K: super::Kernel<E::L>>(k: K, e: &mut E) -> K::Output {
         k.run(e)
     }
 }
@@ -1120,7 +1120,7 @@ mod x86 {
 
     /// [`super::Products::run_kernel`]: `k` with `e`, compiled with PCLMULQDQ.
     #[inline(always)]
-    pub(super) fn run_kernel<E: super::Eval, K: super::Kernel<E>>(
+    pub(super) fn run_kernel<E: super::Eval, K: super::Kernel<E::L>>(
         _: Token,
         k: K,
         e: &mut E,
@@ -1130,13 +1130,13 @@ mod x86 {
     }
 
     #[target_feature(enable = "pclmulqdq")]
-    fn run_kernel_tf<E: super::Eval, K: super::Kernel<E>>(k: K, e: &mut E) -> K::Output {
+    fn run_kernel_tf<E: super::Eval, K: super::Kernel<E::L>>(k: K, e: &mut E) -> K::Output {
         k.run(e)
     }
 
     /// [`super::Products::run_kernel`] with VPCLMULQDQ and AVX2 as well.
     #[inline(always)]
-    pub(super) fn run_kernel_wide<E: super::Eval, K: super::Kernel<E>>(
+    pub(super) fn run_kernel_wide<E: super::Eval, K: super::Kernel<E::L>>(
         _: Token,
         _: WideToken,
         k: K,
@@ -1147,7 +1147,7 @@ mod x86 {
     }
 
     #[target_feature(enable = "pclmulqdq,avx2,vpclmulqdq")]
-    fn run_kernel_wide_tf<E: super::Eval, K: super::Kernel<E>>(k: K, e: &mut E) -> K::Output {
+    fn run_kernel_wide_tf<E: super::Eval, K: super::Kernel<E::L>>(k: K, e: &mut E) -> K::Output {
         k.run(e)
     }
 

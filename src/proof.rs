@@ -42,7 +42,10 @@ use side_channel_toolkit::wipe::Secret;
 
 use crate::{
     bavc::{self, LeafCommitment, Seed},
-    cs::{CheckPass, L4, ProverPass, Statement, VerifierEval, VerifierPass, batch_inverse},
+    cs::{
+        CheckPass, Eval, Kernel, L4, Lanes, ProverPass, Statement, VerifierEval, VerifierPass,
+        batch_inverse,
+    },
     field::{self, Gf128, Products, WithProducts},
     oracle::{Hasher, Oracle},
     profile::{LAMBDA, LAMBDA_BYTES, Profile},
@@ -248,6 +251,22 @@ pub fn plain_check<S: Statement>(
     prepared: &S::Prepared,
     witness: &[u8],
 ) -> Option<usize> {
+    plain_check_and_kernels(statement, prepared, witness).0
+}
+
+/// Whether the plain check of [`prove`] runs a kernel, as voleith's gadgets do, which chooses the
+/// evaluator of the prover's passes ([`prover_hashes`]). Public for the tests of wiping and for
+/// benchmarks, not part of the API.
+#[doc(hidden)]
+pub fn runs_kernels<S: Statement>(statement: &S, prepared: &S::Prepared, witness: &[u8]) -> bool {
+    plain_check_and_kernels(statement, prepared, witness).1
+}
+
+fn plain_check_and_kernels<S: Statement>(
+    statement: &S,
+    prepared: &S::Prepared,
+    witness: &[u8],
+) -> (Option<usize>, bool) {
     field::with_products(PlainCheck {
         statement,
         prepared,
@@ -257,8 +276,8 @@ pub fn plain_check<S: Statement>(
 }
 
 /// The prover's hashes of the constraints at the points $`1, \dots, d`$, for the tags `tags` of
-/// the witness bits: the passes of [`prove`]. Public for the tests of wiping and for benchmarks,
-/// not part of the API.
+/// the witness bits: the passes of [`prove`], for a statement that runs kernels or not
+/// ([`runs_kernels`]). Public for the tests of wiping and for benchmarks, not part of the API.
 #[doc(hidden)]
 pub fn prover_hashes<S: Statement>(
     statement: &S,
@@ -266,6 +285,7 @@ pub fn prover_hashes<S: Statement>(
     tags: &[Gf128],
     witness: &[u8],
     key: &ZkHashKey,
+    kernels: bool,
 ) -> Secret<Vec<Gf128>> {
     field::with_products(ProverPasses {
         statement,
@@ -274,6 +294,7 @@ pub fn prover_hashes<S: Statement>(
         witness,
         degree: statement.degree(),
         key,
+        kernels,
     })
 }
 
@@ -297,8 +318,26 @@ pub fn verifier_hash<S: Statement>(
     })
 }
 
+/// A statement's constraints as one kernel, which a pass of [`prove`] or [`verify`] runs compiled
+/// with the instructions of its products where these are detected at run time
+/// (`Products::run_kernel`, not `Eval::run_kernel`, which would run them in a kernel's form): a
+/// statement whose `constraints` is `#[inline(always)]` then has its products inline. Others call
+/// them.
+struct Constraints<'a, S: Statement> {
+    statement: &'a S,
+    prepared: &'a S::Prepared,
+}
+
+impl<S: Statement, L: Lanes> Kernel<L> for Constraints<'_, S> {
+    type Output = ();
+    #[inline(always)]
+    fn run<E: Eval<L = L>>(self, e: &mut E) {
+        self.statement.constraints(self.prepared, e);
+    }
+}
+
 /// The plain check of `witness` ([`CheckPass`]): the index of the first constraint that it
-/// violates, if any.
+/// violates, if any, and whether a kernel ran.
 struct PlainCheck<'a, S: Statement> {
     statement: &'a S,
     prepared: &'a S::Prepared,
@@ -306,17 +345,27 @@ struct PlainCheck<'a, S: Statement> {
     degree: usize,
 }
 
+impl<'a, S: Statement> PlainCheck<'a, S> {
+    fn constraints(&self) -> Constraints<'a, S> {
+        Constraints {
+            statement: self.statement,
+            prepared: self.prepared,
+        }
+    }
+}
+
 impl<S: Statement> WithProducts for PlainCheck<'_, S> {
-    type Output = Option<usize>;
-    fn run<P: Products>(self, p: P) -> Option<usize> {
+    type Output = (Option<usize>, bool);
+    fn run<P: Products>(self, p: P) -> (Option<usize>, bool) {
         let mut check = CheckPass::new(self.witness, self.degree as u32, p);
-        self.statement.constraints(self.prepared, &mut check);
-        check.first_failure()
+        p.run_kernel(self.constraints(), &mut check);
+        (check.first_failure(), check.ran_kernels())
     }
 }
 
 /// The prover's hashes of the constraints at the points $`1, \dots, d`$ ([`ProverPass`]): four
-/// points per pass, the remainder one per pass.
+/// points per pass, the remainder one per pass. With the values of kernels dehomogenized where the
+/// statement runs kernels, else homogeneous only.
 struct ProverPasses<'a, S: Statement> {
     statement: &'a S,
     prepared: &'a S::Prepared,
@@ -324,11 +373,31 @@ struct ProverPasses<'a, S: Statement> {
     witness: &'a [u8],
     degree: usize,
     key: &'a ZkHashKey,
+    kernels: bool,
+}
+
+impl<'a, S: Statement> ProverPasses<'a, S> {
+    fn constraints(&self) -> Constraints<'a, S> {
+        Constraints {
+            statement: self.statement,
+            prepared: self.prepared,
+        }
+    }
 }
 
 impl<S: Statement> WithProducts for ProverPasses<'_, S> {
     type Output = Secret<Vec<Gf128>>;
     fn run<P: Products>(self, p: P) -> Secret<Vec<Gf128>> {
+        if self.kernels {
+            self.passes::<P, true>(p)
+        } else {
+            self.passes::<P, false>(p)
+        }
+    }
+}
+
+impl<S: Statement> ProverPasses<'_, S> {
+    fn passes<P: Products, const FORMS: bool>(&self, p: P) -> Secret<Vec<Gf128>> {
         let d = self.degree;
         // the points and their inverses, with one inversion
         let mut points: Vec<Gf128> = (1..=d as u128).map(Gf128).collect();
@@ -338,7 +407,7 @@ impl<S: Statement> WithProducts for ProverPasses<'_, S> {
         for pass in 0..full {
             let x = L4(core::array::from_fn(|i| points[4 * pass + i]));
             let x_inv = L4(core::array::from_fn(|i| inverses[4 * pass + i]));
-            let mut eval = ProverPass::with_inverses(
+            let mut eval = ProverPass::<_, _, FORMS>::with_inverses(
                 self.tags,
                 self.witness,
                 x,
@@ -347,11 +416,11 @@ impl<S: Statement> WithProducts for ProverPasses<'_, S> {
                 self.key.start(),
                 p,
             );
-            self.statement.constraints(self.prepared, &mut eval);
+            p.run_kernel(self.constraints(), &mut eval);
             z.extend_from_slice(&eval.hashes());
         }
         for point in 4 * full..d {
-            let mut eval = ProverPass::with_inverses(
+            let mut eval = ProverPass::<_, _, FORMS>::with_inverses(
                 self.tags,
                 self.witness,
                 points[point],
@@ -360,7 +429,7 @@ impl<S: Statement> WithProducts for ProverPasses<'_, S> {
                 self.key.start(),
                 p,
             );
-            self.statement.constraints(self.prepared, &mut eval);
+            p.run_kernel(self.constraints(), &mut eval);
             z.extend_from_slice(&eval.hashes());
         }
         // public values, wiped so that nothing the prover allocated goes back with data in it
@@ -389,7 +458,13 @@ impl<S: Statement> WithProducts for VerifierPasses<'_, S> {
         let d = self.degree as u32;
         match VerifierPass::new(self.keys, self.delta, d, self.key.start(), p) {
             Some(mut eval) => {
-                self.statement.constraints(self.prepared, &mut eval);
+                p.run_kernel(
+                    Constraints {
+                        statement: self.statement,
+                        prepared: self.prepared,
+                    },
+                    &mut eval,
+                );
                 eval.hash()
             }
             None => {
@@ -453,13 +528,12 @@ pub fn prove<S: Statement, R: RngCore + CryptoRng + ?Sized>(
 
 /// The bytes of stack that [`prove`] overwrites after the proof: the round keys that the AES
 /// kernels of the tree and of the leaves made as they went, and the other copies of secrets that
-/// the prover's frames held (`side_channel_toolkit::wipe::wipe_stack`). About twice what a proof of
-/// the statements of the tests uses in an optimized build: at most 9,064 bytes on x86-64 Linux
-/// (rustc 1.100.0) and 8,280 on AArch64 macOS (rustc 1.100.1), measured on 2026-12-06 for 0.1.4 by
-/// `examples/stack_depth.rs`, which
-/// also checks that no byte with data is left in the wiped area after a proof. The code of a
-/// statement's constraints runs inside the proof and counts toward it. A larger wipe would only
-/// cost stack, which a thread that proves then needs.
+/// the prover's frames held (`side_channel_toolkit::wipe::wipe_stack`). 1.7 times what a proof of
+/// the statements of the tests uses in an optimized build: at most 9,640 bytes on x86-64 Linux
+/// (rustc 1.100.0) and 8,888 on AArch64 macOS (rustc 1.100.1), measured on 2026-12-07 for 0.1.4 by
+/// `examples/stack_depth.rs`, which also checks that no byte with data is left in the wiped area
+/// after a proof. The code of a statement's constraints runs inside the proof and counts toward it.
+/// A larger wipe would only cost stack, which a thread that proves then needs.
 const PROVER_STACK_WIPE: usize = 16 * 1024;
 
 /// [`prove`] without the checks of the witness: a cheating prover, for the tests that a proof of
@@ -498,11 +572,14 @@ fn prove_inner<S: Statement, R: RngCore + CryptoRng + ?Sized>(
         });
     }
     let mut trace = Trace::new("prove");
-    // the plain evaluation: refuse a witness that violates a constraint
+    // the plain evaluation: refuse a witness that violates a constraint. It also finds whether the
+    // statement runs kernels, which chooses the evaluator of the prover's passes (without the
+    // check, the one that serves every statement).
+    let mut kernels = true;
     if check {
         let zero_chall = [0u8; ZK_HASH_SEED_BYTES];
         let prepared = statement.prepare(&zero_chall);
-        let failure = field::with_products(PlainCheck {
+        let (failure, ran) = field::with_products(PlainCheck {
             statement,
             prepared: &prepared,
             witness,
@@ -511,6 +588,7 @@ fn prove_inner<S: Statement, R: RngCore + CryptoRng + ?Sized>(
         if let Some(index) = failure {
             return Err(Error::WitnessDoesNotSatisfy(index));
         }
+        kernels = ran;
     }
     let lhat = shape.lhat_bytes();
     let mut proof = vec![0u8; shape.proof_bytes()];
@@ -599,6 +677,7 @@ fn prove_inner<S: Statement, R: RngCore + CryptoRng + ?Sized>(
         witness,
         degree: d,
         key: &key,
+        kernels,
     });
     debug_assert_eq!(z.len(), d);
     trace.phase("constraints at d points");

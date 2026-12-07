@@ -10,63 +10,90 @@ Proofs are those of 0.1.3 and the versions before it byte for byte, pinned by
 
 ### Changed
 
-- The constraint passes of `prove` and `verify` hold their values dehomogenized. At a point
-  x ≠ 0, the homogeneous value of degree e of a constraint is xᵉ times its value at
-  yᵢ = wᵢ + vᵢ·x⁻¹, so a sum of values of different degrees, a NOT and a lift need no product,
-  and the hash of a pass is multiplied by x^d once, at the end. Keccak's χ makes one product per
-  bit instead of two, χ⁻¹ two instead of four, and a constraint none instead of one. The prover's
-  points are 1, …, d instead of 0, …, d − 1, which gives the same polynomial, with the inverses of
-  the points from one inversion per proof. The verifier falls back to the homogeneous evaluation
-  where Δ = 0. The public evaluators `ProverEval`, `VerifierEval` and `CheckEval` give what they
-  gave, and `CheckEval` no longer multiplies by one when it lifts a value.
+- The constraint passes of `prove` and `verify` evaluate the loops of voleith's gadgets
+  dehomogenized. At a point x ≠ 0, the homogeneous value of degree e of a constraint is xᵉ times
+  its value at yᵢ = wᵢ + vᵢ·x⁻¹, so a sum of values of different degrees, a NOT and a lift need no
+  product: Keccak's χ makes one product per bit instead of two, χ⁻¹ two instead of four, and a
+  constraint none instead of one. Reading a committed bit costs a product in that form, which the
+  homogeneous form reads for free, so a statement's own code stays homogeneous, where a chain of
+  products of the bits that it reads is cheaper. A gadget converts the values that it receives,
+  the values that it returns keep their form, flagged in their degree, and an operation that meets
+  both forms converts one operand with one product at most. The hash of the constraints is
+  multiplied by x⁻ᵈ when a gadget starts and by xᵈ when it ends. The plain check finds whether a
+  statement runs a gadget, and the prover's passes of a statement without gadgets skip the tests
+  of the flag, which cost them 5 % on an AMD EPYC. The prover's points are 1, …, d instead of
+  0, …, d − 1, which gives the same polynomial, with the inverses of the points from one inversion
+  per proof. The verifier falls back to the homogeneous evaluation where Δ = 0. The public
+  evaluators `ProverEval`, `VerifierEval` and `CheckEval` give what they gave, and `CheckEval` no
+  longer multiplies by one when it lifts a value.
+- A committed byte (`Eval::byte`) in the passes of `prove` and `verify`: its witness bits are
+  summed from masks, without a product, and its eight tags or keys combined with products of
+  single elements, two calls of four. The prover's value of a byte at its four points takes 8
+  products instead of 28 in a statement's code and 12 instead of 28 in the UOV equation, and the
+  plain check makes none instead of 7.
 - The products of the passes come from a backend chosen once per proof, without a detection per
   product where the instructions are detected at run time (x86-64, and AArch64 but on Apple's
-  targets). The SHAKE256 permutation and the UOV equation run as kernels compiled with that
-  backend's instructions, so their products inline (`Eval::run_kernel`, hidden). A statement's own
-  code reaches each product through one call, as before, without the detection.
+  targets). Each pass runs inside a function compiled with that backend's instructions, and so do
+  the SHAKE256 permutation and the UOV equation (`Eval::run_kernel`, hidden), whose products
+  inline. A statement's own code reaches each product through one call, as before, without the
+  detection, unless its `constraints` is `#[inline(always)]`: it is then compiled into the pass,
+  with its products inline. On an AMD EPYC that makes products of degree 16 prove 1.11 times as
+  fast, and products in GF(2⁸) 1.07 times.
 - The permutation's layers write by index into vectors that it takes once and reuses round after
   round. Pushing each value cost the prover's pass 20 % on an Apple M4, and loops through iterator
   adapters and closures kept their products as calls under the kernel on x86-64 (14 % of the
   prover's pass on an AMD EPYC).
 - The timing screen times the passes and the plain check that `prove` runs (the hidden
   `proof::prover_hashes` and `proof::plain_check`) instead of the public evaluators, the criterion
-  benchmarks `keccak/*` likewise, and the assembly checker reads the new term of a committed bit
-  (`voleith_probe_bit_term`).
+  benchmarks `keccak/*` likewise, and the assembly checker reads the new terms of a committed bit
+  and of a committed byte (`voleith_probe_bit_term`, `voleith_probe_byte_term`,
+  `voleith_probe_byte_term_one`), which the timing screen times too.
 - Time: on an AMD EPYC (Milan, Zen 3), one core of a shared virtual machine under load (load
-  average about 75), the median of 24 runs of the same harness built against 0.1.3 and 0.1.4 in
-  alternated order, each pair of runs with an environment of another size (rustc 1.100.0):
-  proving takes 7 % to 55 % less time (degree 16: 33 % under the small profile, 51 % to 55 % under
-  the fast one), verifying 3 % to 22 % less. The prover's passes at its 16 points run 2.70 times
-  as fast, the verifier's pass 2.14 times and the plain check 2.37 to 2.41 times. On an Apple M4
-  (rustc 1.100.1, the same method), in its own build, where the products inlined already, proving
-  takes 1 % to 17 % less time and verifying stays within 2 %, the passes 1.22 to 1.85 times as
-  fast. Built as for Linux AArch64, where the instructions are detected at run time, proving
-  takes 3 % to 39 % less and verifying 0 % to 15 % less, the passes 1.88 to 2.50 times as fast.
-  The other building blocks are unchanged within 2 %, but for the single-leaf `LeafHash`, whose
-  code 0.1.4 does not change: it has two modes per process on both machines (566 and 611 µs on
-  the EPYC, in both versions), and 0.1.4's process landed in the slower one more often (a median
-  7 % higher on the EPYC, 5 % on the M4 as for Linux AArch64).
-- A proof uses at most 9,064 bytes of stack on x86-64 Linux (rustc 1.100.0) and 8,280 on AArch64
+  average about 76), the median of 24 runs of the same harness built against 0.1.3 and 0.1.4 in
+  alternated order, each run with an environment of another size (rustc 1.100.0): proving a
+  SHAKE256 preimage or a UOV signature on a secret message takes 7 % to 55 % less time (degree 16:
+  33 % under the small profile, 51 % to 55 % under the fast one), verifying 3 % to 21 % less. The
+  prover's passes at its 16 points run 2.70 times as fast, the verifier's pass 2.03 times and the
+  plain check 2.38 to 2.44 times. On an Apple M4 (rustc 1.100.1, the same method), in its own
+  build, where the products inlined already, proving takes 2 % to 17 % less time and verifying 0 %
+  to 3 % less, the passes 1.21 to 1.83 times as fast. Built as for Linux AArch64, where the
+  instructions are detected at run time, proving takes 4 % to 38 % less and verifying 0 % to 14 %
+  less, the passes 1.84 to 2.48 times as fast. Statements that multiply bits and bytes in their
+  own code, outside the gadgets (the fast profile, 16 runs in the same way): products of degree
+  16 prove as fast as with 0.1.3 within 1 % on both machines (5.79 against 5.75 ms on the EPYC,
+  2.24 against 2.23 ms on the M4, 2 % faster as for Linux AArch64), and products in GF(2⁸) 4 % to
+  13 % faster, verification of both within 2 %. The other building blocks are unchanged within
+  2 %.
+- A proof uses at most 9,640 bytes of stack on x86-64 Linux (rustc 1.100.0) and 8,888 on AArch64
   macOS (rustc 1.100.1), against 8,936 and 8,216 with 0.1.3, inside the 16 KiB that `prove`
   overwrites, and leaves nothing there (`examples/stack_depth.rs`).
+- The binaries grow: a harness of three statements is 18 % larger on the M4 than with 0.1.3 (968
+  against 823 kB), since the prover's passes of a statement's code are compiled for both of its
+  evaluators.
 
 ### Added
 
-- Hidden from the documentation, not part of the API: `cs::Kernel` and `Eval::run_kernel`, for
-  the gadgets, and `proof::plain_check`, `proof::prover_hashes` and `proof::verifier_hash`, for the
-  tests of wiping, the timing screen and benchmarks.
-- A test that the evaluators of `prove` and `verify` agree with the public ones, on a small system
-  and on the SHAKE256 permutation of degree 16, at four points, at one, at Δ and in the plain
-  check, with the portable products and with this processor's. `tests/wipe.rs` watches the plain
-  check and the passes of `prove` too.
+- Hidden from the documentation, not part of the API: `cs::Kernel`, `cs::KernelOutput`,
+  `Eval::run_kernel`, `Eval::kernel_input` and `Eval::lifted_constant`, for the gadgets,
+  `cs::byte_term`, for the assembly checker and the timing screen, and `proof::plain_check`,
+  `proof::runs_kernels`, `proof::prover_hashes` and `proof::verifier_hash`, for the tests of
+  wiping, the timing screen and benchmarks.
+- A test that the evaluators of `prove` and `verify` agree with the public ones: on a small system,
+  on the SHAKE256 permutation of degree 16, and on a statement that mixes the values of a kernel
+  with its own in every combination of form, degree and order, for both of the prover's
+  evaluators, at four points, at one, at Δ and in the plain check, with the portable products and
+  with this processor's. A test that the plain check finds whether a statement runs a gadget.
+  `tests/wipe.rs` watches the plain check and the passes of `prove` too.
+- The criterion benchmarks `own-products/*`: the passes of `tests/common`'s `Products` of degree
+  16 and `ByteProducts`, statements with their own products.
 
 ### Fixed
 
 - In a build with the instructions compiled in on x86-64 (`-C target-cpu=native` on a processor
   with VPCLMULQDQ), the prover's four points ran as four single products instead of VPCLMULQDQ's
   kernel, since 0.1.3: on an AMD EPYC its passes took 1.23 times as long as in the default build.
-  They use the kernel now, and such a build proves 3 % to 11 % and verifies 8 % to 14 % faster than
-  the default one (three runs).
+  They use the kernel now, and such a build proves 2 % to 12 % and verifies 8 % to 14 % faster
+  than the default one.
 
 ## [0.1.3] - 2026-12-06
 

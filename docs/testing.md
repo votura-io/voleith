@@ -64,6 +64,11 @@ instructions of each runner and with the portable code.
   wrapping around
 * the transposition, the stream of the PRG, the batched `ZKHash` against its definition, the
   interpolation, and the three evaluators agreeing on a small system
+* the evaluators of `prove` and `verify` against the public ones, on a small system, on the
+  SHAKE256 permutation of degree 16, and on a statement that mixes the values of a gadget's kernel
+  with its own in every combination of form, degree and order, for both of the prover's
+  evaluators, with the portable products and with the processor's, and the plain check finding
+  whether a statement runs a gadget
 * two proofs of the same statement differ
 
 ## Not tested

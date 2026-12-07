@@ -35,7 +35,7 @@ use side_channel_toolkit::{
 };
 use voleith::{
     Gf128, Statement,
-    cs::{L4, fold_failure, x_if_bit},
+    cs::{L4, byte_term, fold_failure, x_if_bit},
     field, prg,
     uhash::{self, VoleHasher, ZkHashKey, leaf_hash},
 };
@@ -182,6 +182,32 @@ const TARGETS: &[Target] = &[
         },
     },
     Target {
+        name: "a committed byte's term at four points (cs::byte_term), secret byte",
+        kind: Kind::Clean,
+        run: |test, control| {
+            let c = |rng: &mut Rng| -> [L4; 8] {
+                core::array::from_fn(|_| L4(core::array::from_fn(|_| Gf128(u128_of(rng)))))
+            };
+            // the byte straddles two bytes of the witness, each in two shares
+            let fixed = move |rng: &mut Rng| {
+                let r = [rng.next_u64() as u8, rng.next_u64() as u8];
+                let s = [SECRET_BYTE, SECRET_BYTE.rotate_left(3)];
+                (([s[0] ^ r[0], s[1] ^ r[1]], r), c(rng))
+            };
+            let random = move |rng: &mut Rng| {
+                let s = [rng.next_u64() as u8, rng.next_u64() as u8];
+                let r = [rng.next_u64() as u8, rng.next_u64() as u8];
+                (([s[0] ^ r[0], s[1] ^ r[1]], r), c(rng))
+            };
+            expect(
+                test.run(fixed, draw(control, fixed, random), |((a, b), c)| {
+                    let w = [a[0] ^ b[0], a[1] ^ b[1]];
+                    let _ = black_box(byte_term(c, &w, 3));
+                }),
+            )
+        },
+    },
+    Target {
         name: "the plain check's fold, 8 values, all zero against some not",
         kind: Kind::Clean,
         run: |test, control| {
@@ -212,11 +238,20 @@ const TARGETS: &[Target] = &[
         run: |test, control| {
             let witness = products_witness();
             let key = ZkHashKey::new(&[0x33; 56]);
+            // the evaluator that `prove` chooses for the statement, which runs no kernel
+            let kernels = voleith::proof::runs_kernels(&PRODUCTS, &(), &witness);
             let fixed = |rng: &mut Rng| (witness, tags(rng));
             let random = |rng: &mut Rng| (bytes::<WITNESS_BYTES>(rng), tags(rng));
             // the passes that `prove` runs, with the products of this processor
             expect(test.run(fixed, draw(control, fixed, random), |(w, v)| {
-                let _ = black_box(voleith::proof::prover_hashes(&PRODUCTS, &(), v, w, &key));
+                let _ = black_box(voleith::proof::prover_hashes(
+                    &PRODUCTS,
+                    &(),
+                    v,
+                    w,
+                    &key,
+                    kernels,
+                ));
             }))
         },
     },

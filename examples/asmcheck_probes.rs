@@ -33,7 +33,7 @@
 use side_channel_toolkit::ct::Mask;
 use voleith::{
     Gf128,
-    cs::{L4, fold_failure, x_if_bit},
+    cs::{L4, byte_term, fold_failure, x_if_bit},
     field::Gf64,
     gadgets::keccak::{State, chi_inverse, round},
 };
@@ -107,6 +107,21 @@ pub extern "C" fn voleith_probe_bit_term(tags: &L4, byte: &u8, out: &mut L4) {
         Gf128(c.0 ^ bit),
         Gf128(d.0 ^ bit),
     ]);
+}
+
+/// A committed byte's term at four points (`cs::byte_term`), as the passes of `prove` make it for
+/// a statement's code: each of its eight witness bits masked onto a constant of the points, and
+/// the eight summed. The byte straddles two bytes of the witness.
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_byte_term(c: &[L4; 8], w: &[u8; 2], out: &mut L4) {
+    *out = byte_term(c, w, 3);
+}
+
+/// A committed byte's term at one point: the embedded witness byte of the plain check and of the
+/// kernels of `prove`.
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_byte_term_one(c: &[Gf128; 8], w: &[u8; 2], out: &mut Gf128) {
+    *out = byte_term(c, w, 3);
 }
 
 /// The plain check over eight constraint values: the constraints before the first that is not

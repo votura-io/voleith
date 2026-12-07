@@ -162,10 +162,14 @@ fn proof_passes<S: Statement>(st: &S, w: &[u8]) -> Freed {
     let prepared = st.prepare(&[7; 56]);
     let v = tags(st.witness_bits());
     let key = ZkHashKey::new(&[3; 56]);
+    // the evaluator that `prove` chooses for the statement
+    let kernels = voleith::proof::runs_kernels(st, &prepared, w);
     watch(|| {
         let failure = voleith::proof::plain_check(st, &prepared, w);
         assert_eq!(failure, None, "a satisfying witness");
-        drop(voleith::proof::prover_hashes(st, &prepared, &v, w, &key));
+        drop(voleith::proof::prover_hashes(
+            st, &prepared, &v, w, &key, kernels,
+        ));
     })
 }
 
