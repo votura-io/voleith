@@ -47,8 +47,9 @@ uov = { package = "quadric-uov", version = "0.2", default-features = false, feat
 # under Valgrind (`ctgrind`), the wiping of secrets (`wipe`), and the selections without a branch
 # on a secret (`ct`). 0.1.7 at least: its `wipe::wipe_stack_after` is inlined into `prove`, so that
 # the area wiped after a proof starts right below its frame, as `examples/stack_depth.rs` measures.
-# 0.1.6 runs `ct` on assembly on 32-bit Arm and RISC-V.
-side-channel-toolkit = { version = "0.1.7", default-features = false, features = ["std"] }
+# 0.1.6 runs `ct` on assembly on 32-bit Arm and RISC-V. 0.1.8 is the version tested: nothing that
+# voleith calls changed in it.
+side-channel-toolkit = { version = "0.1.8", default-features = false, features = ["std"] }
 
 [features]
 default = ["zeroize"]
@@ -69,7 +70,7 @@ zeroize = ["uov/zeroize", "shake/zeroize", "side-channel-toolkit/zeroize", "aes/
 # its default features, which would turn on its `zeroize` in the builds without voleith's. 0.1.7 at
 # least: its preparation of the inputs no longer biases a short target on Apple silicon with DIT
 # set (docs/side-channels.md).
-side-channel-toolkit = { version = "0.1.7", default-features = false, features = ["timing"] }
+side-channel-toolkit = { version = "0.1.8", default-features = false, features = ["timing"] }
 rand = { version = "0.10", features = ["std", "std_rng"] }
 serde_json = "1"
 sha2 = "0.11"

@@ -62,6 +62,12 @@ with additions.
 - Dependencies: `keccak` 0.2, the crate whose permutation `shake` runs, is a dependency with its
   feature `parallel` rather than a dependency of the tests only. It adds `hybrid-array`, which
   `digest` brings already, so the build gains no crate.
+- side-channel-toolkit 0.1.8 at least, from 0.1.7. Nothing that voleith calls changed in it, and
+  proofs take the same time within 1 % (the EPYC, 24 alternated runs). CI runs its assembly
+  checker 0.1.8 rather than 0.1.5. That version follows a call through the global offset table of
+  a shared library into the library's own functions, keeps a public word that AArch64's `stp`
+  stores next to a secret one public, and no longer takes the test of a public low byte of an
+  x86-64 register for a branch on a secret. The probes pass as before.
 
 ### Added
 
