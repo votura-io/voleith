@@ -37,7 +37,6 @@ feature, pinned by `tests/pinned_proofs.rs`. The API of 0.2.1 holds, with additi
   With the feature `parallel` the commitment needs them while the witness is checked.
 - `bavc::reconstruct` returns `None` when it is given other than one hidden commitment and one
   index per instance, which a proof's encoding always gives.
-
 - `VOLEHash` multiplies two blocks per instruction with VPCLMULQDQ on x86-64 where the processor
   has it and AVX2, in batches of eight blocks as before. On an AMD EPYC (Zen 3) PCLMULQDQ and
   VPCLMULQDQ both take one instruction every two cycles and four cycles of latency (measured on its
