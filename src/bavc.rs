@@ -150,24 +150,37 @@ pub fn commit(profile: &Profile, r: &Seed, iv: &Iv) -> Commitment {
     let mut com_hasher = Hasher::new(Oracle::H1);
     let mut seeds = Vec::with_capacity(l);
     let mut coms = Vec::with_capacity(l);
-    for (i, uhash_i) in uhash.iter().enumerate() {
-        let tweak = (i + l - 1) as u32;
-        let first = seeds.len();
-        debug_assert!(profile.leaves_of(i).is_multiple_of(LEAVES));
-        for j in (0..profile.leaves_of(i)).step_by(LEAVES) {
-            let leaf_keys: [Seed; LEAVES] =
-                core::array::from_fn(|k| keys[profile.pos_in_tree(i, j + k)]);
-            for blocks in &leaf_blocks(&leaf_keys, iv, tweak) {
-                let (sd, rest) = split_leaf(blocks);
-                seeds.push(sd);
-                // the 48 bytes that LeafHash adds to its product, which becomes the commitment
-                // below (the vector has its capacity, so the secret moves nowhere else)
-                coms.push(rest);
+    // the instances group by group, each group's H1 once its leaves are committed, while they are
+    // in the cache
+    let mut i = 0;
+    while i < profile.tau() {
+        let count = group_len(profile, i);
+        for inst in i..i + count {
+            let tweak = (inst + l - 1) as u32;
+            let first = seeds.len();
+            debug_assert!(profile.leaves_of(inst).is_multiple_of(LEAVES));
+            for j in (0..profile.leaves_of(inst)).step_by(LEAVES) {
+                let leaf_keys: [Seed; LEAVES] =
+                    core::array::from_fn(|k| keys[profile.pos_in_tree(inst, j + k)]);
+                for blocks in &leaf_blocks(&leaf_keys, iv, tweak) {
+                    let (sd, rest) = split_leaf(blocks);
+                    seeds.push(sd);
+                    // the 48 bytes that LeafHash adds to its product, which becomes the
+                    // commitment below (the vector has its capacity, so the secret moves nowhere
+                    // else)
+                    coms.push(rest);
+                }
             }
+            leaf_hashes(&uhash[inst], &seeds[first..], &mut coms[first..]);
         }
-        leaf_hashes(uhash_i, &seeds[first..], &mut coms[first..]);
+        let msgs: [&[u8]; 4] = core::array::from_fn(|k| {
+            let inst = i + k.min(count - 1);
+            let start = profile.leaf_offset(inst);
+            coms[start..start + profile.leaves_of(inst)].as_flattened()
+        });
+        group_hashes(&msgs[..count], |h| com_hasher.update(h));
+        i += count;
     }
-    instance_hashes(profile, &coms, |h| com_hasher.update(h));
     Commitment {
         com: com_hasher.finish_array(),
         decom: Decommitment { keys, coms },
@@ -175,33 +188,24 @@ pub fn commit(profile: &Profile, r: &Seed, iv: &Iv) -> Commitment {
     }
 }
 
-/// H1 of the leaf commitments of each instance, `coms` holding the leaves in the order of the
-/// instances, given to `each` in that order: up to four instances with the same number of leaves
-/// at once, as many as the processor hashes in step (`sponge`). The groups stay on the stack, so
-/// that the commitment frees no other block (`tests/wipe.rs`).
-fn instance_hashes(
-    profile: &Profile,
-    coms: &[LeafCommitment],
-    mut each: impl FnMut(&[u8; 2 * LAMBDA_BYTES]),
-) {
-    let tau = profile.tau();
-    let leaves = |i: usize| {
-        let start = profile.leaf_offset(i);
-        coms[start..start + profile.leaves_of(i)].as_flattened()
-    };
-    let mut i = 0;
-    while i < tau {
-        let n = profile.leaves_of(i);
-        let count = (i..tau.min(i + 4))
-            .take_while(|&j| profile.leaves_of(j) == n)
-            .count();
-        let msgs: [&[u8]; 4] = core::array::from_fn(|k| leaves(i + k.min(count - 1)));
-        let mut out = [[0u8; 2 * LAMBDA_BYTES]; 4];
-        crate::sponge::hash_many(&msgs[..count], Oracle::H1 as u8, &mut out[..count]);
-        for h in &out[..count] {
-            each(h);
-        }
-        i += count;
+/// The number of instances from instance `i` whose leaf commitments H1 hashes at once: up to four
+/// with the same number of leaves as instance `i`, as many as the processor hashes in step
+/// (`sponge`).
+fn group_len(profile: &Profile, i: usize) -> usize {
+    let n = profile.leaves_of(i);
+    (i..profile.tau().min(i + 4))
+        .take_while(|&j| profile.leaves_of(j) == n)
+        .count()
+}
+
+/// H1 of each of `msgs`, the leaf commitments of the instances of a group, given to `each` in
+/// order. The hashes stay on the stack, so that the commitment frees no other block
+/// (`tests/wipe.rs`).
+fn group_hashes(msgs: &[&[u8]], mut each: impl FnMut(&[u8; 2 * LAMBDA_BYTES])) {
+    let mut out = [[0u8; 2 * LAMBDA_BYTES]; 4];
+    crate::sponge::hash_many(msgs, Oracle::H1 as u8, &mut out[..msgs.len()]);
+    for h in &out[..msgs.len()] {
+        each(h);
     }
 }
 
@@ -317,34 +321,45 @@ pub fn reconstruct(
         .max()
         .unwrap_or(0);
     let mut x0s = vec![[0u8; 16]; most];
-    // the commitments of all leaves, for H1 of several instances at once
-    let mut all_coms = vec![[0u8; 3 * LAMBDA_BYTES]; l];
-    for (i, uhash_i) in uhash.iter().enumerate() {
-        let tweak = (i + l - 1) as u32;
-        let n = profile.leaves_of(i);
-        let start = profile.leaf_offset(i);
-        let tree_coms = &mut all_coms[start..start + n];
-        debug_assert!(n.is_multiple_of(LEAVES));
-        for j in (0..n).step_by(LEAVES) {
-            // a hidden leaf's key is unknown (zero): its blocks are dropped
-            let alphas: [usize; LEAVES] = core::array::from_fn(|k| profile.pos_in_tree(i, j + k));
-            let leaf_keys = alphas.map(|alpha| keys[alpha]);
-            let leaves = leaf_blocks(&leaf_keys, iv, tweak);
-            for (k, (alpha, blocks)) in alphas.iter().zip(&leaves).enumerate() {
-                if marked[*alpha] {
-                    // its commitment comes with the opening, and a zero x0 keeps it as it is
-                    x0s[j + k] = [0; 16];
-                    tree_coms[j + k] = *hidden.next()?;
-                } else {
-                    let (sd, rest) = split_leaf(blocks);
-                    seeds.push(sd);
-                    x0s[j + k] = sd;
-                    tree_coms[j + k] = rest;
+    // the commitments of a group of up to four instances, for its H1 at once, reused from group to
+    // group: with those of all leaves at once (1 MiB under the small profile) the reconstruction
+    // took 1.10 times as long on an AMD EPYC (Zen 3), 13.4 against 12.2 ms with rows of 2857 bytes
+    // (`vole::reconstruct`, 12 alternated runs)
+    let mut group = vec![[0u8; 3 * LAMBDA_BYTES]; 4 * most];
+    let mut i = 0;
+    while i < profile.tau() {
+        let count = group_len(profile, i);
+        for (inst, tree_coms) in (i..i + count).zip(group.chunks_mut(most)) {
+            let tweak = (inst + l - 1) as u32;
+            let n = profile.leaves_of(inst);
+            debug_assert!(n.is_multiple_of(LEAVES));
+            for j in (0..n).step_by(LEAVES) {
+                // a hidden leaf's key is unknown (zero): its blocks are dropped
+                let alphas: [usize; LEAVES] =
+                    core::array::from_fn(|k| profile.pos_in_tree(inst, j + k));
+                let leaf_keys = alphas.map(|alpha| keys[alpha]);
+                let leaves = leaf_blocks(&leaf_keys, iv, tweak);
+                for (k, (alpha, blocks)) in alphas.iter().zip(&leaves).enumerate() {
+                    if marked[*alpha] {
+                        // its commitment comes with the opening, and a zero x0 keeps it as it is
+                        x0s[j + k] = [0; 16];
+                        tree_coms[j + k] = *hidden.next()?;
+                    } else {
+                        let (sd, rest) = split_leaf(blocks);
+                        seeds.push(sd);
+                        x0s[j + k] = sd;
+                        tree_coms[j + k] = rest;
+                    }
                 }
             }
+            leaf_hashes(&uhash[inst], &x0s[..n], &mut tree_coms[..n]);
         }
-        leaf_hashes(uhash_i, &x0s[..n], tree_coms);
+        let msgs: [&[u8]; 4] = core::array::from_fn(|k| {
+            let k = k.min(count - 1);
+            group[k * most..k * most + profile.leaves_of(i + k)].as_flattened()
+        });
+        group_hashes(&msgs[..count], |h| com_hasher.update(h));
+        i += count;
     }
-    instance_hashes(profile, &all_coms, |h| com_hasher.update(h));
     Some((com_hasher.finish_array(), seeds))
 }

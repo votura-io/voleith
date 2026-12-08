@@ -23,9 +23,9 @@ with additions.
 - SHAKE128 hashes several inputs in step where the processor allows it: four states in the
   registers of AVX2 on x86-64, two with the SHA3 instructions of AArch64 (`keccak`'s own
   permutation of two states), one at a time elsewhere. H1 hashes the leaf commitments of up to four
-  instances with the same number of leaves at once, in the commitment and in its reconstruction,
-  and the prover grinds `chall3` over as many counters at once, tried in order, so that it finds the
-  counter that it found one at a time.
+  instances with the same number of leaves at once, in the commitment and in its reconstruction, as
+  soon as their leaves are committed, and the prover grinds `chall3` over as many counters at once,
+  tried in order, so that it finds the counter that it found one at a time.
 - The grinding checks whether an opening keeps within `T_open` nodes in a buffer that it marks and
   clears, allocated once per proof, where it allocated one of 2L − 1 flags for each challenge whose
   last bits are zero. Under the small profile only 2.3 % of those open within `T_open` (simulated
@@ -33,9 +33,9 @@ with additions.
   them with their last bits zero.
 - The expansion of the leaves of an instance (`ConvertToVOLE`) runs in a function of its own, not
   inlined into the commitment, so that its frame (3.5 KiB on x86-64) lies beside the hashing of the
-  leaf commitments rather than above it. A proof uses at most 8,648 bytes of stack on x86-64 Linux
+  leaf commitments rather than above it. A proof uses at most 8,920 bytes of stack on x86-64 Linux
   (rustc 1.100.0) and 8,432 on AArch64 macOS (rustc 1.100.1), against 9,640 and 8,888 with 0.2.0,
-  inside the 16 KiB that `prove` overwrites, 1.9 times as much, and leaves nothing there
+  inside the 16 KiB that `prove` overwrites, 1.8 times as much, and leaves nothing there
   (`examples/stack_depth.rs`).
 - `--cfg voleith_portable` also turns off AVX2 on x86-64 for the transposition and SHAKE128.
 - Dependencies: `keccak` 0.2, the crate whose permutation `shake` runs, is a dependency with its
@@ -51,7 +51,7 @@ with additions.
   `vole::transpose_group`, for the assembly checker, the timing screen and the benchmarks.
 - The assembly checker reads the transposition of a group (`voleith_probe_transpose`) and, on
   x86-64, Keccak-f\[1600\] on four states with AVX2 (`voleith_probe_keccak_x4`). The timing screen
-  times both on secrets, the transposition of 128 rows and H1 of four inputs in step: 32 tests.
+  times both on secrets, the transposition of 128 rows and H1 of four inputs in step: 34 tests.
 - Tests of SHAKE128 of one to nine inputs at once against RustCrypto's, for every length up to 400
   bytes and longer, of the grinding trying its counters in order, with prefixes that end at every
   place of a block, and of the four states of AVX2 against `keccak`'s permutation. Tests of the

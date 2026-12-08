@@ -30,12 +30,12 @@ each it also checks the refusal of a false witness. Memcheck must report nothing
 
 CI runs it, with the features `constant-time` and `ctgrind`, on:
 
-| system | products | AES |
-|---|---|---|
-| x86-64 Linux | PCLMULQDQ | AES-NI (Valgrind has no VAES) |
-| arm64 Linux | PMULL | `AESE` and `AESMC` |
-| x86-64 and arm64 Linux | portable | the `aes` crate's software AES |
-| 32-bit x86 Linux | portable | the `aes` crate |
+| system | products | AES | SHAKE128 of several inputs |
+|---|---|---|---|
+| x86-64 Linux | PCLMULQDQ | AES-NI (Valgrind has no VAES) | four states with AVX2 |
+| arm64 Linux | PMULL | `AESE` and `AESMC` | `keccak`, one state at a time (Valgrind hides SHA3) |
+| x86-64 and arm64 Linux | portable | the `aes` crate's software AES | `keccak`, one state at a time |
+| 32-bit x86 Linux | portable | the `aes` crate | `keccak`, one state at a time |
 
 ## Constant time in the machine code
 
@@ -119,7 +119,7 @@ With the feature `zeroize`, the secrets of a proof are wiped when they are dropp
 * the sponges of the random oracles, those that hash several inputs at once among them, and the
   key schedules of AES
 
-After a proof, `prove` overwrites 16 KiB of stack below its frame, 1.9 times what a proof of the
+After a proof, `prove` overwrites 16 KiB of stack below its frame, 1.8 times what a proof of the
 test statements uses. Round keys that the AES kernels make as they go may stay there otherwise.
 Your statement's constraint code runs inside the proof and counts toward that depth.
 `Layout::write_witness` writes the witness of the SHAKE256 gadget without a copy on the heap, and
@@ -139,7 +139,7 @@ How the wiping is checked:
   them, free nothing with data in it, a gadget output that a statement drops is seen, and the VOLE
   commitment frees no secret and wipes `u`, the rows of `V` and the keys of the nodes when it is
   dropped.
-* `examples/stack_depth.rs` measures the stack that a proof uses: at most 8,648 bytes on x86-64
+* `examples/stack_depth.rs` measures the stack that a proof uses: at most 8,920 bytes on x86-64
   Linux and 8,432 on AArch64 macOS (rustc 1.100, 2026-12-08). It also checks that nothing is left
   in the 16 KiB that `prove` overwrites. CI runs it on x86-64 and arm64 Linux and on macOS.
 
@@ -154,7 +154,10 @@ How the wiping is checked:
 * The assembly checker does not read `uhash::ZkHasher` and `prg::Prg`, whose state passes
   through memory that it takes for secret. It reads their kernels. Nor does it read `keccak`'s
   permutation, which hashes the leaf commitments one or two at a time where AVX2 does not: a call
-  into another crate, which it does not follow. Memcheck checks those paths.
+  into another crate, which it does not follow. Memcheck checks the one at a time. Its permutation
+  of two states with the SHA3 instructions of AArch64, which the tests run on arm64 and the Apple
+  M4, Memcheck does not check, as Valgrind hides SHA3 from the program, and neither did it check
+  SHA3's permutation of one state in `shake` before. The timing screen times it.
 * The inspection of freed memory covers the prover's evaluators and the VOLE commitment, not a
   whole proof. The other secrets of a proof live in buffers that side-channel-toolkit's `wipe`
   wipes on drop.
