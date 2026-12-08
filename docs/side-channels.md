@@ -8,7 +8,8 @@ checked, what the checks found and where they stop.
 
 * It builds the values of the witness bits and bytes with side-channel-toolkit's `ct::Mask`,
   without branches (`cs::x_if_bit`, `cs::byte_term`).
-* Its other work on the witness is XOR, Keccak without tables, and products in GF(2¹²⁸):
+* Its other work on the witness is XOR, Keccak without tables, the transposition of the rows of
+  `V` by shifts and masks, and products in GF(2¹²⁸):
   * PMULL on AArch64, whose timing Arm guarantees for all data under its DIT setting. `prove` sets
     DIT where the processor has it, with the feature `constant-time`.
   * PCLMULQDQ on x86-64, which multiplies in registers.
@@ -44,9 +45,12 @@ division that depends on a secret. It reads:
 
 * the products of each backend, four products in one call, and VPCLMULQDQ on x86-64
 * the absorption of `ZKHash`, `VOLEHash`, and `LeafHash` of a leaf and of an instance's leaves
+* the transposition of a group of 256 bit positions of the rows, with AVX2 on x86-64
+* Keccak-f\[1600\] on four states with AVX2 on x86-64, as H1 hashes four instances' leaf
+  commitments at once
 * the terms of a committed bit and of a committed byte, as the public evaluator and the passes of
   `prove` make them, and the search of the plain check
-* rounds of Keccak
+* rounds of Keccak, as the SHAKE256 gadget computes them
 * AES: eight nodes of the tree, four leaves, a key schedule, and a stream of 2857 bytes
 
 It finds nothing in them. As a check that it would see a leak, it flags the two functions that are
@@ -112,9 +116,10 @@ With the feature `zeroize`, the secrets of a proof are wiped when they are dropp
 * the tags, the masks and the unmasked coefficients of the polynomial
 * the hashers of the evaluations
 * the vectors of values that the prover's evaluators and the plain check hand out and get back
-* the sponges of the random oracles, and the key schedules of AES
+* the sponges of the random oracles, those that hash several inputs at once among them, and the
+  key schedules of AES
 
-After a proof, `prove` overwrites 16 KiB of stack below its frame, 1.7 times what a proof of the
+After a proof, `prove` overwrites 16 KiB of stack below its frame, 1.9 times what a proof of the
 test statements uses. Round keys that the AES kernels make as they go may stay there otherwise.
 Your statement's constraint code runs inside the proof and counts toward that depth.
 `Layout::write_witness` writes the witness of the SHAKE256 gadget without a copy on the heap, and
@@ -134,8 +139,8 @@ How the wiping is checked:
   them, free nothing with data in it, a gadget output that a statement drops is seen, and the VOLE
   commitment frees no secret and wipes `u`, the rows of `V` and the keys of the nodes when it is
   dropped.
-* `examples/stack_depth.rs` measures the stack that a proof uses: at most 9,640 bytes on x86-64
-  Linux and 8,888 on AArch64 macOS (rustc 1.100, 2026-12-07). It also checks that nothing is left
+* `examples/stack_depth.rs` measures the stack that a proof uses: at most 8,648 bytes on x86-64
+  Linux and 8,432 on AArch64 macOS (rustc 1.100, 2026-12-08). It also checks that nothing is left
   in the 16 KiB that `prove` overwrites. CI runs it on x86-64 and arm64 Linux and on macOS.
 
 ## Limits
@@ -146,8 +151,10 @@ How the wiping is checked:
 * Memcheck runs on Linux only. On x86-64 the assembly checker reads the AES stream and the four
   products as they run with VAES and VPCLMULQDQ, not with AES-NI and PCLMULQDQ alone, so for those
   paths Memcheck is the check.
-* The assembly checker does not read the transposition, nor `uhash::ZkHasher` and `prg::Prg`,
-  whose state passes through memory that it takes for secret. It reads their kernels.
+* The assembly checker does not read `uhash::ZkHasher` and `prg::Prg`, whose state passes
+  through memory that it takes for secret. It reads their kernels. Nor does it read `keccak`'s
+  permutation, which hashes the leaf commitments one or two at a time where AVX2 does not: a call
+  into another crate, which it does not follow. Memcheck checks those paths.
 * The inspection of freed memory covers the prover's evaluators and the VOLE commitment, not a
   whole proof. The other secrets of a proof live in buffers that side-channel-toolkit's `wipe`
   wipes on drop.

@@ -112,6 +112,22 @@ instructions, so each of its products is a direct call, unless it is marked `#[i
 it is then compiled into the pass, with its products inline. Building with the instructions
 enabled, for instance with `-C target-cpu=native`, lets them inline everywhere.
 
+`VOLEHash` absorbs eight blocks of a row at a time in both of its hashes, the GF(2¹²⁸) one over the
+blocks and the GF(2⁶⁴) one over their words, with the powers of the keys made once per proof. Each
+batch accumulates its products unreduced and reduces once, so a block's products do not wait on
+the previous block's. One block at a time, the latency of the products bound it.
+
+The rows of the VOLE correlations become one field element per bit position in groups of 256
+positions: four blocks of 64 × 64 bits, each transposed by six rounds of exchanges between rows,
+the four blocks side by side in vector registers, with AVX2 on x86-64 where the processor has it.
+
+SHAKE128, the hash of the random oracles, runs several inputs in step where the processor allows
+it: four states in the registers of AVX2 on x86-64, two with the SHA3 instructions of AArch64
+(`keccak`'s own permutation of two states), one at a time elsewhere (`oracle::backend` names the
+choice). H1 hashes the leaf commitments of up to four instances with the same number of leaves at
+once, and the prover grinds `chall3` over as many counters at once, trying them in order, so that
+it finds the same counter as one at a time.
+
 The vector commitment expands eight nodes of its tree at a time and commits four leaves at a time,
 making their key schedules as their rounds run. The expansion of the leaves makes eight key
 schedules at a time and runs eight blocks of a stream at a time (sixteen with VAES). This keeps the
@@ -119,5 +135,6 @@ AES units busy instead of waiting on one key's chain of rounds.
 
 Two configuration flags help testing:
 
-* `--cfg voleith_portable` selects the portable product and the `aes` crate everywhere.
+* `--cfg voleith_portable` selects the portable product and the `aes` crate everywhere, and on
+  x86-64 the transposition and SHAKE128 without AVX2.
 * With `--cfg aes_backend="soft"` as well, the `aes` crate uses its software AES.

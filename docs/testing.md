@@ -57,12 +57,19 @@ instructions of each runner and with the portable code.
 * the field laws, and the embedding of GF(2⁸) as a ring homomorphism, on every pair
 * each instruction set that the processor has against the portable code: products, the four
   products of one call, VPCLMULQDQ where present, the absorption of `ZKHash`, the chains of
-  `VOLEHash`, and `LeafHash` of 0 to 17 leaves in one call and of each leaf alone. PCLMULQDQ is
-  also run as x86-64 code under Rosetta 2 on Apple silicon.
+  `VOLEHash` against Horner's rule one block at a time on rows of 0 to 400 bytes (up to three
+  batches of eight blocks, full or not) and longer, and `LeafHash` of 0 to 17 leaves in one call
+  and of each leaf alone. PCLMULQDQ is also run as x86-64 code under Rosetta 2 on Apple silicon.
+* SHAKE128 of several inputs at once against RustCrypto's, on one to nine inputs of every length
+  up to 400 bytes and longer, the grinding of `chall3` trying its counters in order with prefixes
+  that end at every place of a block, and on x86-64 the four states of AVX2 against `keccak`'s
+  permutation
 * AES on every backend of the processor against the `aes` crate and FIPS 197: the kernels of the
   tree and of the leaves, streams of every length up to 40 blocks and longer, and the counter
   wrapping around
-* the transposition, the stream of the PRG, the batched `ZKHash` against its definition, the
+* the transposition against its definition, from several starts, with rows shorter than a group
+  of 256 positions and longer, and on x86-64 compiled with AVX2 against without, the stream of the
+  PRG, the batched `ZKHash` against its definition, the
   interpolation, and the three evaluators agreeing on a small system
 * the evaluators of `prove` and `verify` against the public ones, on a small system, on the
   SHAKE256 permutation of degree 16, and on a statement that mixes the values of a gadget's kernel

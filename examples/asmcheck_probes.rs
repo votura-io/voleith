@@ -36,6 +36,7 @@ use voleith::{
     cs::{L4, byte_term, fold_failure, x_if_bit},
     field::Gf64,
     gadgets::keccak::{State, chi_inverse, round},
+    vole::transpose_group,
 };
 #[cfg(not(voleith_portable))]
 use voleith::{
@@ -180,6 +181,27 @@ pub unsafe extern "C" fn voleith_probe_leaf_hashes(
 #[unsafe(no_mangle)]
 pub extern "C" fn voleith_probe_vole_hash(h: &VoleHasher, x: &[u8; 1100], out: &mut [u8; 18]) {
     *out = h.hash(x);
+}
+
+/// The transposition of 128 secret rows of 32 bytes into the field elements of their 256 bit
+/// positions (`vole::transpose_group`), as the prover transposes the rows of V: with AVX2 on
+/// x86-64 when the build enables it.
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_transpose(
+    rows: &[u8; 4096],
+    scratch: &mut [[u64; 4]; 64],
+    out: &mut [Gf128; 256],
+) {
+    transpose_group(rows, 32, 0, scratch, out);
+}
+
+/// Keccak-f\[1600\] on four secret states with AVX2 (`oracle::f1600_x4`), as H1 hashes the leaf
+/// commitments of four instances at once: on x86-64, with AVX2 enabled. Elsewhere the states go to
+/// keccak's permutation, a call into another crate, which the checker does not follow.
+#[cfg(all(target_arch = "x86_64", not(voleith_portable)))]
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_keccak_x4(s: &mut [[u64; 4]; 25]) {
+    voleith::oracle::f1600_x4(s);
 }
 
 /// The children of eight nodes of the seed tree (`prg::node_blocks`): AES-128 of two counter blocks

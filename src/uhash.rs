@@ -3,7 +3,7 @@
 //! for the random linear combination of the constraints, and `LeafHash` for the leaf
 //! commitments of the vector commitment.
 
-use crate::field::{Gf64, Gf128, Products};
+use crate::field::{Gf64, Gf128, Products, VolePowers};
 
 /// The extra bits of the VOLE check ($`B`$).
 pub const B_BITS: usize = 16;
@@ -22,8 +22,8 @@ pub const ZK_HASH_SEED_BYTES: usize = 3 * 16 + 8;
 #[derive(Clone, Debug)]
 pub struct VoleHasher {
     r: [Gf128; 4],
-    s: Gf128,
-    t: Gf64,
+    /// The powers of $`s`$ and $`t`$ by which the chains absorb a batch of blocks.
+    powers: VolePowers,
 }
 
 impl VoleHasher {
@@ -31,8 +31,7 @@ impl VoleHasher {
     pub fn new(sd: &[u8; VOLE_HASH_SEED_BYTES]) -> Self {
         Self {
             r: core::array::from_fn(|i| Gf128::from_slice(&sd[16 * i..])),
-            s: Gf128::from_slice(&sd[64..]),
-            t: Gf64::from_slice(&sd[80..]),
+            powers: VolePowers::new(Gf128::from_slice(&sd[64..]), Gf64::from_slice(&sd[80..])),
         }
     }
 
@@ -41,7 +40,7 @@ impl VoleHasher {
     pub fn hash(&self, x: &[u8]) -> [u8; VOLE_HASH_BYTES] {
         let (x0, x1) = x.split_at(x.len() - VOLE_HASH_BYTES);
         // both chains over the whole of x0 in one call (`field::vole_hash`)
-        let (h0, h1) = crate::field::vole_hash(self.s, self.t, x0);
+        let (h0, h1) = crate::field::vole_hash(&self.powers, x0);
         let h1 = Gf128(h1.0 as u128);
         let h2 = self.r[0] * h0 + self.r[1] * h1;
         let h3 = self.r[2] * h0 + self.r[3] * h1;

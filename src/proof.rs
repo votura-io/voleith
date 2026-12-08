@@ -531,9 +531,9 @@ pub fn prove<S: Statement, R: CryptoRng + ?Sized>(
 
 /// The bytes of stack that [`prove`] overwrites after the proof: the round keys that the AES
 /// kernels of the tree and of the leaves made as they went, and the other copies of secrets that
-/// the prover's frames held (`side_channel_toolkit::wipe::wipe_stack`). 1.7 times what a proof of
-/// the statements of the tests uses in an optimized build: at most 9,640 bytes on x86-64 Linux
-/// (rustc 1.100.0) and 8,888 on AArch64 macOS (rustc 1.100.1), measured on 2026-12-07 for 0.2.0 by
+/// the prover's frames held (`side_channel_toolkit::wipe::wipe_stack`). 1.9 times what a proof of
+/// the statements of the tests uses in an optimized build: at most 8,648 bytes on x86-64 Linux
+/// (rustc 1.100.0) and 8,432 on AArch64 macOS (rustc 1.100.1), measured on 2026-12-08 for 0.2.1 by
 /// `examples/stack_depth.rs`, which also checks that no byte with data is left in the wiped area
 /// after a proof. The code of a statement's constraints runs inside the proof and counts toward it.
 /// A larger wipe would only cost stack, which a thread that proves then needs.
@@ -713,37 +713,39 @@ fn prove_inner<S: Statement, R: CryptoRng + ?Sized>(
     }
     proof[off_iv..off_ctr].copy_from_slice(&iv_pre);
 
-    // 5. chall3 by grinding, and the opening
+    // 5. chall3 by grinding, and the opening: H2^3(chall2, ã, ctr) for the counters from 0 up,
+    // several hashed at once and tried in order, until the last w_grind bits are zero and the
+    // opening keeps within T_open nodes
     trace.phase("interpolation, masks");
-    let mut h3_base = Hasher::new(Oracle::H2_3);
-    h3_base.update(&chall2);
-    for at in &a_tilde {
-        h3_base.update(&at.to_le_bytes());
-    }
-    for ctr in 0u32..=u32::MAX {
-        let mut h = h3_base.clone();
-        h.update(&ctr.to_le_bytes());
-        let chall3 = side_channel_toolkit::ctgrind::declassify(h.finish_array::<LAMBDA_BYTES>());
+    let a_bytes: Vec<u8> = a_tilde.iter().flat_map(|at| at.to_le_bytes()).collect();
+    let mut marked = vec![false; 2 * profile.leaves() - 1];
+    let found = crate::sponge::grind(&[&chall2, &a_bytes], Oracle::H2_3 as u8, |ctr, h| {
+        // a Fiat–Shamir challenge, public (`ctgrind`)
+        let chall3 = side_channel_toolkit::ctgrind::declassify(h);
         if !profile.challenge_is_ground(&chall3) {
-            continue;
+            return None;
         }
         let i_delta = profile.decode_challenge(&chall3);
-        let Some(opening) = bavc::open(profile, &vc.decom, &i_delta) else {
-            continue;
-        };
-        for (i, com) in opening.coms.iter().enumerate() {
-            proof[off_coms + 48 * i..off_coms + 48 * (i + 1)].copy_from_slice(&com[..]);
+        if !bavc::opening_fits(profile, &mut marked, &i_delta) {
+            return None;
         }
-        for (i, node) in opening.nodes.iter().enumerate() {
-            proof[off_nodes + 16 * i..off_nodes + 16 * (i + 1)].copy_from_slice(&node[..]);
-        }
-        proof[off_chall3..off_iv].copy_from_slice(&chall3);
-        proof[off_ctr..].copy_from_slice(&ctr.to_le_bytes());
-        trace.phase("grinding, opening");
-        trace.done();
-        return Ok(proof);
+        let opening = bavc::open(profile, &vc.decom, &i_delta).expect("the opening fits");
+        Some((ctr, chall3, opening))
+    });
+    let Some((ctr, chall3, opening)) = found else {
+        return Err(Error::GrindingFailed);
+    };
+    for (i, com) in opening.coms.iter().enumerate() {
+        proof[off_coms + 48 * i..off_coms + 48 * (i + 1)].copy_from_slice(&com[..]);
     }
-    Err(Error::GrindingFailed)
+    for (i, node) in opening.nodes.iter().enumerate() {
+        proof[off_nodes + 16 * i..off_nodes + 16 * (i + 1)].copy_from_slice(&node[..]);
+    }
+    proof[off_chall3..off_iv].copy_from_slice(&chall3);
+    proof[off_ctr..].copy_from_slice(&ctr.to_le_bytes());
+    trace.phase("grinding, opening");
+    trace.done();
+    Ok(proof)
 }
 
 /// Verifies `proof` for `statement` under the context `ctx` and `profile`.

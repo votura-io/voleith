@@ -166,14 +166,42 @@ pub fn commit(profile: &Profile, r: &Seed, iv: &Iv) -> Commitment {
             }
         }
         leaf_hashes(uhash_i, &seeds[first..], &mut coms[first..]);
-        let mut hi = Hasher::new(Oracle::H1);
-        hi.update(coms[first..].as_flattened());
-        com_hasher.update(&hi.finish_array::<{ 2 * LAMBDA_BYTES }>());
     }
+    instance_hashes(profile, &coms, |h| com_hasher.update(h));
     Commitment {
         com: com_hasher.finish_array(),
         decom: Decommitment { keys, coms },
         seeds,
+    }
+}
+
+/// H1 of the leaf commitments of each instance, `coms` holding the leaves in the order of the
+/// instances, given to `each` in that order: up to four instances with the same number of leaves
+/// at once, as many as the processor hashes in step (`sponge`). The groups stay on the stack, so
+/// that the commitment frees no other block (`tests/wipe.rs`).
+fn instance_hashes(
+    profile: &Profile,
+    coms: &[LeafCommitment],
+    mut each: impl FnMut(&[u8; 2 * LAMBDA_BYTES]),
+) {
+    let tau = profile.tau();
+    let leaves = |i: usize| {
+        let start = profile.leaf_offset(i);
+        coms[start..start + profile.leaves_of(i)].as_flattened()
+    };
+    let mut i = 0;
+    while i < tau {
+        let n = profile.leaves_of(i);
+        let count = (i..tau.min(i + 4))
+            .take_while(|&j| profile.leaves_of(j) == n)
+            .count();
+        let msgs: [&[u8]; 4] = core::array::from_fn(|k| leaves(i + k.min(count - 1)));
+        let mut out = [[0u8; 2 * LAMBDA_BYTES]; 4];
+        crate::sponge::hash_many(&msgs[..count], Oracle::H1 as u8, &mut out[..count]);
+        for h in &out[..count] {
+            each(h);
+        }
+        i += count;
     }
 }
 
@@ -196,6 +224,26 @@ fn mark(profile: &Profile, marked: &mut [bool], i_delta: &[usize]) -> usize {
         }
     }
     n_h
+}
+
+/// Whether the opening of `i_delta` keeps within `T_open` nodes, as [`open`] finds, with
+/// `marked` ($`2L - 1`$ entries, all clear) as scratch, which it leaves clear: for the prover's
+/// grinding, which asks it of every challenge whose last bits are zero, 43 times per proof on
+/// average under the small profile, without the allocation of [`open`] each time.
+pub(crate) fn opening_fits(profile: &Profile, marked: &mut [bool], i_delta: &[usize]) -> bool {
+    let n_h = mark(profile, marked, i_delta);
+    // each path cleared up to a node that a path before it cleared, above which all are clear
+    for (i, &d) in i_delta.iter().enumerate() {
+        let mut alpha = profile.pos_in_tree(i, d);
+        while marked[alpha] {
+            marked[alpha] = false;
+            if alpha == 0 {
+                break;
+            }
+            alpha = (alpha - 1) / 2;
+        }
+    }
+    n_h < 2 * profile.tau() + profile.t_open()
 }
 
 /// `BAVC.Open(decom, I_Δ)`: `None` when the opening would exceed `T_open` nodes (the prover then
@@ -269,10 +317,13 @@ pub fn reconstruct(
         .max()
         .unwrap_or(0);
     let mut x0s = vec![[0u8; 16]; most];
-    let mut tree_coms = vec![[0u8; 3 * LAMBDA_BYTES]; most];
+    // the commitments of all leaves, for H1 of several instances at once
+    let mut all_coms = vec![[0u8; 3 * LAMBDA_BYTES]; l];
     for (i, uhash_i) in uhash.iter().enumerate() {
         let tweak = (i + l - 1) as u32;
         let n = profile.leaves_of(i);
+        let start = profile.leaf_offset(i);
+        let tree_coms = &mut all_coms[start..start + n];
         debug_assert!(n.is_multiple_of(LEAVES));
         for j in (0..n).step_by(LEAVES) {
             // a hidden leaf's key is unknown (zero): its blocks are dropped
@@ -292,10 +343,8 @@ pub fn reconstruct(
                 }
             }
         }
-        leaf_hashes(uhash_i, &x0s[..n], &mut tree_coms[..n]);
-        let mut hi = Hasher::new(Oracle::H1);
-        hi.update(tree_coms[..n].as_flattened());
-        com_hasher.update(&hi.finish_array::<{ 2 * LAMBDA_BYTES }>());
+        leaf_hashes(uhash_i, &x0s[..n], tree_coms);
     }
+    instance_hashes(profile, &all_coms, |h| com_hasher.update(h));
     Some((com_hasher.finish_array(), seeds))
 }

@@ -31,7 +31,7 @@ use common::{
 };
 use rand_core::{Rng, TryCryptoRng, TryRng};
 use side_channel_toolkit::ctgrind::{public, running_on_valgrind, secret};
-use voleith::{Profile, Statement, field, gadgets::keccak::Layout, prg, prove, verify};
+use voleith::{Profile, Statement, field, gadgets::keccak::Layout, oracle, prg, prove, verify};
 
 /// A random number generator whose every output is secret.
 struct SecretRng(ShakeRng);
@@ -115,14 +115,15 @@ fn main() {
         std::process::exit(1);
     }
     eprintln!(
-        "ctgrind: carry-less multiplication {}, AES {}{}",
+        "ctgrind: carry-less multiplication {}, AES {}{}, Keccak {}",
         field::backend(),
         prg::backend(),
         if prg::backend() == "aes crate" && cfg!(aes_backend = "soft") {
             " (its software AES, fixsliced)"
         } else {
             ""
-        }
+        },
+        oracle::backend(),
     );
     // CI names the product and the AES that each job means to check, so that a job cannot check
     // others in silence (voleith 0.1.0's arm64 job checked the portable product where it claimed

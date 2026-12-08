@@ -65,6 +65,36 @@ impl Hasher {
     }
 }
 
+/// The permutation that hashes several inputs at once on this processor, as H1 hashes the leaf
+/// commitments of the instances and the prover grinds `chall3`: `"avx2"` (four states in the
+/// registers of AVX2, on x86-64), `"sha3"` (two with the SHA3 instructions of AArch64, keccak's
+/// own) or `"keccak"` (keccak's, one state at a time, the choice on x86-64 with
+/// `--cfg voleith_portable`).
+pub fn backend() -> &'static str {
+    crate::sponge::backend()
+}
+
+/// Several calls of `oracle` on inputs of the same length, the first `N` bytes of each into the
+/// same place of `out`, as many in step as the processor allows (four with AVX2 on x86-64, two
+/// with the SHA3 instructions of AArch64): as H1 hashes the leaf commitments of the instances.
+/// Public for the benchmarks.
+///
+/// # Panics
+/// If the inputs do not all have the same length, `out` is not as long as `inputs`, or `N` is
+/// above 168.
+#[doc(hidden)]
+pub fn hash_many<const N: usize>(oracle: Oracle, inputs: &[&[u8]], out: &mut [[u8; N]]) {
+    crate::sponge::hash_many(inputs, oracle as u8, out);
+}
+
+/// Keccak-f\[1600\] on four states, word `j` of state `k` in `s[j][k]`: with AVX2 where the
+/// processor has it, else one state at a time. Public for the assembly checker.
+#[doc(hidden)]
+#[inline]
+pub fn f1600_x4(s: &mut [[u64; 4]; 25]) {
+    crate::sponge::f1600_x4(s);
+}
+
 /// The output stream of an oracle call.
 pub struct Reader(Shake128Reader);
 

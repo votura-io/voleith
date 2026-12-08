@@ -33,6 +33,9 @@ aes = { version = "0.9", default-features = false }
 # gadgets. With the feature `zeroize` (below), its own feature `zeroize` wipes the sponge on drop,
 # as `H3` absorbs the witness.
 shake = { version = "0.1", default-features = false }
+# Keccak-f[1600] of RustCrypto, which `shake` runs: its permutation of two states with the SHA3
+# instructions of AArch64 (the feature `parallel`) hashes two inputs at once (`src/sponge.rs`).
+keccak = { version = "0.2", default-features = false, features = ["parallel"] }
 # The generator that `prove` takes, a `CryptoRng` of `rand_core` 0.10, as quadric-uov 0.2.0 and
 # `rand` 0.10 have it. Re-exported as `voleith::rand_core`.
 rand_core = { version = "0.10", default-features = false }
@@ -67,9 +70,6 @@ zeroize = ["uov/zeroize", "shake/zeroize", "side-channel-toolkit/zeroize", "aes/
 # least: its preparation of the inputs no longer biases a short target on Apple silicon with DIT
 # set (docs/side-channels.md).
 side-channel-toolkit = { version = "0.1.7", default-features = false, features = ["timing"] }
-# Keccak-f[1600] of RustCrypto, against which the plain rounds of the SHAKE256 gadget are tested
-# (already a dependency of `shake`).
-keccak = "0.2"
 rand = { version = "0.10", features = ["std", "std_rng"] }
 serde_json = "1"
 sha2 = "0.11"

@@ -79,6 +79,7 @@ pub mod oracle;
 pub mod prg;
 pub mod profile;
 pub mod proof;
+mod sponge;
 pub mod uhash;
 pub mod vole;
 

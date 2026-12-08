@@ -33,14 +33,20 @@ const LEAVES: usize = 8;
 /// $`\lambda`$ rows of $`\hat\ell / 8`$ bytes.
 pub struct Rows {
     lhat_bytes: usize,
+    /// The rows one after the other, then [`SLACK`] zero bytes.
     data: Vec<u8>,
 }
+
+/// The bytes after the last row of [`Rows`], so that [`transpose`] reads 32 bytes from any byte of
+/// a row: those it reads beyond the row (the next row's, or these) only make columns that it does
+/// not write.
+const SLACK: usize = 32;
 
 impl Rows {
     fn zero(lhat_bytes: usize) -> Self {
         Self {
             lhat_bytes,
-            data: vec![0; LAMBDA * lhat_bytes],
+            data: vec![0; LAMBDA * lhat_bytes + SLACK],
         }
     }
 
@@ -78,7 +84,10 @@ fn xor_into(acc: &mut [u8], x: &[u8]) {
 /// `ConvertToVOLE` for instance `round`: writes its `depth` rows into `rows`
 /// ($`\mathit{depth} \cdot \hat\ell / 8`$ bytes, overwritten) and returns $`u_i`$. `seeds` gives
 /// the $`N_i`$ leaf seeds in order, `None` for a leaf that contributes zero (the verifier's
-/// hidden leaf).
+/// hidden leaf). Not inlined: its frame (the schedules of eight leaves, 3.5 KiB on x86-64) then
+/// lies beside the hashing of the leaf commitments rather than above it, which kept the prover's
+/// deepest stack below that of 0.2.0 once H1 hashed four instances at once.
+#[inline(never)]
 fn convert_to_vole<'a>(
     profile: &Profile,
     round: usize,
@@ -231,48 +240,201 @@ pub fn reconstruct(
 }
 
 /// The field element of every bit position `c` in `[start, start + count)` of the rows:
-/// $`\sum_b \mathrm{bit}_c(\mathit{row}_b) x^b`$. Transposes 8 × 8 bit blocks.
+/// $`\sum_b \mathrm{bit}_c(\mathit{row}_b) x^b`$, 256 positions at a time ([`transpose_group`]).
+///
+/// Not inlined, so that the 2 KiB that a group takes do not add to the frame of the prover, below
+/// which the constraint passes run.
+///
+/// # Panics
+/// If `start` is not a multiple of 8 or the positions go beyond the rows.
+#[inline(never)]
 pub fn transpose(rows: &Rows, start: usize, count: usize) -> Vec<Gf128> {
-    debug_assert!(start.is_multiple_of(8));
-    let mut out = vec![Gf128::ZERO; count];
-    let first_byte = start / 8;
-    let bytes = count.div_ceil(8);
-    for byte in 0..bytes {
-        let col = first_byte + byte;
-        // 16 groups of 8 rows: an 8 × 8 bit matrix each, rows as bytes of a u64
-        let mut words = [0u128; 8];
-        for group in 0..LAMBDA / 8 {
-            let mut m = 0u64;
-            for r in 0..8 {
-                m |= (rows.row(8 * group + r)[col] as u64) << (8 * r);
-            }
-            // transpose: afterwards byte k of m holds bit k of every row of the group
-            m = transpose8(m);
-            for (k, word) in words.iter_mut().enumerate() {
-                *word |= (((m >> (8 * k)) & 0xff) as u128) << (8 * group);
-            }
-        }
-        for (k, word) in words.iter().enumerate() {
-            let c = 8 * byte + k;
-            if c < count {
-                out[c] = Gf128(*word);
-            }
-        }
+    assert!(start.is_multiple_of(8) && start / 8 + count.div_ceil(8) <= rows.lhat_bytes);
+    // whole groups, the last one's positions beyond `count` dropped (from the capacity, which the
+    // prover's wiping of the columns covers)
+    let mut out = vec![Gf128::ZERO; count.next_multiple_of(GROUP)];
+    // the groups' scratch, zeroed once here rather than in each group (a call of `memset`)
+    let mut m = [[0u64; 4]; 64];
+    for (g, group) in out.as_chunks_mut::<GROUP>().0.iter_mut().enumerate() {
+        let offset = start / 8 + GROUP / 8 * g;
+        transpose_group(&rows.data, rows.lhat_bytes, offset, &mut m, group);
     }
+    out.truncate(count);
     out
 }
 
-/// Transposes the 8 × 8 bit matrix whose row `r` is byte `r` (bit `k` of byte `r` is entry
-/// `(r, k)`).
+/// The bit positions of a group of [`transpose_group`]: four blocks of 64.
+const GROUP: usize = 256;
+
+/// The field elements of the 256 bit positions of 128 rows of `stride` bytes, one after the other
+/// in `data`, from byte `offset` of each: `out[c]` gets $`\sum_b \mathrm{bit}_c x^b`$ over the
+/// bits from bit 0 of byte `offset` of each row $`b`$. The rows are read 32 bytes at a time from
+/// `offset`, beyond a row where its stride is shorter. `m` is scratch, which it overwrites, and
+/// leaves as secret as the rows. Public for the assembly checker.
+///
+/// It transposes four blocks of 64 × 64 bits at once, each by six rounds of exchanges between
+/// rows (Eklundh's method), vectors of four words where the instructions allow: with AVX2 where
+/// the processor has it on x86-64, else as the target compiles them.
+///
+/// # Panics
+/// If `data` is shorter than `127 * stride + offset + 32` bytes.
+#[doc(hidden)]
+#[inline]
+pub fn transpose_group(
+    data: &[u8],
+    stride: usize,
+    offset: usize,
+    m: &mut [[u64; 4]; 64],
+    out: &mut [Gf128; GROUP],
+) {
+    assert!(data.len() >= 127 * stride + offset + 32);
+    #[cfg(target_arch = "x86_64")]
+    if let Some(t) = x86::token() {
+        return x86::transpose_group(t, data, stride, offset, m, out);
+    }
+    transpose_group_k(data, stride, offset, m, out);
+}
+
+/// [`transpose_group`], once the length of `data` is checked: rows 0 to 63, then 64 to 127.
 #[inline(always)]
-fn transpose8(mut x: u64) -> u64 {
-    let t = (x ^ (x >> 7)) & 0x00aa_00aa_00aa_00aa;
-    x ^= t ^ (t << 7);
-    let t = (x ^ (x >> 14)) & 0x0000_cccc_0000_cccc;
-    x ^= t ^ (t << 14);
-    let t = (x ^ (x >> 28)) & 0x0000_0000_f0f0_f0f0;
-    x ^= t ^ (t << 28);
-    x
+fn transpose_group_k(
+    data: &[u8],
+    stride: usize,
+    offset: usize,
+    m: &mut [[u64; 4]; 64],
+    out: &mut [Gf128; GROUP],
+) {
+    transpose_half::<false>(data, stride, offset, m, out);
+    transpose_half::<true>(data, stride, offset, m, out);
+}
+
+/// The rows of a half (`HIGH`: rows 64 to 127, else 0 to 63) into the low or high 64 bits of the
+/// positions' elements, the half's 64 × 256 bits as 64 rows of four words in `m`, one per block of
+/// 64 positions. The six rounds commute, as each exchanges the bits of one bit of the row index
+/// with those of the same bit of the position, so that each runs on eight rows in registers: the
+/// rounds of the bits 0 to 2 of the row as the rows come in, those of the bits 3 to 5 as the
+/// positions go out. The half is a constant rather than a branch, which the assembly checker took
+/// for one on a secret.
+#[inline(always)]
+fn transpose_half<const HIGH: bool>(
+    data: &[u8],
+    stride: usize,
+    offset: usize,
+    m: &mut [[u64; 4]; 64],
+    out: &mut [Gf128; GROUP],
+) {
+    let first = if HIGH { 64 } else { 0 };
+    for (q, rows) in m.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+        let mut g = [[0u64; 4]; 8];
+        for (i, words) in g.iter_mut().enumerate() {
+            let at = (first + 8 * q + i) * stride + offset;
+            for (w, bytes) in words.iter_mut().zip(data[at..at + 32].as_chunks::<8>().0) {
+                *w = u64::from_le_bytes(*bytes);
+            }
+        }
+        exchange::<4, 4>(&mut g, 0x0f0f_0f0f_0f0f_0f0f);
+        exchange::<2, 2>(&mut g, 0x3333_3333_3333_3333);
+        exchange::<1, 1>(&mut g, 0x5555_5555_5555_5555);
+        *rows = g;
+    }
+    for p in 0..8 {
+        // word l of g[i] holds position 64 l + p + 8 i of the half's rows
+        let g = high_rounds(m, p);
+        for (i, words) in g.iter().enumerate() {
+            for (l, &w) in words.iter().enumerate() {
+                let o = &mut out[64 * l + p + 8 * i];
+                o.0 = if HIGH {
+                    o.0 as u64 as u128 | (w as u128) << 64
+                } else {
+                    w as u128
+                };
+            }
+        }
+    }
+}
+
+/// The rows p, p + 8, …, p + 56 of `m`, after the rounds of the bits 3 to 5 of the row, which are
+/// the bits 0 to 2 of the index in the group.
+#[inline(always)]
+fn high_rounds(m: &[[u64; 4]; 64], p: usize) -> [[u64; 4]; 8] {
+    let mut g = [[0u64; 4]; 8];
+    for (i, gi) in g.iter_mut().enumerate() {
+        *gi = m[p + 8 * i];
+    }
+    exchange::<4, 32>(&mut g, 0x0000_0000_ffff_ffff);
+    exchange::<2, 16>(&mut g, 0x0000_ffff_0000_ffff);
+    exchange::<1, 8>(&mut g, 0x00ff_00ff_00ff_00ff);
+    g
+}
+
+/// A round of the transposition on eight rows $`g_i`$, for the bit $`s`$ of the row index that
+/// is the distance `D` between $`i`$ and its partner: for each $`i`$ with that bit clear, the
+/// bits of $`g_i`$ at the positions with bit $`s`$ set exchanged with those of $`g_{i + D}`$ at the
+/// positions with it clear (`mask` holds the latter), in each word.
+#[inline(always)]
+fn exchange<const D: usize, const S: usize>(g: &mut [[u64; 4]; 8], mask: u64) {
+    for i in 0..8 {
+        if i & D == 0 {
+            // on copies of the two rows, whole: in place, word by word, the transposition took
+            // twice as long with AVX2 on an AMD EPYC (Zen 3), its words no longer in one vector
+            let (mut a, mut b) = (g[i], g[i + D]);
+            let mut t = [0u64; 4];
+            for l in 0..4 {
+                t[l] = ((a[l] >> S) ^ b[l]) & mask;
+            }
+            for l in 0..4 {
+                a[l] ^= t[l] << S;
+                b[l] ^= t[l];
+            }
+            (g[i], g[i + D]) = (a, b);
+        }
+    }
+}
+
+/// The transposition compiled with AVX2 on x86-64, where the processor has it: each word
+/// operation of [`exchange`] one instruction on the four words.
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod x86 {
+    use crate::field::Gf128;
+
+    /// The proof that the processor has AVX2, which only [`token`] makes.
+    #[derive(Clone, Copy)]
+    pub(super) struct Token(());
+
+    /// A [`Token`] if the processor has AVX2 and voleith may use it (std caches the detection).
+    #[inline(always)]
+    pub(super) fn token() -> Option<Token> {
+        (!cfg!(voleith_portable)
+            && (cfg!(target_feature = "avx2") || std::arch::is_x86_feature_detected!("avx2")))
+        .then_some(Token(()))
+    }
+
+    /// [`super::transpose_group_k`] with AVX2.
+    #[inline(always)]
+    pub(super) fn transpose_group(
+        _: Token,
+        data: &[u8],
+        stride: usize,
+        offset: usize,
+        m: &mut [[u64; 4]; 64],
+        out: &mut [Gf128; super::GROUP],
+    ) {
+        // SAFETY: the token shows that the processor has AVX2.
+        unsafe { transpose_group_tf(data, stride, offset, m, out) }
+    }
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    fn transpose_group_tf(
+        data: &[u8],
+        stride: usize,
+        offset: usize,
+        m: &mut [[u64; 4]; 64],
+        out: &mut [Gf128; super::GROUP],
+    ) {
+        super::transpose_group_k(data, stride, offset, m, out);
+    }
 }
 
 #[cfg(test)]
@@ -282,33 +444,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn transpose8_is_a_transposition() {
-        let mut rng = StdRng::seed_from_u64(0x7472_616e);
-        for _ in 0..100 {
-            let x: u64 = rng.random();
-            let t = transpose8(x);
-            for r in 0..8 {
-                for k in 0..8 {
-                    assert_eq!((x >> (8 * r + k)) & 1, (t >> (8 * k + r)) & 1);
+    fn transpose_reads_the_columns() {
+        let mut rng = StdRng::seed_from_u64(0x636f_6c73);
+        // rows shorter than a group, a group and a part, several groups, and the length of a row
+        // of a proof of degree 16
+        for lhat_bytes in [7, 33, 100, 1098] {
+            let mut rows = Rows::zero(lhat_bytes);
+            rng.fill(&mut rows.data[..LAMBDA * lhat_bytes]);
+            let all = transpose(&rows, 0, 8 * lhat_bytes);
+            for (c, value) in all.iter().enumerate() {
+                let mut expected = 0u128;
+                for b in 0..LAMBDA {
+                    expected |= (((rows.row(b)[c / 8] >> (c % 8)) & 1) as u128) << b;
+                }
+                assert_eq!(
+                    value.0, expected,
+                    "column {c} of rows of {lhat_bytes} bytes"
+                );
+            }
+            // from other starts, with counts that end inside a byte and inside a group
+            for (start, count) in [
+                (16, 20),
+                (8, 8 * lhat_bytes - 13),
+                (40, 8 * lhat_bytes - 41),
+            ] {
+                if start / 8 + count.div_ceil(8) <= lhat_bytes {
+                    let part = transpose(&rows, start, count);
+                    assert_eq!(part, all[start..start + count].to_vec(), "{start} {count}");
                 }
             }
         }
     }
 
+    /// The transposition compiled with AVX2 against the one compiled without.
+    #[cfg(target_arch = "x86_64")]
     #[test]
-    fn transpose_reads_the_columns() {
-        let mut rng = StdRng::seed_from_u64(0x636f_6c73);
-        let lhat_bytes = 7;
-        let mut rows = Rows::zero(lhat_bytes);
-        rng.fill(rows.data.as_mut_slice());
-        let all = transpose(&rows, 0, 8 * lhat_bytes);
-        for (c, value) in all.iter().enumerate() {
-            let mut expected = 0u128;
-            for b in 0..LAMBDA {
-                expected |= (((rows.row(b)[c / 8] >> (c % 8)) & 1) as u128) << b;
-            }
-            assert_eq!(value.0, expected, "column {c}");
+    fn the_transpositions_agree() {
+        let Some(t) = x86::token() else { return };
+        let mut rng = StdRng::seed_from_u64(0x7477_6f73);
+        let mut data = vec![0u8; 128 * 45 + 32];
+        rng.fill(data.as_mut_slice());
+        let mut m = [[0u64; 4]; 64];
+        for offset in [0, 7, 13] {
+            let mut a = [Gf128::ZERO; GROUP];
+            let mut b = [Gf128::ZERO; GROUP];
+            x86::transpose_group(t, &data, 45, offset, &mut m, &mut a);
+            transpose_group_k(&data, 45, offset, &mut m, &mut b);
+            assert_eq!(a, b, "{offset}");
         }
-        assert_eq!(transpose(&rows, 16, 20), all[16..36].to_vec());
     }
 }

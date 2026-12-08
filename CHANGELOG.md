@@ -3,6 +3,61 @@
 All notable changes to this crate are listed here. The crate follows [semantic
 versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
+## [Unreleased]
+
+Proofs are those of 0.2.0 and the versions before it byte for byte, pinned by
+`tests/pinned_proofs.rs`, and the same random bytes give the same proof. The API of 0.2.0 holds,
+with additions.
+
+### Changed
+
+- `VOLEHash` absorbs eight blocks of a row at a time in both of its hashes, the one in GF(2¹²⁸)
+  over the blocks and the one in GF(2⁶⁴) over their words: each batch accumulates its products
+  unreduced and reduces once, with the powers of the keys made once per hash function
+  (`uhash::VoleHasher`). One block at a time, as before, the latency of the products bound it.
+- The transposition of the rows of `V` and `Q` into one field element per bit position
+  (`vole::transpose`) works on groups of 256 positions: four blocks of 64 × 64 bits, each
+  transposed by six rounds of exchanges between rows (Eklundh's method), the four side by side in
+  vector registers, with AVX2 on x86-64 where the processor has it. It gathered each position's
+  bits through transposes of 8 × 8 bits before.
+- SHAKE128 hashes several inputs in step where the processor allows it: four states in the
+  registers of AVX2 on x86-64, two with the SHA3 instructions of AArch64 (`keccak`'s own
+  permutation of two states), one at a time elsewhere. H1 hashes the leaf commitments of up to four
+  instances with the same number of leaves at once, in the commitment and in its reconstruction,
+  and the prover grinds `chall3` over as many counters at once, tried in order, so that it finds the
+  counter that it found one at a time.
+- The grinding checks whether an opening keeps within `T_open` nodes in a buffer that it marks and
+  clears, allocated once per proof, where it allocated one of 2L − 1 flags for each challenge whose
+  last bits are zero. Under the small profile only 2.3 % of those open within `T_open` (simulated
+  over 200,000 uniform challenges), so that a proof tries about 5,500 counters on average, 43 of
+  them with their last bits zero.
+- The expansion of the leaves of an instance (`ConvertToVOLE`) runs in a function of its own, not
+  inlined into the commitment, so that its frame (3.5 KiB on x86-64) lies beside the hashing of the
+  leaf commitments rather than above it. A proof uses at most 8,648 bytes of stack on x86-64 Linux
+  (rustc 1.100.0) and 8,432 on AArch64 macOS (rustc 1.100.1), against 9,640 and 8,888 with 0.2.0,
+  inside the 16 KiB that `prove` overwrites, 1.9 times as much, and leaves nothing there
+  (`examples/stack_depth.rs`).
+- `--cfg voleith_portable` also turns off AVX2 on x86-64 for the transposition and SHAKE128.
+- Dependencies: `keccak` 0.2, the crate whose permutation `shake` runs, is a dependency with its
+  feature `parallel` rather than a dependency of the tests only. It adds `hybrid-array`, which
+  `digest` brings already, so the build gains no crate.
+
+### Added
+
+- `oracle::backend`: the permutation that hashes several inputs at once on this processor,
+  `"avx2"`, `"sha3"` or `"keccak"`. The check under Memcheck and the timing screen print it.
+- Hidden from the documentation, not part of the API: `oracle::hash_many` and `oracle::f1600_x4`
+  (several calls of an oracle at once, and Keccak-f\[1600\] on four states), and
+  `vole::transpose_group`, for the assembly checker, the timing screen and the benchmarks.
+- The assembly checker reads the transposition of a group (`voleith_probe_transpose`) and, on
+  x86-64, Keccak-f\[1600\] on four states with AVX2 (`voleith_probe_keccak_x4`). The timing screen
+  times both on secrets, the transposition of 128 rows and H1 of four inputs in step: 32 tests.
+- Tests of SHAKE128 of one to nine inputs at once against RustCrypto's, for every length up to 400
+  bytes and longer, of the grinding trying its counters in order, with prefixes that end at every
+  place of a block, and of the four states of AVX2 against `keccak`'s permutation. Tests of the
+  transposition from several starts, on rows shorter than a group and longer, and with AVX2
+  against without, and of `VOLEHash` on rows of up to three batches, full or not.
+
 ## [0.2.0] - 2026-12-07
 
 Proofs are those of 0.1.3 and the versions before it byte for byte, pinned by

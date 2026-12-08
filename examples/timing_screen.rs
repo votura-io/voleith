@@ -36,8 +36,9 @@ use side_channel_toolkit::{
 use voleith::{
     Gf128, Statement,
     cs::{L4, byte_term, fold_failure, x_if_bit},
-    field, prg,
+    field, oracle, prg,
     uhash::{self, VoleHasher, ZkHashKey, leaf_hash},
+    vole,
 };
 
 /// The fixed secrets.
@@ -356,6 +357,35 @@ const TARGETS: &[Target] = &[
         },
     },
     Target {
+        name: "the transposition of 128 secret rows of 32 bytes (vole::transpose_group)",
+        kind: Kind::Clean,
+        run: |test, control| {
+            let fixed = |_: &mut Rng| [0x6d; 128 * 32];
+            expect(
+                test.run(fixed, draw(control, fixed, bytes::<{ 128 * 32 }>), |rows| {
+                    let (mut m, mut out) = ([[0u64; 4]; 64], [Gf128::ZERO; 256]);
+                    vole::transpose_group(&rows[..], 32, 0, &mut m, &mut out);
+                    let _ = black_box(out);
+                }),
+            )
+        },
+    },
+    Target {
+        name: "H1 of four secret inputs of 1344 bytes in step (oracle::hash_many)",
+        kind: Kind::Clean,
+        run: |test, control| {
+            let fixed = |_: &mut Rng| [0x95; 4 * 1344];
+            expect(
+                test.run(fixed, draw(control, fixed, bytes::<{ 4 * 1344 }>), |x| {
+                    let inputs: [&[u8]; 4] = core::array::from_fn(|k| &x[1344 * k..1344 * (k + 1)]);
+                    let mut out = [[0u8; 32]; 4];
+                    oracle::hash_many(oracle::Oracle::H1, &inputs, &mut out);
+                    let _ = black_box(out);
+                }),
+            )
+        },
+    },
+    Target {
         name: "leaky: a power by square and multiply, secret exponent (public only)",
         kind: Kind::Leaky,
         run: |test, control| {
@@ -394,7 +424,7 @@ fn main() -> ExitCode {
     let clock = Clock::best();
     let _dit = use_dit.then(dit::DitGuard::new);
     println!(
-        "timing_screen: clock {clock}, DIT {}, carry-less multiplication {}",
+        "timing_screen: clock {clock}, DIT {}, carry-less multiplication {}, Keccak {}",
         if dit::is_enabled() {
             "set"
         } else if dit::is_supported() {
@@ -403,6 +433,7 @@ fn main() -> ExitCode {
             "not available"
         },
         field::backend(),
+        oracle::backend(),
     );
     let (mut checked, mut failed, mut repeated) = (0, 0, 0);
     for target in TARGETS.iter().filter(|t| t.name.contains(&filter)) {

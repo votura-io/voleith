@@ -312,8 +312,17 @@ trait Clmul {
     fn clmul(a: Self::V, b: Self::V) -> (Self::V, Self::V);
     /// $`\mathit{lo} + x^{128} \mathit{hi}`$ reduced.
     fn reduce(lo: Self::V, hi: Self::V) -> Self::V;
-    /// The 128-bit carry-less product of two 64-bit polynomials.
+    /// The 128-bit carry-less product of two 64-bit polynomials: for the products of
+    /// $`\mathrm{GF}(2^{64})`$ and the single product of x86-64, so unused on the targets whose
+    /// only implementation is the portable one.
+    #[cfg_attr(
+        not(any(target_arch = "x86_64", target_arch = "aarch64")),
+        allow(dead_code)
+    )]
     fn clmul64(a: u64, b: u64) -> u128;
+    /// The carry-less products of the low halves and of the high halves of `a` and `b`, added: two
+    /// 64-bit products in the registers of the elements.
+    fn clmul_halves(a: Self::V, b: Self::V) -> Self::V;
 }
 
 /// The portable carry-less multiplication ([`portable`]).
@@ -344,6 +353,11 @@ impl Clmul for Portable {
     #[inline(always)]
     fn clmul64(a: u64, b: u64) -> u128 {
         portable::clmul64(a, b)
+    }
+    #[inline(always)]
+    fn clmul_halves(a: u128, b: u128) -> u128 {
+        portable::clmul64(a as u64, b as u64)
+            ^ portable::clmul64((a >> 64) as u64, (b >> 64) as u64)
     }
 }
 
@@ -408,37 +422,102 @@ fn zk_absorb_k<C: Clmul>(h: [Gf128; 2], xs: &[Gf128], pows: [&[Gf128]; 2]) -> [G
     out
 }
 
-/// [`vole_hash`]: Horner's rule on both chains.
-#[inline(always)]
-fn vole_hash_k<C: Clmul>(s: u128, t: u64, x0: &[u8]) -> (u128, u64) {
-    let sv = C::load(s);
-    let mut h = (C::load(0), 0u64);
-    let (blocks, rem) = x0.as_chunks::<16>();
-    for block in blocks {
-        vole_hash_step::<C>(&mut h, sv, t, block);
-    }
-    if !rem.is_empty() {
-        let mut padded = [0u8; 16];
-        for (p, &b) in padded.iter_mut().zip(rem) {
-            *p = b;
+/// The blocks of 16 bytes that `VOLEHash` absorbs at once ([`vole_hash`]).
+const VOLE_BATCH: usize = 8;
+
+/// The powers of the keys $`s`$ and $`t`$ of `VOLEHash` that its batches multiply by, made once
+/// per hash function (`uhash::VoleHasher`).
+#[derive(Clone, Debug)]
+pub(crate) struct VolePowers {
+    /// $`s^{B-1-j}`$ for block $`j`$ of a batch of $`B`$ blocks.
+    s: [u128; VOLE_BATCH],
+    /// $`s^B`$, by which a batch multiplies the hash so far.
+    s_batch: u128,
+    /// $`t^{2B-1-2j}`$ in the low and $`t^{2B-2-2j}`$ in the high 64 bits, for the two words of
+    /// block $`j`$.
+    t: [u128; VOLE_BATCH],
+    /// $`t^{2B}`$.
+    t_batch: u64,
+}
+
+impl VolePowers {
+    /// The powers of `s` and `t`.
+    pub(crate) fn new(s: Gf128, t: Gf64) -> Self {
+        let mut sp = [Gf128::ONE; VOLE_BATCH + 1];
+        let mut tp = [Gf64(1); 2 * VOLE_BATCH + 1];
+        for k in 1..sp.len() {
+            sp[k] = sp[k - 1] * s;
         }
-        vole_hash_step::<C>(&mut h, sv, t, &padded);
+        for k in 1..tp.len() {
+            tp[k] = tp[k - 1] * t;
+        }
+        let b = VOLE_BATCH;
+        Self {
+            s: core::array::from_fn(|j| sp[b - 1 - j].0),
+            s_batch: sp[b].0,
+            t: core::array::from_fn(|j| {
+                tp[2 * b - 1 - 2 * j].0 as u128 | (tp[2 * b - 2 - 2 * j].0 as u128) << 64
+            }),
+            t_batch: tp[2 * b].0,
+        }
     }
+}
+
+/// [`vole_hash`]: both chains by Horner's rule over batches of $`B`$ blocks,
+/// $`h \leftarrow h \cdot s^B + \sum_j x_j s^{B-1-j}`$ and the same with $`t`$ over the words,
+/// each sum of products accumulated unreduced and reduced once per batch. A block's products do
+/// not wait for the previous block's, as they did with one block per step, which the latency of
+/// the products bound. The first batch takes the $`n \bmod B`$ blocks left over (or $`B`$) in its
+/// last places, as if the input began with zero blocks, which change neither hash.
+#[inline(always)]
+fn vole_hash_k<C: Clmul>(p: &VolePowers, x0: &[u8]) -> (u128, u64) {
+    let (blocks, rem) = x0.as_chunks::<16>();
+    let n = blocks.len() + usize::from(!rem.is_empty());
+    if n == 0 {
+        return (0, 0);
+    }
+    let first = n - VOLE_BATCH * ((n - 1) / VOLE_BATCH);
+    // the last batch from a copy that holds the zero-padded block, so that each batch reads whole
+    // blocks
+    let last = if n > first { VOLE_BATCH } else { first };
+    let last_start = n - last;
+    let mut tail = [[0u8; 16]; VOLE_BATCH];
+    for (k, t) in tail[..last].iter_mut().enumerate() {
+        match blocks.get(last_start + k) {
+            Some(b) => *t = *b,
+            None => t[..rem.len()].copy_from_slice(rem),
+        }
+    }
+    let mut h = (C::load(0), 0u64);
+    let mut i = 0;
+    let mut at = VOLE_BATCH - first;
+    while i < last_start {
+        let len = VOLE_BATCH - at;
+        vole_hash_batch::<C>(&mut h, p, &blocks[i..i + len], at);
+        i += len;
+        at = 0;
+    }
+    vole_hash_batch::<C>(&mut h, p, &tail[..last], VOLE_BATCH - last);
     (C::store(h.0), h.1)
 }
 
-/// One block of both chains of [`vole_hash_k`]. A function rather than a closure: a closure is
-/// compiled without the instructions of the function around it, and if it stayed a call, each of
-/// its products would be one too.
+/// One batch of [`vole_hash_k`]: `blocks` in the places from `at` of a batch. A function rather
+/// than a closure: a closure is compiled without the instructions of the function around it, and
+/// if it stayed a call, each of its products would be one too.
 #[inline(always)]
-fn vole_hash_step<C: Clmul>(h: &mut (C::V, u64), s: C::V, t: u64, block: &[u8; 16]) {
-    let (lo, hi) = C::clmul(h.0, s);
-    h.0 = C::xor(C::reduce(lo, hi), C::load(u128::from_le_bytes(*block)));
-    let (w0, w1) = block.split_at(8);
-    let w0 = u64::from_le_bytes(w0.try_into().expect("8 bytes"));
-    let w1 = u64::from_le_bytes(w1.try_into().expect("8 bytes"));
-    h.1 = reduce64(C::clmul64(h.1, t)) ^ w0;
-    h.1 = reduce64(C::clmul64(h.1, t)) ^ w1;
+fn vole_hash_batch<C: Clmul>(h: &mut (C::V, u64), p: &VolePowers, blocks: &[[u8; 16]], at: usize) {
+    let (mut lo, mut hi) = C::clmul(h.0, C::load(p.s_batch));
+    let mut w = C::clmul_halves(C::load(h.1 as u128), C::load(p.t_batch as u128));
+    for ((block, &s), &t) in blocks.iter().zip(&p.s[at..]).zip(&p.t[at..]) {
+        let x = C::load(u128::from_le_bytes(*block));
+        let (l, hh) = C::clmul(x, C::load(s));
+        lo = C::xor(lo, l);
+        hi = C::xor(hi, hh);
+        // the block's words times their powers of t, as the halves of x and of t's pair
+        w = C::xor(w, C::clmul_halves(x, C::load(t)));
+    }
+    h.0 = C::reduce(lo, hi);
+    h.1 = reduce64(C::store(w));
 }
 
 /// `LeafHash` of one leaf, for the key $`u`$ in registers: $`u \cdot x_0`$ added to `com`. The body
@@ -734,16 +813,17 @@ pub fn zk_absorb(h: [Gf128; 2], xs: &[Gf128], pows: [&[Gf128]; 2]) -> [Gf128; 2]
 }
 
 /// `VOLEHash`'s two polynomial hashes of `x0` (`uhash::VoleHasher`): $`h_0`$ over its 16-byte
-/// blocks with the key `s` in $`\mathrm{GF}(2^{128})`$ and $`h_1`$ over its 8-byte words with
-/// `t` in $`\mathrm{GF}(2^{64})`$, the last block zero padded, in one call.
+/// blocks with the key $`s`$ in $`\mathrm{GF}(2^{128})`$ and $`h_1`$ over its 8-byte words with
+/// $`t`$ in $`\mathrm{GF}(2^{64})`$, the last block zero padded, in one call, from the powers `p`
+/// of the keys.
 #[inline(always)]
-pub(crate) fn vole_hash(s: Gf128, t: Gf64, x0: &[u8]) -> (Gf128, Gf64) {
+pub(crate) fn vole_hash(p: &VolePowers, x0: &[u8]) -> (Gf128, Gf64) {
     let (h0, h1) = match Backend::detect() {
         #[cfg(target_arch = "aarch64")]
-        Backend::Pmull(k) => arm::vole_hash(k, s.0, t.0, x0),
+        Backend::Pmull(k) => arm::vole_hash(k, p, x0),
         #[cfg(target_arch = "x86_64")]
-        Backend::Pclmul(k) | Backend::Vpclmul(k, _) => x86::vole_hash(k, s.0, t.0, x0),
-        Backend::Portable => vole_hash_k::<Portable>(s.0, t.0, x0),
+        Backend::Pclmul(k) | Backend::Vpclmul(k, _) => x86::vole_hash(k, p, x0),
+        Backend::Portable => vole_hash_k::<Portable>(p, x0),
     };
     (Gf128(h0), Gf64(h1))
 }
@@ -865,6 +945,18 @@ mod arm {
             // SAFETY: as `clmul`.
             unsafe { vmull_p64(a, b) }
         }
+        #[inline(always)]
+        fn clmul_halves(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+            // SAFETY: as `clmul`.
+            unsafe {
+                let (a0, a1) = (vgetq_lane_u64::<0>(a), vgetq_lane_u64::<1>(a));
+                let (b0, b1) = (vgetq_lane_u64::<0>(b), vgetq_lane_u64::<1>(b));
+                veorq_u64(
+                    vreinterpretq_u64_p128(vmull_p64(a0, b0)),
+                    vreinterpretq_u64_p128(vmull_p64(a1, b1)),
+                )
+            }
+        }
     }
 
     // The entry points: each a safe function that takes the token, and the function compiled
@@ -928,8 +1020,8 @@ mod arm {
     entry!(
         vole_hash,
         vole_hash_tf,
-        (s: u128, t: u64, x0: &[u8]) -> (u128, u64),
-        super::vole_hash_k::<Pmull>(s, t, x0)
+        (p: &super::VolePowers, x0: &[u8]) -> (u128, u64),
+        super::vole_hash_k::<Pmull>(p, x0)
     );
     entry!(
         leaf_hash,
@@ -1071,6 +1163,16 @@ mod x86 {
             };
             Self::store(r)
         }
+        #[inline(always)]
+        fn clmul_halves(a: __m128i, b: __m128i) -> __m128i {
+            // SAFETY: as `clmul`.
+            unsafe {
+                _mm_xor_si128(
+                    _mm_clmulepi64_si128::<0x00>(a, b),
+                    _mm_clmulepi64_si128::<0x11>(a, b),
+                )
+            }
+        }
     }
 
     // The entry points: each a safe function that takes the token, and the function compiled
@@ -1101,8 +1203,8 @@ mod x86 {
     entry!(
         vole_hash,
         vole_hash_tf,
-        (s: u128, t: u64, x0: &[u8]) -> (u128, u64),
-        super::vole_hash_k::<Pclmul>(s, t, x0)
+        (p: &super::VolePowers, x0: &[u8]) -> (u128, u64),
+        super::vole_hash_k::<Pclmul>(p, x0)
     );
     entry!(
         leaf_hash,
@@ -1453,7 +1555,9 @@ mod tests {
         let s = random(&mut rng);
         let t = Gf64(rng.random());
         let data: Vec<u8> = (0..1100).map(|_| rng.random()).collect();
-        for len in (0..=100).chain([1082, 1100]) {
+        let powers = VolePowers::new(s, t);
+        // up to three batches of eight blocks, each first batch full or not, every padding
+        for len in (0..=400).chain([1082, 1100]) {
             let x0 = &data[..len];
             // Horner's rule with the products of the field
             let (mut h0, mut h1) = (Gf128::ZERO, Gf64(0));
@@ -1464,8 +1568,8 @@ mod tests {
                 h1 = Gf64((h1 * t).0 ^ u64::from_le_bytes(block[..8].try_into().unwrap()));
                 h1 = Gf64((h1 * t).0 ^ u64::from_le_bytes(block[8..].try_into().unwrap()));
             }
-            assert_eq!(vole_hash(s, t, x0), (h0, h1), "length {len}");
-            assert_eq!(vole_hash_k::<Portable>(s.0, t.0, x0), (h0.0, h1.0));
+            assert_eq!(vole_hash(&powers, x0), (h0, h1), "length {len}");
+            assert_eq!(vole_hash_k::<Portable>(&powers, x0), (h0.0, h1.0));
         }
     }
 
