@@ -99,12 +99,13 @@ measurements. The means of the two classes, about 1,812 ticks a call, differed b
 the processor, and CI prints it since. It was most likely an AMD EPYC 7763 (Zen 3), which we infer
 from its times alone: in each of its 16 clean tests the time per call is within 3 % of that of the
 7763 that ran the same code later that day (median ratio 1.00), while the runs of the same code on
-three other processors differ from it by 8 % to 23 % at the median. Every later run passed:
+three other processors differ from it by 8 % to 23 % at the median. Every later run passed, as of
+this writing:
 
 | machine | runs | largest \|t\|, clean |
 |---|---|---|
 | GitHub, AMD EPYC 7763 | 3 | 2.73, 2.08 and 1.77 |
-| GitHub, Intel Xeon Platinum 8573C, Intel Xeon 6975P-C, AMD EPYC 9V74 and 9V45 | one each | at most 2.04 |
+| GitHub, Intel Xeon Platinum 8573C, Intel Xeon 6975P-C, AMD EPYC 9V74 and 9V45 | one each, two on the 9V74 | at most 2.86 |
 | the AMD EPYC (Zen 3) of `docs/performance.md` | 13, two with 1,000,000 measurements a test | at most 2.80 |
 
 The first run on a 7763 had its largest |t| in the test that flagged, the first-order test of the
