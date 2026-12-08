@@ -92,15 +92,25 @@ The term has not changed since 0.1.1. We count it a false alarm of that runner, 
 keeps the target.
 
 On GitHub's x86-64 runner, on 2026-12-08, the clean test of the transposition
-(`vole::transpose_group`), in the form that 0.2.1 releases, flagged in one run and in its repeat,
-|t| 8.59 and 8.63, in the first-order test of the fastest 29.3 % of the measurements. The means of
-the two classes, about 1,812 ticks a call, differed by −0.60 and 2.31 ticks, inside the interval of
-the test, and the control passed (1.39). The log did not name the processor, and CI prints it since.
-Three later runs on other runners passed: Intel Xeon Platinum 8573C, Intel Xeon 6975P-C and AMD EPYC
-9V74, |t| at most 2.04. So did 13 runs on the AMD EPYC (Zen 3) of `docs/performance.md`, two of them
-with 1,000,000 measurements a test, |t| at most 2.80. Memcheck and the assembly checker find no
-branch or address that depends on the rows. We have not found the cause, nor the flag on any other
-machine, and the screen keeps the target.
+(`vole::transpose_group`), in the form that 0.2.1 releases and 0.2.2 keeps, flagged in one run and
+in its repeat, |t| 8.59 and 8.63, in the first-order test of the fastest 29.3 % of the
+measurements. The means of the two classes, about 1,812 ticks a call, differed by −0.60 and
+2.31 ticks, inside the interval of the test, and the control passed (1.39). The log did not name
+the processor, and CI prints it since. It was most likely an AMD EPYC 7763 (Zen 3), which we infer
+from its times alone: in each of its 16 clean tests the time per call is within 3 % of that of the
+7763 that ran the same code later that day (median ratio 1.00), while the runs of the same code on
+three other processors differ from it by 8 % to 23 % at the median. Every later run passed:
+
+| machine | runs | largest \|t\|, clean |
+|---|---|---|
+| GitHub, AMD EPYC 7763 | 3 | 2.73, 2.08 and 1.77 |
+| GitHub, Intel Xeon Platinum 8573C, Intel Xeon 6975P-C, AMD EPYC 9V74 and 9V45 | one each | at most 2.04 |
+| the AMD EPYC (Zen 3) of `docs/performance.md` | 13, two with 1,000,000 measurements a test | at most 2.80 |
+
+The first run on a 7763 had its largest |t| in the test that flagged, the first-order test of the
+fastest 29.3 %, and the other two in second-order tests. Memcheck and the assembly checker find no
+branch or address that depends on the rows. We have not found the cause, nor seen the flag again,
+and the screen keeps the target.
 
 ### A false alarm on Apple silicon, fixed in side-channel-toolkit 0.1.7
 
