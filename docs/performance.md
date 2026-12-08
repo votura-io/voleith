@@ -35,6 +35,9 @@ these would be lower.
 | SHAKE256 preimage, degree 16 | 14.7 / 6.82 ms | 7.14 / 1.65 ms |
 | UOV signature on a secret message, degree 16 | 16.7 / 8.65 ms | 8.63 / 2.92 ms |
 
+The transposition changed after these runs (see the building blocks): its last form takes up to
+2 % off these times on the EPYC (24 alternated runs).
+
 ## Statements with their own products
 
 Statements that multiply committed bits and bytes in their own code, outside the gadgets, under
@@ -74,13 +77,16 @@ From the same runs, the medians of the building blocks (small / fast where a pro
 | `VOLEReconstruct`, rows of 2857 bytes | 6.38 / 0.95 ms | 12.3 / 1.76 ms |
 | H1 of the leaf commitments of a small commitment: 11 instances of 2048 | 470 µs | 931 µs |
 | `VOLEHash` of the 129 rows of a VOLE check, rows of 1098 / 4674 bytes | 10.7 / 45.0 µs | 54.5 / 214 µs |
-| the transposition of the rows into 8,640 / 37,376 field elements | 21.1 / 85.9 µs | 42.7 / 206 µs |
+| the transposition of the rows into 8,640 / 37,376 field elements | 18.9 / 77.6 µs | 33.0 / 164 µs |
 | the constraints of a SHAKE256 preimage at degree 16: the prover at its 16 points | 1.95 ms | 5.11 ms |
 | the same: the verifier at Δ | 173 µs | 590 µs |
 | the same: the plain check of the witness | 166 µs | 519 µs |
 | 1024 independent products in GF(2¹²⁸) | 1.0 µs | 7.2 µs |
 | 1024 dependent products (latency) | 7.5 µs | 11.3 µs |
 | the expansion of one leaf by `prg::Prg`: a new AES key and 2857 bytes | 167 ns | 330 ns |
+
+The row of the transposition comes from later runs of the same harness, 12 on the M4 and 24 on
+the EPYC, after its last change.
 
 The products on the M4 are those of PMULL, which inline there. On the EPYC they are calls of the
 backend that `field` detects at run time, which the passes of `prove` and `verify` avoid

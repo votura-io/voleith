@@ -21,8 +21,9 @@ with additions.
   (`vole::transpose`) works on groups of 256 positions: four blocks of 64 × 64 bits, each
   transposed by six rounds of exchanges between rows (Eklundh's method), the four side by side in
   vector registers, with AVX2 on x86-64 where the processor has it. It gathered each position's
-  bits through transposes of 8 × 8 bits before. On the EPYC it runs 9.4 to 10.4 times as fast
-  (37,376 positions in 0.21 against 1.94 ms), on the M4 6.0 to 6.3 times.
+  bits through transposes of 8 × 8 bits before. On the EPYC it runs 11.9 to 13.6 times as fast
+  (37,376 positions in 0.16 against 1.96 ms), on the M4 6.5 to 6.7 times (12 alternated runs
+  each).
 - SHAKE128 hashes several inputs in step where the processor allows it: four states in the
   registers of AVX2 on x86-64, two with the SHA3 instructions of AArch64 (`keccak`'s own
   permutation of two states), one at a time elsewhere. H1 hashes the leaf commitments of up to four
@@ -55,7 +56,8 @@ with additions.
   less time on the EPYC and 19 % and 25 % less on the M4, and verify in 35 % and 32 % less and 26 %
   less. The passes of the constraints and the other building blocks are unchanged within 3 %, but
   for the loop of 1,024 independent products in the harness on the M4, 4 % slower, whose code did
-  not change.
+  not change. These runs predate the last change of the transposition, which takes up to 2 % more
+  off proving and verifying on the EPYC (24 alternated runs).
 - The binaries grow a little: a harness of three statements is 2.5 % larger on the M4 than with
   0.2.0 (975 against 952 kB).
 - `--cfg voleith_portable` also turns off AVX2 on x86-64 for the transposition and SHAKE128.
