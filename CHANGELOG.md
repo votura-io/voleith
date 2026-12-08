@@ -16,8 +16,7 @@ with additions.
   unreduced and reduces once, with the powers of the keys made once per hash function
   (`uhash::VoleHasher`). One block at a time, as before, the latency of the products bound it. The
   129 rows of a proof's VOLE check hash 7.8 to 8.3 times as fast on an Apple M4 and 2.3 to 2.5
-  times on an AMD EPYC (Zen 3), where the throughput of PCLMULQDQ now bounds it (rows of 1,098 and
-  4,674 bytes).
+  times on an AMD EPYC (Zen 3), for rows of 1,098 and of 4,674 bytes.
 - The transposition of the rows of `V` and `Q` into one field element per bit position
   (`vole::transpose`) works on groups of 256 positions: four blocks of 64 × 64 bits, each
   transposed by six rounds of exchanges between rows (Eklundh's method), the four side by side in

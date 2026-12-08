@@ -375,8 +375,6 @@ fn high_rounds(m: &[[u64; 4]; 64], p: usize) -> [[u64; 4]; 8] {
 fn exchange<const D: usize, const S: usize>(g: &mut [[u64; 4]; 8], mask: u64) {
     for i in 0..8 {
         if i & D == 0 {
-            // on copies of the two rows, whole: in place, word by word, the transposition took
-            // twice as long with AVX2 on an AMD EPYC (Zen 3), its words no longer in one vector
             let (mut a, mut b) = (g[i], g[i + D]);
             let mut t = [0u64; 4];
             for l in 0..4 {
