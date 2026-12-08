@@ -84,13 +84,13 @@ context string: the proof verifies only with the same context.
 
 There are two profiles at the 128-bit security level, with the VOLE parameters of FAEST-128s and
 FAEST-128f: `Profile::SMALL` for shorter proofs and `Profile::FAST` for faster ones. Measured on
-an Apple M4 with one thread, the median of 24 runs of voleith 0.2.0 (small / fast):
+an Apple M4 with one thread, the median of 24 runs of voleith 0.2.1 (small / fast):
 
 | statement | proof | prove | verify |
 |---|---|---|---|
-| SHAKE256 preimage, degree 16 | 14.3 / 20.1 kB | 6.82 / 2.97 ms | 3.82 / 0.91 ms |
-| UOV signature on a secret message, degree 16 | 15.7 / 22.2 kB | 7.41 / 3.69 ms | 4.45 / 1.41 ms |
-| SHAKE256 preimage, degree 2 | 53.6 / 77.3 kB | 13.0 / 3.46 ms | 11.3 / 2.89 ms |
+| SHAKE256 preimage, degree 16 | 14.3 / 20.1 kB | 5.82 / 2.69 ms | 3.27 / 0.68 ms |
+| UOV signature on a secret message, degree 16 | 15.7 / 22.2 kB | 6.49 / 3.37 ms | 3.90 / 1.15 ms |
+| SHAKE256 preimage, degree 2 | 53.6 / 77.3 kB | 11.3 / 2.55 ms | 10.1 / 2.02 ms |
 
 At degree 16 the SHAKE256 gadget commits 4 intermediate states of the permutation, at degree 2
 all 23 of them, so degree 16 gives proofs about 3.8 times smaller. Results on an AMD EPYC server,

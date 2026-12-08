@@ -66,13 +66,13 @@ control, which gives both classes the same input and must pass, and a power by s
 multiply is a leak that must show. A test that flags is repeated once with another seed, and
 fails only if the repeat flags too.
 
-On 2026-12-07, for voleith 0.2.0 with side-channel-toolkit 0.1.7, with 100,000 measurements per
-test, every one of the 30 tests behaved as expected and none needed a repeat:
+On 2026-12-08, for voleith 0.2.1 with side-channel-toolkit 0.1.7, with 100,000 measurements per
+test, every one of the 34 tests behaved as expected and none needed a repeat:
 
 | machine | largest \|t\|, clean | largest \|t\|, controls | the leak |
 |---|---|---|---|
-| AMD EPYC (Zen 3), one run | 3.81 | 2.46 | 8,480 |
-| Apple M4, two runs with DIT set and one without | 4.08 | 3.23 | 3,174 to 8,846 |
+| AMD EPYC (Zen 3), one run | 3.22 | 2.93 | 8,755 |
+| Apple M4, two runs with DIT set and one without | 2.96 | 2.93 | 2,831 to 3,724 |
 
 A screen that finds nothing shows that no leak was larger than what its runs could detect, not that
 there is none.

@@ -14,18 +14,25 @@ with additions.
 - `VOLEHash` absorbs eight blocks of a row at a time in both of its hashes, the one in GF(2¹²⁸)
   over the blocks and the one in GF(2⁶⁴) over their words: each batch accumulates its products
   unreduced and reduces once, with the powers of the keys made once per hash function
-  (`uhash::VoleHasher`). One block at a time, as before, the latency of the products bound it.
+  (`uhash::VoleHasher`). One block at a time, as before, the latency of the products bound it. The
+  129 rows of a proof's VOLE check hash 7.8 to 8.3 times as fast on an Apple M4 and 2.3 to 2.5
+  times on an AMD EPYC (Zen 3), where the throughput of PCLMULQDQ now bounds it (rows of 1,098 and
+  4,674 bytes).
 - The transposition of the rows of `V` and `Q` into one field element per bit position
   (`vole::transpose`) works on groups of 256 positions: four blocks of 64 × 64 bits, each
   transposed by six rounds of exchanges between rows (Eklundh's method), the four side by side in
   vector registers, with AVX2 on x86-64 where the processor has it. It gathered each position's
-  bits through transposes of 8 × 8 bits before.
+  bits through transposes of 8 × 8 bits before. On the EPYC it runs 9.4 to 10.4 times as fast
+  (37,376 positions in 0.21 against 1.94 ms), on the M4 6.0 to 6.3 times.
 - SHAKE128 hashes several inputs in step where the processor allows it: four states in the
   registers of AVX2 on x86-64, two with the SHA3 instructions of AArch64 (`keccak`'s own
   permutation of two states), one at a time elsewhere. H1 hashes the leaf commitments of up to four
   instances with the same number of leaves at once, in the commitment and in its reconstruction, as
   soon as their leaves are committed, and the prover grinds `chall3` over as many counters at once,
-  tried in order, so that it finds the counter that it found one at a time.
+  tried in order, so that it finds the counter that it found one at a time. H1 of a small
+  commitment runs 3.1 times as fast on the EPYC (0.93 against 2.91 ms) and 1.8 times on the M4, the
+  vector commitment of the small profile (`bavc::commit`) 1.57 and 1.36 times, and the grinding,
+  in traces of the phases of a proof, 2.9 to 3.1 times and 1.7 to 2.0 times.
 - The grinding checks whether an opening keeps within `T_open` nodes in a buffer that it marks and
   clears, allocated once per proof, where it allocated one of 2L − 1 flags for each challenge whose
   last bits are zero. Under the small profile only 2.3 % of those open within `T_open` (simulated
@@ -37,6 +44,21 @@ with additions.
   (rustc 1.100.0) and 8,432 on AArch64 macOS (rustc 1.100.1), against 9,640 and 8,888 with 0.2.0,
   inside the 16 KiB that `prove` overwrites, 1.8 times as much, and leaves nothing there
   (`examples/stack_depth.rs`).
+- Time: on an AMD EPYC (Milan, Zen 3), one core of a shared virtual machine under load (load average
+  about 105), the median of 24 runs of the same harness built against 0.2.0 and this version, in
+  alternated order, each run with an environment of another size (rustc 1.100.0): proving a
+  SHAKE256 preimage or a UOV signature on a secret message takes 8 % to 30 % less time and
+  verifying 17 % to 35 % less, and 7 % to 30 % and 18 % to 38 % less in a build with
+  `-C target-cpu=native` (12 runs). On an Apple M4 (rustc 1.100.1, the same method), in its own
+  build, proving takes 7 % to 26 % less and verifying 10 % to 30 % less, and built as for Linux
+  AArch64 (12 runs) 7 % to 26 % and 11 % to 30 % less. Statements that multiply bits and bytes in
+  their own code, whose witnesses are larger (the fast profile, 16 runs), prove in 22 % and 30 %
+  less time on the EPYC and 19 % and 25 % less on the M4, and verify in 35 % and 32 % less and 26 %
+  less. The passes of the constraints and the other building blocks are unchanged within 3 %, but
+  for the loop of 1,024 independent products in the harness on the M4, 4 % slower, whose code did
+  not change.
+- The binaries grow a little: a harness of three statements is 2.5 % larger on the M4 than with
+  0.2.0 (975 against 952 kB).
 - `--cfg voleith_portable` also turns off AVX2 on x86-64 for the transposition and SHAKE128.
 - Dependencies: `keccak` 0.2, the crate whose permutation `shake` runs, is a dependency with its
   feature `parallel` rather than a dependency of the tests only. It adds `hybrid-array`, which
