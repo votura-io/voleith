@@ -638,7 +638,7 @@ fn interpolate(z: &[Gf128]) -> Vec<Gf128> {
 ///
 /// With the feature `parallel`, the VOLE commitment, the VOLE check and the transposition run as
 /// tasks on rayon's threads, beside the statement's own work, which stays on the calling thread
-/// ([`prove_parallel`] runs the passes of the constraints as tasks too). Each task wipes the stack
+/// (`prove_parallel` runs the passes of the constraints as tasks too). Each task wipes the stack
 /// it used, and with `constant-time` they run on side-channel-toolkit's pool, whose threads keep
 /// DIT set. The proof is the same.
 ///
