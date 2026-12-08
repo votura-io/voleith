@@ -229,6 +229,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
+      # Which processor ran the screen: GitHub's runners differ.
+      - run: |
+          grep -m1 'model name' /proc/cpuinfo || lscpu | grep -E '^(Vendor ID|Model name)' \
+            || sysctl -n machdep.cpu.brand_string || true
       - run: cargo run --locked --release --example timing_screen
 
   # Fuzzing of `verify` (fuzz/, cargo-fuzz): arbitrary bytes and changes of valid proofs, a minute
