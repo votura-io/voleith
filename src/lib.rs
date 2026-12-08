@@ -12,6 +12,8 @@
 //! * [`gadgets`] constrain one block of SHAKE256 and the verification equation of UOV.
 //! * The prover keeps the witness out of its branches and memory addresses, and wipes its secrets
 //!   when they are dropped (feature `zeroize`).
+//! * With the feature `parallel`, proofs run on rayon's threads, and `prove_parallel` runs the
+//!   passes of the constraints as tasks too, for a statement that threads can share.
 //!
 //! Version 0.2, not audited. The design, the tests, the side-channel checks and the measurements
 //! are described in the [`docs/` folder](https://github.com/votura-io/voleith/tree/main/docs) of
@@ -76,6 +78,7 @@ pub mod cs;
 pub mod field;
 pub mod gadgets;
 pub mod oracle;
+mod par;
 pub mod prg;
 pub mod profile;
 pub mod proof;
@@ -83,6 +86,8 @@ mod sponge;
 pub mod uhash;
 pub mod vole;
 
+#[cfg(feature = "parallel")]
+pub use crate::proof::prove_parallel;
 pub use crate::{
     cs::{Eval, Lanes, Statement, Val},
     field::Gf128,

@@ -1,0 +1,235 @@
+//! The threads of a proof (the feature `parallel`), and the same calls in order on the calling
+//! thread without it.
+//!
+//! The tasks run on the threads of rayon: with the feature `constant-time` on side-channel-toolkit's
+//! pool, whose threads keep DIT set as the calling thread does during a proof, and otherwise in the
+//! pool of the caller (rayon's global pool, or the one that the caller runs in). Every task of the
+//! prover runs below a frame that overwrites the stack it used when it is done, so that no thread
+//! keeps the copies of secrets that its frames held, as [`crate::proof::prove`] does on the calling
+//! thread. The verifier's tasks, on public data, do not ([`Data`]). A task writes its results in
+//! place rather than returning them, so that no secret passes through rayon's own frames.
+//!
+//! A statement need not be `Sync`, so that the feature changes no signature: its work stays on the
+//! calling thread, and [`beside`] runs a task of the proof's own next to it.
+
+/// The bytes of stack that a task overwrites when it is done: those that a proof overwrites
+/// (`proof::PROVER_STACK_WIPE`), as a task is a part of a proof.
+#[cfg(feature = "parallel")]
+const TASK_STACK_WIPE: usize = crate::proof::PROVER_STACK_WIPE;
+
+/// Whether a task works on secrets, the prover's, or on public data only, the verifier's: only the
+/// first overwrite the stack they used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Data {
+    /// The prover's data, derived from the witness or its randomness.
+    Secret,
+    /// The verifier's data, all public.
+    Public,
+}
+
+/// Runs `f` below a frame that wipes the stack it used if `data` is secret, on whichever thread
+/// runs it.
+#[cfg(feature = "parallel")]
+#[inline(always)]
+fn task<R>(data: Data, f: impl FnOnce() -> R) -> R {
+    let r = below(f);
+    if data == Data::Secret {
+        side_channel_toolkit::wipe::wipe_stack_after::<TASK_STACK_WIPE>();
+    }
+    r
+}
+
+/// `f()` in a frame of its own, below the frame of [`task`] that wipes it.
+#[cfg(feature = "parallel")]
+#[inline(never)]
+fn below<R>(f: impl FnOnce() -> R) -> R {
+    f()
+}
+
+/// Runs `f` in the pool of the proof: side-channel-toolkit's with `constant-time`, otherwise the
+/// caller's.
+#[cfg(feature = "parallel")]
+#[inline]
+fn install<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+    #[cfg(feature = "constant-time")]
+    {
+        side_channel_toolkit::dit::pool().install(f)
+    }
+    #[cfg(not(feature = "constant-time"))]
+    {
+        f()
+    }
+}
+
+/// `f(i, chunk)` for the chunks of `chunk` items of `data` (the last one shorter), each chunk a
+/// task.
+#[inline]
+pub(crate) fn for_each_chunk<T: Send>(
+    kind: Data,
+    data: &mut [T],
+    chunk: usize,
+    f: impl Fn(usize, &mut [T]) + Sync,
+) {
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        install(|| {
+            data.par_chunks_mut(chunk)
+                .enumerate()
+                .with_max_len(1)
+                .for_each(|(i, c)| task(kind, || f(i, c)));
+        });
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        let _ = kind;
+        for (i, c) in data.chunks_mut(chunk).enumerate() {
+            f(i, c);
+        }
+    }
+}
+
+/// `a()` and `b()`, each a task, at once.
+#[inline]
+pub(crate) fn join(kind: Data, a: impl FnOnce() + Send, b: impl FnOnce() + Send) {
+    #[cfg(feature = "parallel")]
+    install(|| {
+        rayon::join(|| task(kind, a), || task(kind, b));
+    });
+    #[cfg(not(feature = "parallel"))]
+    {
+        let _ = kind;
+        a();
+        b();
+    }
+}
+
+/// `f(i, a_i, b_i)` for the chunks `a_i` of `ca` items of `a` and `b_i` of `cb` items of `b`, as
+/// many as the shorter has, each pair a task.
+#[inline]
+pub(crate) fn for_each_chunk2<A: Send, B: Send>(
+    kind: Data,
+    a: &mut [A],
+    ca: usize,
+    b: &mut [B],
+    cb: usize,
+    f: impl Fn(usize, &mut [A], &mut [B]) + Sync,
+) {
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        install(|| {
+            a.par_chunks_mut(ca)
+                .zip(b.par_chunks_mut(cb))
+                .enumerate()
+                .with_max_len(1)
+                .for_each(|(i, (x, y))| task(kind, || f(i, x, y)));
+        });
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        let _ = kind;
+        for (i, (x, y)) in a.chunks_mut(ca).zip(b.chunks_mut(cb)).enumerate() {
+            f(i, x, y);
+        }
+    }
+}
+
+/// [`for_each_chunk2`] with a scratch value made by `init`: once for all the chunks without the
+/// feature `parallel`, once per task with it.
+#[inline]
+pub(crate) fn for_each_chunk2_init<A: Send, B: Send, T>(
+    kind: Data,
+    a: &mut [A],
+    ca: usize,
+    b: &mut [B],
+    cb: usize,
+    init: impl Fn() -> T + Sync,
+    f: impl Fn(&mut T, usize, &mut [A], &mut [B]) + Sync,
+) {
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        install(|| {
+            a.par_chunks_mut(ca)
+                .zip(b.par_chunks_mut(cb))
+                .enumerate()
+                .with_max_len(1)
+                .for_each(|(i, (x, y))| task(kind, || f(&mut init(), i, x, y)));
+        });
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        let _ = kind;
+        let mut scratch = init();
+        for (i, (x, y)) in a.chunks_mut(ca).zip(b.chunks_mut(cb)).enumerate() {
+            f(&mut scratch, i, x, y);
+        }
+    }
+}
+
+/// [`for_each_chunk2`] over three slices.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn for_each_chunk3<A: Send, B: Send, C: Send>(
+    kind: Data,
+    a: &mut [A],
+    ca: usize,
+    b: &mut [B],
+    cb: usize,
+    c: &mut [C],
+    cc: usize,
+    f: impl Fn(usize, &mut [A], &mut [B], &mut [C]) + Sync,
+) {
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        install(|| {
+            a.par_chunks_mut(ca)
+                .zip(b.par_chunks_mut(cb))
+                .zip(c.par_chunks_mut(cc))
+                .enumerate()
+                .with_max_len(1)
+                .for_each(|(i, ((x, y), z))| task(kind, || f(i, x, y, z)));
+        });
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        let _ = kind;
+        let chunks = a.chunks_mut(ca).zip(b.chunks_mut(cb)).zip(c.chunks_mut(cc));
+        for (i, ((x, y), z)) in chunks.enumerate() {
+            f(i, x, y, z);
+        }
+    }
+}
+
+/// `work()` as a task of the proof's pool while the calling thread runs `here()`, which need not
+/// be `Send`: the statement's work beside the proof's own. Both are done when it returns. Without
+/// the feature `parallel`, `here()` and then `work()`.
+#[inline]
+pub(crate) fn beside<R>(kind: Data, work: impl FnOnce() + Send, here: impl FnOnce() -> R) -> R {
+    #[cfg(all(feature = "parallel", feature = "constant-time"))]
+    {
+        side_channel_toolkit::dit::pool().in_place_scope(|s| {
+            s.spawn(|_| task(kind, work));
+            here()
+        })
+    }
+    #[cfg(all(feature = "parallel", not(feature = "constant-time")))]
+    {
+        rayon::in_place_scope(|s| {
+            s.spawn(|_| task(kind, work));
+            here()
+        })
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        let _ = kind;
+        let r = here();
+        work();
+        r
+    }
+}
+
+/// Whether the tasks of [`beside`] and the others run at once: the feature `parallel`.
+pub(crate) const PARALLEL: bool = cfg!(feature = "parallel");

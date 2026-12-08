@@ -67,15 +67,18 @@ fn step<T>(name: &str, f: impl FnOnce() -> T) -> T {
 }
 
 /// Proves `st` for the secret witness `w` under both profiles, makes each proof public and
-/// verifies it. With `false_byte`, flips a bit of that byte of the witness and has the prover
-/// refuse it.
-fn check<S: Statement>(
+/// verifies it, and with the feature `parallel` proves it again with the passes as tasks
+/// (`prove_parallel`). With `false_byte`, flips a bit of that byte of the witness and has the
+/// prover refuse it.
+fn check<S: Statement + Sync>(
     name: &str,
     st: &S,
     w: &[u8],
     false_byte: Option<usize>,
     rng: &mut SecretRng,
-) {
+) where
+    S::Prepared: Sync,
+{
     let mut w = w.to_vec();
     secret(&mut w[..]);
     for profile in Profile::ALL {
@@ -89,6 +92,15 @@ fn check<S: Statement>(
             verify(&profile, st, b"ctgrind", &proof)
         })
         .expect("the proof verifies");
+        #[cfg(feature = "parallel")]
+        {
+            let mut proof = step(&format!("{case}: proving, the passes as tasks"), || {
+                voleith::prove_parallel(&profile, st, &w, b"ctgrind", rng)
+            })
+            .expect("a proof");
+            public(&mut proof[..]);
+            verify(&profile, st, b"ctgrind", &proof).expect("the proof verifies");
+        }
     }
     if let Some(byte) = false_byte {
         let mut false_witness = w.clone();

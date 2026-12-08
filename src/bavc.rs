@@ -8,6 +8,7 @@ use core::ops::Range;
 use crate::{
     aes::{self, Backend},
     oracle::{Hasher, Oracle},
+    par,
     prg::{Iv, LEAVES, NODES, SEED_BYTES, first_block, leaf_blocks, node_blocks},
     profile::{LAMBDA_BYTES, Profile},
     uhash::{leaf_hash, leaf_hashes},
@@ -94,24 +95,60 @@ fn levels(l: usize) -> impl Iterator<Item = Range<usize>> {
         .take_while(|level| !level.is_empty())
 }
 
-/// Expands the nodes `alphas` of one level, whose keys are set, into their children: node
-/// $`\alpha`$ with the tweak $`\alpha`$ into $`2\alpha + 1`$ and $`2\alpha + 2`$, [`NODES`] at a
-/// time.
-fn expand_nodes(keys: &mut [Seed], iv: &Iv, alphas: impl Iterator<Item = usize>) {
-    let mut alphas = alphas.peekable();
-    while alphas.peek().is_some() {
+/// The nodes of a level that a task expands with the feature `parallel` (`par`), some 11 µs of
+/// AES on an AMD EPYC (Zen 3): a level of at most as many nodes expands in one go.
+const LEVEL_CHUNK: usize = 1024;
+
+/// Expands the nodes of `level` for which `expand` holds, whose keys are set, into their
+/// children: node $`\alpha`$ with the tweak $`\alpha`$ into $`2\alpha + 1`$ and $`2\alpha + 2`$,
+/// the chunks of [`LEVEL_CHUNK`] nodes of a larger level as tasks. No node of a level is the
+/// ancestor of another ([`levels`]), and the children of the nodes $`a..b`$ are $`2a + 1..2b + 1`$,
+/// after the level.
+fn expand_level(
+    kind: par::Data,
+    keys: &mut [Seed],
+    iv: &Iv,
+    level: Range<usize>,
+    expand: &(impl Fn(usize) -> bool + Sync),
+) {
+    let (parents, children) = keys.split_at_mut(2 * level.start + 1);
+    let parents = &parents[level.clone()];
+    let children = &mut children[..2 * level.len()];
+    if level.len() <= LEVEL_CHUNK {
+        expand_nodes(parents, level.start, children, iv, expand);
+    } else {
+        par::for_each_chunk(kind, children, 2 * LEVEL_CHUNK, |c, kids| {
+            let first = c * LEVEL_CHUNK;
+            let parents = &parents[first..first + kids.len() / 2];
+            expand_nodes(parents, level.start + first, kids, iv, expand);
+        });
+    }
+}
+
+/// Expands the nodes from `first` on, whose keys are `parents`, those for which `expand` holds,
+/// into `children`, two each, [`NODES`] at a time.
+fn expand_nodes(
+    parents: &[Seed],
+    first: usize,
+    children: &mut [Seed],
+    iv: &Iv,
+    expand: &impl Fn(usize) -> bool,
+) {
+    let mut nodes = (0..parents.len()).filter(|&j| expand(first + j)).peekable();
+    while nodes.peek().is_some() {
         let mut batch = [0usize; NODES];
         let mut count = 0;
-        for (slot, alpha) in batch.iter_mut().zip(&mut alphas) {
-            *slot = alpha;
+        for (slot, j) in batch.iter_mut().zip(&mut nodes) {
+            *slot = j;
             count += 1;
         }
-        // the unused places of a last, short batch expand node 0 again, whose output is dropped
-        let node_keys = batch.map(|alpha| keys[alpha]);
-        let children = node_blocks(&node_keys, iv, &batch.map(|alpha| alpha as u32));
-        for (&alpha, [left, right]) in batch.iter().zip(children).take(count) {
-            keys[2 * alpha + 1] = left;
-            keys[2 * alpha + 2] = right;
+        // the unused places of a last, short batch expand the first node again, whose output is
+        // dropped
+        let node_keys = batch.map(|j| parents[j]);
+        let blocks = node_blocks(&node_keys, iv, &batch.map(|j| (first + j) as u32));
+        for (&j, [left, right]) in batch.iter().zip(blocks).take(count) {
+            children[2 * j] = left;
+            children[2 * j + 1] = right;
         }
     }
 }
@@ -123,7 +160,7 @@ fn construct_keys(profile: &Profile, r: &Seed, iv: &Iv) -> Vec<Seed> {
     let mut keys = vec![[0u8; SEED_BYTES]; 2 * l - 1];
     keys[0] = *r;
     for level in levels(l) {
-        expand_nodes(&mut keys, iv, level);
+        expand_level(par::Data::Secret, &mut keys, iv, level, &|_| true);
     }
     keys
 }
@@ -142,44 +179,40 @@ fn uhash_keys(profile: &Profile, iv: &Iv) -> Vec<[u8; 48]> {
         .collect()
 }
 
+/// The most instances of a profile, for the hashes of their leaf commitments on the stack.
+const MAX_TAU: usize = 32;
+
 /// `BAVC.Commit(r, iv)`.
 pub fn commit(profile: &Profile, r: &Seed, iv: &Iv) -> Commitment {
-    let l = profile.leaves();
+    let (l, tau, tau1) = (profile.leaves(), profile.tau(), profile.tau1());
+    assert!(tau <= MAX_TAU);
     let keys = construct_keys(profile, r, iv);
     let uhash = uhash_keys(profile, iv);
+    // the seeds and the commitments of the leaves, instance by instance, written in place (the
+    // vectors have their length, so that the secrets move nowhere else), and H1 of each
+    // instance's commitments, on the stack, so that the commitment frees no other block
+    // (`tests/wipe.rs`)
+    let mut seeds = vec![[0u8; SEED_BYTES]; l];
+    let mut coms = vec![[0u8; 3 * LAMBDA_BYTES]; l];
+    let mut hashes = [[0u8; 2 * LAMBDA_BYTES]; MAX_TAU];
+    {
+        // the instances of k bits, then those of k - 1 bits
+        let split = profile.leaf_offset(tau1);
+        let (seeds0, seeds1) = seeds.split_at_mut(split);
+        let (coms0, coms1) = coms.split_at_mut(split);
+        let (hashes0, hashes1) = hashes[..tau].split_at_mut(tau1);
+        let run = |first, seeds: &mut [Seed], coms: &mut [LeafCommitment], hashes: &mut [_]| {
+            commit_run(profile, &keys, iv, &uhash, first, seeds, coms, hashes);
+        };
+        par::join(
+            par::Data::Secret,
+            || run(0, seeds0, coms0, hashes0),
+            || run(tau1, seeds1, coms1, hashes1),
+        );
+    }
     let mut com_hasher = Hasher::new(Oracle::H1);
-    let mut seeds = Vec::with_capacity(l);
-    let mut coms = Vec::with_capacity(l);
-    // the instances group by group, each group's H1 once its leaves are committed, while they are
-    // in the cache
-    let mut i = 0;
-    while i < profile.tau() {
-        let count = group_len(profile, i);
-        for inst in i..i + count {
-            let tweak = (inst + l - 1) as u32;
-            let first = seeds.len();
-            debug_assert!(profile.leaves_of(inst).is_multiple_of(LEAVES));
-            for j in (0..profile.leaves_of(inst)).step_by(LEAVES) {
-                let leaf_keys: [Seed; LEAVES] =
-                    core::array::from_fn(|k| keys[profile.pos_in_tree(inst, j + k)]);
-                for blocks in &leaf_blocks(&leaf_keys, iv, tweak) {
-                    let (sd, rest) = split_leaf(blocks);
-                    seeds.push(sd);
-                    // the 48 bytes that LeafHash adds to its product, which becomes the
-                    // commitment below (the vector has its capacity, so the secret moves nowhere
-                    // else)
-                    coms.push(rest);
-                }
-            }
-            leaf_hashes(&uhash[inst], &seeds[first..], &mut coms[first..]);
-        }
-        let msgs: [&[u8]; 4] = core::array::from_fn(|k| {
-            let inst = i + k.min(count - 1);
-            let start = profile.leaf_offset(inst);
-            coms[start..start + profile.leaves_of(inst)].as_flattened()
-        });
-        group_hashes(&msgs[..count], |h| com_hasher.update(h));
-        i += count;
+    for h in &hashes[..tau] {
+        com_hasher.update(h);
     }
     Commitment {
         com: com_hasher.finish_array(),
@@ -188,25 +221,74 @@ pub fn commit(profile: &Profile, r: &Seed, iv: &Iv) -> Commitment {
     }
 }
 
-/// The number of instances from instance `i` whose leaf commitments H1 hashes at once: up to four
-/// with the same number of leaves as instance `i`, as many as the processor hashes in step
-/// (`sponge`).
-fn group_len(profile: &Profile, i: usize) -> usize {
-    let n = profile.leaves_of(i);
-    (i..profile.tau().min(i + 4))
-        .take_while(|&j| profile.leaves_of(j) == n)
-        .count()
+/// The leaves of the instances from `first` on, which have the same number of leaves, with H1 of
+/// each instance's commitments in `hashes`: group by group of up to four instances, as many as the
+/// processor hashes in step (`sponge`), each group's H1 once its leaves are committed, while they
+/// are in the cache. The groups and their instances as tasks.
+#[allow(clippy::too_many_arguments)]
+fn commit_run(
+    profile: &Profile,
+    keys: &[Seed],
+    iv: &Iv,
+    uhash: &[[u8; 48]],
+    first: usize,
+    seeds: &mut [Seed],
+    coms: &mut [LeafCommitment],
+    hashes: &mut [[u8; 2 * LAMBDA_BYTES]],
+) {
+    if hashes.is_empty() {
+        return;
+    }
+    let n = profile.leaves_of(first);
+    par::for_each_chunk3(
+        par::Data::Secret,
+        seeds,
+        4 * n,
+        coms,
+        4 * n,
+        hashes,
+        4,
+        |g, seeds, coms, hashes| {
+            let first = first + 4 * g;
+            par::for_each_chunk2(par::Data::Secret, seeds, n, coms, n, |k, seeds, coms| {
+                let inst = first + k;
+                commit_leaves(profile, keys, iv, &uhash[inst], inst, seeds, coms);
+            });
+            let msgs: [&[u8]; 4] =
+                core::array::from_fn(|k| coms[n * k.min(hashes.len() - 1)..][..n].as_flattened());
+            crate::sponge::hash_many(&msgs[..hashes.len()], Oracle::H1 as u8, hashes);
+        },
+    );
 }
 
-/// H1 of each of `msgs`, the leaf commitments of the instances of a group, given to `each` in
-/// order. The hashes stay on the stack, so that the commitment frees no other block
-/// (`tests/wipe.rs`).
-fn group_hashes(msgs: &[&[u8]], mut each: impl FnMut(&[u8; 2 * LAMBDA_BYTES])) {
-    let mut out = [[0u8; 2 * LAMBDA_BYTES]; 4];
-    crate::sponge::hash_many(msgs, Oracle::H1 as u8, &mut out[..msgs.len()]);
-    for h in &out[..msgs.len()] {
-        each(h);
+/// The seeds and the commitments of the leaves of instance `inst`, written into `seeds` and
+/// `coms`.
+fn commit_leaves(
+    profile: &Profile,
+    keys: &[Seed],
+    iv: &Iv,
+    uhash: &[u8; 48],
+    inst: usize,
+    seeds: &mut [Seed],
+    coms: &mut [LeafCommitment],
+) {
+    let tweak = (inst + profile.leaves() - 1) as u32;
+    debug_assert!(seeds.len().is_multiple_of(LEAVES));
+    for (j, (sds, cms)) in seeds
+        .as_chunks_mut::<LEAVES>()
+        .0
+        .iter_mut()
+        .zip(coms.as_chunks_mut::<LEAVES>().0)
+        .enumerate()
+    {
+        let leaf_keys: [Seed; LEAVES] =
+            core::array::from_fn(|k| keys[profile.pos_in_tree(inst, LEAVES * j + k)]);
+        for ((blocks, sd), cm) in leaf_blocks(&leaf_keys, iv, tweak).iter().zip(sds).zip(cms) {
+            // the 48 bytes that LeafHash adds to its product, which becomes the commitment
+            (*sd, *cm) = split_leaf(blocks);
+        }
     }
+    leaf_hashes(uhash, seeds, coms);
 }
 
 /// Marks the hidden leaves and their ancestors in `marked` and returns the number of marked
@@ -288,7 +370,12 @@ pub fn reconstruct(
     i_delta: &[usize],
     iv: &Iv,
 ) -> Option<([u8; 2 * LAMBDA_BYTES], Vec<Seed>)> {
-    let l = profile.leaves();
+    let (l, tau, tau1) = (profile.leaves(), profile.tau(), profile.tau1());
+    assert!(tau <= MAX_TAU);
+    // one hidden leaf, and so one commitment, per instance
+    if coms.len() != tau || i_delta.len() != tau {
+        return None;
+    }
     let mut marked = vec![false; 2 * l - 1];
     for (i, &d) in i_delta.iter().enumerate() {
         marked[profile.pos_in_tree(i, d)] = true;
@@ -309,57 +396,128 @@ pub fn reconstruct(
         return None;
     }
     for level in levels(l) {
-        expand_nodes(&mut keys, iv, level.filter(|&i| !marked[i]));
+        expand_level(par::Data::Public, &mut keys, iv, level, &|i| !marked[i]);
     }
     let uhash = uhash_keys(profile, iv);
+    // the seeds of the leaves of each instance but its hidden one, and H1 of each instance's
+    // commitments
+    let mut seeds = vec![[0u8; SEED_BYTES]; l - tau];
+    let mut hashes = [[0u8; 2 * LAMBDA_BYTES]; MAX_TAU];
+    {
+        let leaves = Known {
+            profile,
+            keys: &keys,
+            marked: &marked,
+            coms,
+            iv,
+            uhash: &uhash,
+        };
+        // the instances of k bits, then those of k - 1 bits
+        let split = profile.leaf_offset(tau1) - tau1;
+        let (seeds0, seeds1) = seeds.split_at_mut(split);
+        let (hashes0, hashes1) = hashes[..tau].split_at_mut(tau1);
+        par::join(
+            par::Data::Public,
+            || leaves.run(0, seeds0, hashes0),
+            || leaves.run(tau1, seeds1, hashes1),
+        );
+    }
     let mut com_hasher = Hasher::new(Oracle::H1);
-    let mut seeds = Vec::with_capacity(l - profile.tau());
-    let mut hidden = coms.iter();
-    // an instance's leaves in order, the first 16 bytes of each and its commitment
-    let most = (0..profile.tau())
-        .map(|i| profile.leaves_of(i))
-        .max()
-        .unwrap_or(0);
-    let mut x0s = vec![[0u8; 16]; most];
-    // the commitments of a group of up to four instances, for its H1 at once, reused from group to
-    // group: with those of all leaves at once (1 MiB under the small profile) the reconstruction
-    // took 1.10 times as long on an AMD EPYC (Zen 3), 13.4 against 12.2 ms with rows of 2857 bytes
-    // (`vole::reconstruct`, 12 alternated runs)
-    let mut group = vec![[0u8; 3 * LAMBDA_BYTES]; 4 * most];
-    let mut i = 0;
-    while i < profile.tau() {
-        let count = group_len(profile, i);
-        for (inst, tree_coms) in (i..i + count).zip(group.chunks_mut(most)) {
-            let tweak = (inst + l - 1) as u32;
-            let n = profile.leaves_of(inst);
-            debug_assert!(n.is_multiple_of(LEAVES));
-            for j in (0..n).step_by(LEAVES) {
-                // a hidden leaf's key is unknown (zero): its blocks are dropped
-                let alphas: [usize; LEAVES] =
-                    core::array::from_fn(|k| profile.pos_in_tree(inst, j + k));
-                let leaf_keys = alphas.map(|alpha| keys[alpha]);
-                let leaves = leaf_blocks(&leaf_keys, iv, tweak);
-                for (k, (alpha, blocks)) in alphas.iter().zip(&leaves).enumerate() {
-                    if marked[*alpha] {
-                        // its commitment comes with the opening, and a zero x0 keeps it as it is
-                        x0s[j + k] = [0; 16];
-                        tree_coms[j + k] = *hidden.next()?;
-                    } else {
-                        let (sd, rest) = split_leaf(blocks);
-                        seeds.push(sd);
-                        x0s[j + k] = sd;
-                        tree_coms[j + k] = rest;
-                    }
-                }
-            }
-            leaf_hashes(&uhash[inst], &x0s[..n], &mut tree_coms[..n]);
-        }
-        let msgs: [&[u8]; 4] = core::array::from_fn(|k| {
-            let k = k.min(count - 1);
-            group[k * most..k * most + profile.leaves_of(i + k)].as_flattened()
-        });
-        group_hashes(&msgs[..count], |h| com_hasher.update(h));
-        i += count;
+    for h in &hashes[..tau] {
+        com_hasher.update(h);
     }
     Some((com_hasher.finish_array(), seeds))
+}
+
+/// What the verifier knows of the leaves: the node keys outside the paths of the hidden leaves,
+/// which `marked` marks, and the commitments of the hidden leaves, one per instance.
+struct Known<'a> {
+    profile: &'a Profile,
+    keys: &'a [Seed],
+    marked: &'a [bool],
+    coms: &'a [LeafCommitment],
+    iv: &'a Iv,
+    uhash: &'a [[u8; 48]],
+}
+
+impl Known<'_> {
+    /// [`commit_run`] for the verifier: the seeds of the leaves of the instances from `first` on but
+    /// the hidden ones, with H1 of each instance's commitments in `hashes`. The commitments of a
+    /// group are kept for its H1 only: with those of all leaves at once (1 MiB under the small
+    /// profile) the reconstruction took 1.10 times as long on an AMD EPYC (Zen 3), 13.4 against
+    /// 12.2 ms with rows of 2857 bytes (`vole::reconstruct`, 12 alternated runs, 0.2.1).
+    fn run(&self, first: usize, seeds: &mut [Seed], hashes: &mut [[u8; 2 * LAMBDA_BYTES]]) {
+        if hashes.is_empty() {
+            return;
+        }
+        let n = self.profile.leaves_of(first);
+        // each instance's leaves in order, the first 16 bytes and the commitment of each, in
+        // buffers of a group's four instances: made once for all the groups without the feature
+        // `parallel`, as 0.2.1 did, and once per group, a task, with it
+        let buffers = || (vec![[0u8; 16]; 4 * n], vec![[0u8; 3 * LAMBDA_BYTES]; 4 * n]);
+        par::for_each_chunk2_init(
+            par::Data::Public,
+            seeds,
+            4 * (n - 1),
+            hashes,
+            4,
+            buffers,
+            |(x0s, group), g, seeds, hashes| {
+                let first = first + 4 * g;
+                let (x0s, group) = (&mut x0s[..hashes.len() * n], &mut group[..hashes.len() * n]);
+                par::for_each_chunk3(
+                    par::Data::Public,
+                    x0s,
+                    n,
+                    group,
+                    n,
+                    seeds,
+                    n - 1,
+                    |k, x0s, coms, seeds| {
+                        self.leaves(first + k, x0s, coms, seeds);
+                    },
+                );
+                let msgs: [&[u8]; 4] = core::array::from_fn(|k| {
+                    group[n * k.min(hashes.len() - 1)..][..n].as_flattened()
+                });
+                crate::sponge::hash_many(&msgs[..hashes.len()], Oracle::H1 as u8, hashes);
+            },
+        );
+    }
+
+    /// The leaves of instance `inst`: the first 16 bytes and the commitment of each in `x0s` and
+    /// `coms`, and the seeds of all but the hidden one in `seeds`.
+    fn leaves(
+        &self,
+        inst: usize,
+        x0s: &mut [[u8; 16]],
+        coms: &mut [LeafCommitment],
+        seeds: &mut [Seed],
+    ) {
+        let profile = self.profile;
+        let tweak = (inst + profile.leaves() - 1) as u32;
+        let n = x0s.len();
+        debug_assert!(n.is_multiple_of(LEAVES));
+        let mut known = seeds.iter_mut();
+        for j in (0..n).step_by(LEAVES) {
+            // a hidden leaf's key is unknown (zero): its blocks are dropped
+            let alphas: [usize; LEAVES] =
+                core::array::from_fn(|k| profile.pos_in_tree(inst, j + k));
+            let leaf_keys = alphas.map(|alpha| self.keys[alpha]);
+            let leaves = leaf_blocks(&leaf_keys, self.iv, tweak);
+            for (k, (alpha, blocks)) in alphas.iter().zip(&leaves).enumerate() {
+                if self.marked[*alpha] {
+                    // its commitment comes with the opening, and a zero x0 keeps it as it is
+                    x0s[j + k] = [0; 16];
+                    coms[j + k] = self.coms[inst];
+                } else {
+                    let (sd, rest) = split_leaf(blocks);
+                    *known.next().expect("one hidden leaf per instance") = sd;
+                    x0s[j + k] = sd;
+                    coms[j + k] = rest;
+                }
+            }
+        }
+        leaf_hashes(&self.uhash[inst], x0s, coms);
+    }
 }

@@ -19,6 +19,7 @@ use crate::{
     aes::{Backend, Ciphers},
     bavc::{self, Commitment, Decommitment, LeafCommitment, Seed},
     field::Gf128,
+    par,
     prg::{Iv, first_block},
     profile::{LAMBDA, LAMBDA_BYTES, Profile},
 };
@@ -82,7 +83,7 @@ fn xor_into(acc: &mut [u8], x: &[u8]) {
 }
 
 /// `ConvertToVOLE` for instance `round`: writes its `depth` rows into `rows`
-/// ($`\mathit{depth} \cdot \hat\ell / 8`$ bytes, overwritten) and returns $`u_i`$. `seeds` gives
+/// ($`\mathit{depth} \cdot \hat\ell / 8`$ bytes, overwritten) and $`u_i`$ into `u`. `seeds` gives
 /// the $`N_i`$ leaf seeds in order, `None` for a leaf that contributes zero (the verifier's
 /// hidden leaf). Not inlined: its frame (the schedules of eight leaves, 3.5 KiB on x86-64) then
 /// lies beside the hashing of the leaf commitments rather than above it, which kept the prover's
@@ -95,7 +96,8 @@ fn convert_to_vole<'a>(
     iv: &Iv,
     rows: &mut [u8],
     lhat_bytes: usize,
-) -> Vec<u8> {
+    u: Option<&mut [u8]>,
+) {
     let block = first_block(iv, round as u32 + TWEAK_OFFSET);
     let backend = Backend::detect();
     let n = profile.leaves_of(round);
@@ -144,7 +146,9 @@ fn convert_to_vole<'a>(
         }
     }
     debug_assert_eq!(top, 1);
-    slots[..l].to_vec()
+    if let Some(u) = u {
+        u.copy_from_slice(&slots[..l]);
+    }
 }
 
 /// The prover's VOLE commitment (`VOLECommit`).
@@ -164,24 +168,41 @@ pub struct VoleCommitment {
 /// $`\mathrm{VOLECommit}(r, \mathit{iv}, \hat\ell)`$.
 pub fn commit(profile: &Profile, r: &Seed, iv: &Iv, lhat_bytes: usize) -> VoleCommitment {
     let Commitment { com, decom, seeds } = bavc::commit(profile, r, iv);
-    let mut v = Rows::zero(lhat_bytes);
-    let mut c = vec![0u8; (profile.tau() - 1) * lhat_bytes];
-    let mut u = Secret::new(Vec::new());
-    for i in 0..profile.tau() {
-        let start = profile.leaf_offset(i);
-        let seeds_i = seeds[start..start + profile.leaves_of(i)].iter().map(Some);
-        let rows = v.rows_mut(profile.bit_offset(i), profile.depth(i));
-        // `u_i ⊕ c_i = u`: every `u_i` is as secret as `u`
-        let u_i = Secret::new(convert_to_vole(profile, i, seeds_i, iv, rows, lhat_bytes));
-        if i == 0 {
-            u = u_i;
-        } else {
-            let ci = &mut c[(i - 1) * lhat_bytes..i * lhat_bytes];
-            for ((dst, a), b) in ci.iter_mut().zip(u_i.iter()).zip(u.iter()) {
-                *dst = a ^ b;
+    let (l, tau, tau1) = (lhat_bytes, profile.tau(), profile.tau1());
+    let mut v = Rows::zero(l);
+    // every `u_i` in place: as secret as `u`, since `u_i ⊕ c_i = u`, and wiped on drop
+    let mut us = Secret::new(vec![0u8; tau * l]);
+    {
+        // the rows of the instances of k bits, then those of k - 1 bits
+        let rows = v.rows_mut(0, profile.bit_offset(tau));
+        let (rows0, rows1) = rows.split_at_mut(profile.bit_offset(tau1) * l);
+        let (us0, us1) = us.split_at_mut(tau1 * l);
+        let run = |first: usize, rows: &mut [u8], us: &mut [u8]| {
+            if us.is_empty() {
+                return;
             }
+            let (depth, n) = (profile.depth(first), profile.leaves_of(first));
+            par::for_each_chunk2(par::Data::Secret, rows, depth * l, us, l, |k, rows, u| {
+                let start = profile.leaf_offset(first + k);
+                let seeds_i = seeds[start..start + n].iter().map(Some);
+                convert_to_vole(profile, first + k, seeds_i, iv, rows, l, Some(u));
+            });
+        };
+        par::join(
+            par::Data::Secret,
+            || run(0, rows0, us0),
+            || run(tau1, rows1, us1),
+        );
+    }
+    let mut c = vec![0u8; (tau - 1) * l];
+    let (u0, rest) = us.split_at(l);
+    for (ci, ui) in c.chunks_mut(l).zip(rest.chunks(l)) {
+        for ((dst, a), b) in ci.iter_mut().zip(ui).zip(u0) {
+            *dst = a ^ b;
         }
     }
+    let u = Secret::new(u0.to_vec());
+    drop(us);
     let mut seeds = seeds;
     for s in &mut seeds {
         if cfg!(feature = "zeroize") {
@@ -209,32 +230,44 @@ pub fn reconstruct(
     lhat_bytes: usize,
 ) -> Option<([u8; 2 * LAMBDA_BYTES], Rows)> {
     let (com, seeds) = bavc::reconstruct(profile, coms, nodes, i_delta, iv)?;
-    let mut q = Rows::zero(lhat_bytes);
-    let mut offset = 0;
-    for (i, &delta_i) in i_delta.iter().enumerate() {
-        let n = profile.leaves_of(i);
-        let seeds_i = &seeds[offset..offset + n - 1];
-        // index j ⊕ Δ_i: the hidden leaf comes first, as zero
-        let ordered = (0..n).map(|jx| {
-            if jx == 0 {
-                None
-            } else {
-                let j = jx ^ delta_i;
-                Some(&seeds_i[if j < delta_i { j } else { j - 1 }])
+    let (l, tau, tau1) = (lhat_bytes, profile.tau(), profile.tau1());
+    let mut q = Rows::zero(l);
+    {
+        // the rows of the instances of k bits, then those of k - 1 bits
+        let rows = q.rows_mut(0, profile.bit_offset(tau));
+        let (rows0, rows1) = rows.split_at_mut(profile.bit_offset(tau1) * l);
+        let run = |first: usize, rows: &mut [u8]| {
+            if rows.is_empty() {
+                return;
             }
-        });
-        let depth = profile.depth(i);
-        let rows = q.rows_mut(profile.bit_offset(i), depth);
-        let _ = convert_to_vole(profile, i, ordered, iv, rows, lhat_bytes);
-        if i != 0 {
-            let ci = &c[(i - 1) * lhat_bytes..i * lhat_bytes];
-            for b in 0..depth {
-                if (delta_i >> b) & 1 == 1 {
-                    xor_into(&mut rows[b * lhat_bytes..(b + 1) * lhat_bytes], ci);
+            let (depth, n) = (profile.depth(first), profile.leaves_of(first));
+            par::for_each_chunk(par::Data::Public, rows, depth * l, |k, rows| {
+                let i = first + k;
+                let delta_i = i_delta[i];
+                // the seeds of the instances before i, all but one leaf of each
+                let offset = profile.leaf_offset(i) - i;
+                let seeds_i = &seeds[offset..offset + n - 1];
+                // index j ⊕ Δ_i: the hidden leaf comes first, as zero
+                let ordered = (0..n).map(|jx| {
+                    if jx == 0 {
+                        None
+                    } else {
+                        let j = jx ^ delta_i;
+                        Some(&seeds_i[if j < delta_i { j } else { j - 1 }])
+                    }
+                });
+                convert_to_vole(profile, i, ordered, iv, rows, l, None);
+                if i != 0 {
+                    let ci = &c[(i - 1) * l..i * l];
+                    for (b, row) in rows.chunks_mut(l).enumerate() {
+                        if (delta_i >> b) & 1 == 1 {
+                            xor_into(row, ci);
+                        }
+                    }
                 }
-            }
-        }
-        offset += n - 1;
+            });
+        };
+        par::join(par::Data::Public, || run(0, rows0), || run(tau1, rows1));
     }
     Some((com, q))
 }
@@ -242,26 +275,43 @@ pub fn reconstruct(
 /// The field element of every bit position `c` in `[start, start + count)` of the rows:
 /// $`\sum_b \mathrm{bit}_c(\mathit{row}_b) x^b`$, 256 positions at a time ([`transpose_group`]).
 ///
-/// Not inlined, so that the 2 KiB that a group takes do not add to the frame of the prover, below
-/// which the constraint passes run.
+/// Its work is not inlined (`transpose_as`), so that the 2 KiB that a group takes do not add to
+/// the frame of the prover, below which the constraint passes run.
 ///
 /// # Panics
 /// If `start` is not a multiple of 8 or the positions go beyond the rows.
-#[inline(never)]
+#[inline]
 pub fn transpose(rows: &Rows, start: usize, count: usize) -> Vec<Gf128> {
+    transpose_as(par::Data::Secret, rows, start, count)
+}
+
+/// [`transpose`] of rows that are secret, the prover's, or public, the verifier's, whose tasks
+/// then do not wipe their stack (`par`).
+///
+/// # Panics
+/// As [`transpose`].
+#[inline(never)]
+pub(crate) fn transpose_as(kind: par::Data, rows: &Rows, start: usize, count: usize) -> Vec<Gf128> {
     assert!(start.is_multiple_of(8) && start / 8 + count.div_ceil(8) <= rows.lhat_bytes);
     // whole groups, the last one's positions beyond `count` dropped (from the capacity, which the
     // prover's wiping of the columns covers)
     let mut out = vec![Gf128::ZERO; count.next_multiple_of(GROUP)];
-    // the groups' scratch, zeroed once here rather than in each group (a call of `memset`)
-    let mut m = [[0u64; 4]; 64];
-    for (g, group) in out.as_chunks_mut::<GROUP>().0.iter_mut().enumerate() {
-        let offset = start / 8 + GROUP / 8 * g;
-        transpose_group(&rows.data, rows.lhat_bytes, offset, &mut m, group);
-    }
+    // the groups in tasks of TASK_GROUPS, each task's scratch zeroed once rather than in each
+    // group (a call of `memset`)
+    par::for_each_chunk(kind, &mut out, TASK_GROUPS * GROUP, |t, groups| {
+        let mut m = [[0u64; 4]; 64];
+        for (g, group) in groups.as_chunks_mut::<GROUP>().0.iter_mut().enumerate() {
+            let offset = start / 8 + GROUP / 8 * (TASK_GROUPS * t + g);
+            transpose_group(&rows.data, rows.lhat_bytes, offset, &mut m, group);
+        }
+    });
     out.truncate(count);
     out
 }
+
+/// The groups of [`transpose`] that a task transposes with the feature `parallel` (`par`): 2,048
+/// positions, some 9 µs on an AMD EPYC (Zen 3).
+const TASK_GROUPS: usize = 8;
 
 /// The bit positions of a group of [`transpose_group`]: four blocks of 64.
 const GROUP: usize = 256;

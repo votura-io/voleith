@@ -19,6 +19,10 @@ checked, what the checks found and where they stop.
   branch on any value. A false witness shows only by the refusal, not by where it fails.
 * The challenges are public: they are hashes of commitments to the witness.
 * The verifier works on public data only.
+* With the feature `parallel`, the tasks of a proof run on rayon's threads, and with
+  `constant-time` on side-channel-toolkit's pool, whose threads keep DIT set for their life, as
+  the calling thread does during the proof. The tasks are the same code on the same data, and
+  each writes its results in place, so that no secret passes through rayon's own frames.
 
 ## Constant time under Memcheck
 
@@ -28,7 +32,9 @@ proofs under both profiles: products of bits at degrees 3 and 5, products in GF(
 preimage under both layouts, the UOV equation, and the UOV verification under both layouts. For
 each it also checks the refusal of a false witness. Memcheck must report nothing.
 
-CI runs it, with the features `constant-time` and `ctgrind`, on:
+CI runs it, with the features `constant-time` and `ctgrind`, on the systems below, and on x86-64
+Linux a second time with the feature `parallel`, where Memcheck follows the tasks on rayon's
+threads and the test proves each statement with `prove_parallel` as well:
 
 | system | products | AES | SHAKE128 of several inputs |
 |---|---|---|---|
@@ -130,9 +136,12 @@ With the feature `zeroize`, the secrets of a proof are wiped when they are dropp
 * the sponges of the random oracles, those that hash several inputs at once among them, and the
   key schedules of AES
 
-After a proof, `prove` overwrites 16 KiB of stack below its frame, 1.8 times what a proof of the
+After a proof, `prove` overwrites 16 KiB of stack below its frame, 1.7 times what a proof of the
 test statements uses. Round keys that the AES kernels make as they go may stay there otherwise.
-Your statement's constraint code runs inside the proof and counts toward that depth.
+Your statement's constraint code runs inside the proof and counts toward that depth. With the
+feature `parallel`, each task of a proof does the same on the thread that ran it: it runs in a
+frame of its own below one that overwrites 16 KiB under it when the task is done, as a task is a
+part of a proof.
 `Layout::write_witness` writes the witness of the SHAKE256 gadget without a copy on the heap, and
 overwrites the stack after it too.
 
@@ -149,10 +158,13 @@ How the wiping is checked:
   prover's evaluations of each statement, the plain check and the passes that `prove` runs among
   them, free nothing with data in it, a gadget output that a statement drops is seen, and the VOLE
   commitment frees no secret and wipes `u`, the rows of `V` and the keys of the nodes when it is
-  dropped.
-* `examples/stack_depth.rs` measures the stack that a proof uses: at most 8,920 bytes on x86-64
-  Linux and 8,432 on AArch64 macOS (rustc 1.100, 2026-12-08). It also checks that nothing is left
-  in the 16 KiB that `prove` overwrites. CI runs it on x86-64 and arm64 Linux and on macOS.
+  dropped. With the feature `parallel` it inspects the blocks that rayon's threads free as well,
+  where the commitment's tasks free what they used: the same blocks as without the feature.
+* `examples/stack_depth.rs` measures the stack that a proof uses: at most 9,576 bytes on x86-64
+  Linux and 8,064 on AArch64 macOS (rustc 1.100, 2026-12-08), and with the feature `parallel`
+  9,528 and 9,152 on the calling thread. It also checks that nothing is left in the 16 KiB that
+  `prove` overwrites. CI runs it on x86-64 and arm64 Linux and on macOS. It does not measure the
+  tasks on rayon's threads, each a part of a proof that overwrites as many bytes.
 
 ## Limits
 

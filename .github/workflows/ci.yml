@@ -43,6 +43,7 @@ jobs:
           components: clippy
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo clippy --locked --all-targets --features constant-time -- -D warnings
+      - run: cargo clippy --locked --all-targets --features parallel -- -D warnings
       - run: cargo clippy --locked --all-targets --no-default-features -- -D warnings
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
@@ -61,6 +62,8 @@ jobs:
       - run: cargo test --locked
       - run: cargo test --locked --features constant-time
       - run: cargo test --locked --no-default-features
+      - run: cargo test --locked --features parallel
+      - run: cargo test --locked --features parallel,constant-time
 
   # The portable carry-less multiplication on x86-64 and arm64, which processors without PCLMULQDQ
   # or PMULL run: the test vectors of faest-rs and the pinned proofs on that path.
@@ -101,7 +104,8 @@ jobs:
   # carry-less multiplication and the AES that it checks (VOLEITH_BACKEND, VOLEITH_AES), and the
   # check fails if the binary runs others: PCLMULQDQ and AES-NI on x86-64 (Valgrind offers no VAES)
   # and PMULL and the AES instructions on arm64, all detected at run time, then the portable
-  # product with the software AES of the `aes` crate on both.
+  # product with the software AES of the `aes` crate on both. The first job twice, the second time
+  # with the feature `parallel`, whose tasks Memcheck follows on rayon's threads.
   valgrind:
     strategy:
       fail-fast: false
@@ -110,6 +114,10 @@ jobs:
           - os: ubuntu-latest
             backend: pclmulqdq
             aes: aes-ni
+          - os: ubuntu-latest
+            backend: pclmulqdq
+            aes: aes-ni
+            features: constant-time,ctgrind,parallel
           - os: ubuntu-24.04-arm
             backend: pmull
             aes: armv8
@@ -128,16 +136,17 @@ jobs:
       VOLEITH_BACKEND: ${{ matrix.backend }}
       VOLEITH_AES: ${{ matrix.aes }}
       RUSTFLAGS: ${{ matrix.rustflags }}
+      FEATURES: ${{ matrix.features || 'constant-time,ctgrind' }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
       - run: sudo apt-get update && sudo apt-get install -y valgrind
-      - run: cargo test --locked --release --features constant-time,ctgrind --test ctgrind --no-run
+      - run: cargo test --locked --release --features "$FEATURES" --test ctgrind --no-run
       - name: valgrind --tool=memcheck
         run: |
-          bin=$(cargo test --locked --release --features constant-time,ctgrind --test ctgrind --no-run \
+          bin=$(cargo test --locked --release --features "$FEATURES" --test ctgrind --no-run \
             --message-format=json \
             | jq -r 'select(.executable != null and .target.name == "ctgrind") | .executable')
           valgrind --error-exitcode=1 --track-origins=yes --num-callers=40 "$bin"

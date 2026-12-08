@@ -5,17 +5,56 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
 ## [Unreleased]
 
+Proofs are those of 0.2.1 and the versions before it byte for byte, with or without the new
+feature, pinned by `tests/pinned_proofs.rs`. The API of 0.2.1 holds, with additions.
+
+### Added
+
+- The feature `parallel`: proofs and verifications on rayon's threads. `prove` and `verify` run the
+  parts of a proof that do not touch the statement as tasks, beside the statement's own work on the
+  calling thread: the levels of the GGM tree, the leaves of each instance with their LeafHash and
+  H1 of each group of instances, `ConvertToVOLE` of each instance, the VOLE check in tasks of 16
+  rows, and the transposition in tasks of 2,048 positions. The witness check runs beside the VOLE
+  commitment, and the statement's preparation beside the transposition. `Statement` asks for no
+  `Sync`, so no signature changes, and `prove_parallel` runs the passes of the constraints as tasks
+  too, for a statement that threads can share (`Statement + Sync` with `Sync` prepared values).
+  Each task runs in a frame of its own below one that overwrites 16 KiB of the stack it used when
+  it is done, as `prove` does after a proof, and writes its results in place, so that no secret
+  passes through rayon's own frames. The verifier's tasks, on public data, do not overwrite their
+  stack. With `constant-time` the tasks run on side-channel-toolkit's pool, whose threads keep DIT
+  set, otherwise in the pool of the caller. With 4 threads, `prove_parallel` proves the SHAKE256
+  preimage of degree 16 under the fast profile in 0.92 ms on an Apple M4 and 2.15 ms on an AMD EPYC,
+  against 2.68 and 6.26 ms with one thread. Verification with 4 threads takes 0.33 to 0.52 times
+  the time of one thread under the small profile on both machines, and 0.43 to 0.89 times under
+  the fast one (docs/performance.md).
+- CI runs the tests, clippy and Memcheck's constant-time check with the feature, the last on
+  x86-64 Linux with `prove_parallel` as well. `tests/wipe.rs` inspects the blocks that rayon's
+  threads free when the feature is on.
+
 ### Changed
+
+- `prove` draws its 32 random bytes before anything else, so a refused witness draws them too.
+  With the feature `parallel` the commitment needs them while the witness is checked.
+- `bavc::reconstruct` returns `None` when it is given other than one hidden commitment and one
+  index per instance, which a proof's encoding always gives.
 
 - `VOLEHash` multiplies two blocks per instruction with VPCLMULQDQ on x86-64 where the processor
   has it and AVX2, in batches of eight blocks as before. On an AMD EPYC (Zen 3) PCLMULQDQ and
   VPCLMULQDQ both take one instruction every two cycles and four cycles of latency (measured on its
   core), and the products, about seven instructions per block with PCLMULQDQ, bound the hash at
-  some 16 cycles per block. The 129 rows of a VOLE check hash 1.94 times as fast there with rows
-  of 4,674 bytes (198.7 against 102.6 µs) and 1.72 times with rows of 1,098 bytes (50.5 against
-  29.4 µs), in 4 alternated runs. Its first and last batches come from copies and the others are
+  some 16 cycles per block. The 129 rows of a VOLE check hash 1.93 times as fast there with rows
+  of 4,674 bytes (197.2 against 102.4 µs) and 1.71 times with rows of 1,098 bytes (50.5 against
+  29.5 µs), in 24 alternated runs. Its first and last batches come from copies and the others are
   read in place, with no index checked at run time: the assembly checker reads its probe without a
   panic's path.
+- With one thread on the EPYC, against 0.2.1 in the same runs: proofs under the small profile take
+  0.90 to 0.91 times the time (the BAVC commitment of that profile 0.66 times, 2.10 against
+  3.17 ms), and the statements with their own products prove and verify in 0.84 to 0.96 times the
+  time, also with every function aligned to 64 bytes. Other proofs and verifications are within
+  3 %. The parts that the feature `parallel` splits into tasks write their results in place now,
+  but which change gives these gains is not identified. On the Apple M4, proofs are within 1 % of
+  0.2.1 and verifications take 1.01 to 1.03 times the time, 1.00 to 1.02 with every function
+  aligned (12 runs, the M4 in use).
 
 ## [0.2.1] - 2026-12-08
 

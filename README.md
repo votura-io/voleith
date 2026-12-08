@@ -84,13 +84,16 @@ context string: the proof verifies only with the same context.
 
 There are two profiles at the 128-bit security level, with the VOLE parameters of FAEST-128s and
 FAEST-128f: `Profile::SMALL` for shorter proofs and `Profile::FAST` for faster ones. Measured on
-an Apple M4 with one thread, the median of 24 runs of voleith 0.2.1 (small / fast):
+an Apple M4 with one thread, the median of 12 runs of voleith 0.2.2 (small / fast):
 
 | statement | proof | prove | verify |
 |---|---|---|---|
-| SHAKE256 preimage, degree 16 | 14.3 / 20.1 kB | 5.82 / 2.69 ms | 3.27 / 0.68 ms |
-| UOV signature on a secret message, degree 16 | 15.7 / 22.2 kB | 6.49 / 3.37 ms | 3.90 / 1.15 ms |
-| SHAKE256 preimage, degree 2 | 53.6 / 77.3 kB | 11.3 / 2.55 ms | 10.1 / 2.02 ms |
+| SHAKE256 preimage, degree 16 | 14.3 / 20.1 kB | 5.60 / 2.68 ms | 3.29 / 0.68 ms |
+| UOV signature on a secret message, degree 16 | 15.7 / 22.2 kB | 6.69 / 3.41 ms | 3.92 / 1.15 ms |
+| SHAKE256 preimage, degree 2 | 53.6 / 77.3 kB | 10.8 / 2.51 ms | 10.1 / 1.99 ms |
+
+With the feature `parallel` and 4 threads, `prove_parallel` proves the first two in 2.35 / 0.92 ms
+and 2.91 / 1.36 ms.
 
 At degree 16 the SHAKE256 gadget commits 4 intermediate states of the permutation, at degree 2
 all 23 of them, so degree 16 gives proofs about 3.8 times smaller. Results on an AMD EPYC server,
@@ -103,6 +106,7 @@ the building blocks and the method are in [docs/performance.md](docs/performance
 | `zeroize` | on | Wipes the secrets of a proof when they are dropped, and the stack after a proof. |
 | `constant-time` | off | Sets Arm's DIT (data-independent timing) around a proof, and turns on the timing measures of quadric-uov that cost time. voleith's own constant-time code needs no feature. |
 | `ctgrind` | off | Valgrind's client requests, for the constant-time test `tests/ctgrind.rs`. |
+| `parallel` | off | Proves and verifies on rayon's threads: the VOLE commitment, the VOLE check and the transposition run beside the statement's own work, and `prove_parallel` runs the passes of the constraints as tasks too, for a statement that is `Sync`. Each task wipes the stack it used, and with `constant-time` the threads keep DIT set. The proofs are the same. |
 
 `zeroize` and `constant-time` are passed on to quadric-uov.
 
@@ -116,7 +120,8 @@ the building blocks and the method are in [docs/performance.md](docs/performance
 The instructions are detected at run time, unless the target guarantees them, as Apple's targets
 do. `field::backend()` and `prg::backend()` name the code in use, and `--cfg voleith_portable`
 selects the portable code everywhere. With the same randomness, every backend gives the same
-proof. voleith is single-threaded.
+proof. voleith runs on the calling thread, or with the feature `parallel` on rayon's threads as
+well.
 
 ## Security
 

@@ -651,6 +651,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "51bdb9c172a5591da6a94b378ba886d94a596269b3842c670f3c64109b7347dc"
 dependencies = [
  "libc",
+ "rayon",
  "zeroize",
 ]
 
@@ -729,6 +730,7 @@ dependencies = [
  "quadric-uov",
  "rand",
  "rand_core",
+ "rayon",
  "serde_json",
  "sha2",
  "shake",

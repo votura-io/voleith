@@ -620,7 +620,7 @@ pub fn mul4_batched(a: &[Gf128; 4], b: &[Gf128; 4]) -> [Gf128; 4] {
 /// The products of one backend, chosen once per proof by [`with_products`], so that the products
 /// of a statement's constraints and the absorptions of `ZKHash` go to it without a detection each.
 /// Each implementation holds the token that shows the processor has its instructions.
-pub(crate) trait Products: Copy {
+pub(crate) trait Products: Copy + Send + Sync {
     /// $`a \cdot b`$.
     fn mul(self, a: Gf128, b: Gf128) -> Gf128;
     /// The four products $`a_i b_i`$ ([`mul4`]).

@@ -50,6 +50,8 @@ uov = { package = "quadric-uov", version = "0.2", default-features = false, feat
 # 0.1.6 runs `ct` on assembly on 32-bit Arm and RISC-V. 0.1.8 is the version tested: nothing that
 # voleith calls changed in it.
 side-channel-toolkit = { version = "0.1.8", default-features = false, features = ["std"] }
+# The threads of a proof (the feature `parallel`).
+rayon = { version = "1.12", default-features = false, optional = true }
 
 [features]
 default = ["zeroize"]
@@ -64,6 +66,11 @@ ctgrind = ["side-channel-toolkit/ctgrind", "uov/ctgrind"]
 # values, the stack after a proof, the SHAKE sponges (and those of quadric-uov), and the key
 # schedules of the `aes` crate where it serves.
 zeroize = ["uov/zeroize", "shake/zeroize", "side-channel-toolkit/zeroize", "aes/zeroize"]
+# A proof on several threads of rayon, each task wiping its stack when it is done: the instances of
+# the VOLE commitment, the rows of the VOLE check and the transposition, beside the statement's own
+# work, and `prove_parallel` the passes of the constraints. With `constant-time`, on
+# side-channel-toolkit's pool, whose threads keep DIT set.
+parallel = ["dep:rayon", "side-channel-toolkit/rayon"]
 
 [dev-dependencies]
 # The timing screen (`examples/timing_screen.rs`): dudect's test of side-channel-toolkit. Without
@@ -75,6 +82,9 @@ rand = { version = "0.10", features = ["std", "std_rng"] }
 serde_json = "1"
 sha2 = "0.11"
 criterion = "0.8"
+# `tests/wipe.rs`: whether a block is freed on one of rayon's threads, where the tasks of the
+# feature `parallel` run.
+rayon = { version = "1.12", default-features = false }
 
 [[bench]]
 name = "voleith"
@@ -91,6 +101,7 @@ name = "asmcheck_probes"
 crate-type = ["cdylib"]
 
 [package.metadata.docs.rs]
+features = ["parallel"]
 rustdoc-args = ["--html-in-header", "docs/katex-header.html"]
 
 [lints.rust]

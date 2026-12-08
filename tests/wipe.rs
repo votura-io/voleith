@@ -17,6 +17,10 @@ mod common;
 use std::{
     alloc::{GlobalAlloc, Layout as AllocLayout, System},
     cell::Cell,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
+    },
 };
 
 use common::{
@@ -55,6 +59,14 @@ enum Block {
     NotZero,
 }
 
+/// Whether the frees of rayon's threads are inspected too, with the feature `parallel`, whose
+/// tasks run there: what they free counts in `OTHERS` and `OTHERS_DIRTY`, and the tests take
+/// turns (`TURNS`). The other tests run no tasks.
+static EVERY_THREAD: AtomicBool = AtomicBool::new(false);
+static OTHERS: AtomicUsize = AtomicUsize::new(0);
+static OTHERS_DIRTY: AtomicUsize = AtomicUsize::new(0);
+static TURNS: Mutex<()> = Mutex::new(());
+
 thread_local! {
     /// Whether this thread's frees are inspected. Each test runs on a thread of its own.
     static WATCHING: Cell<bool> = const { Cell::new(false) };
@@ -76,7 +88,18 @@ unsafe impl GlobalAlloc for Inspect {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: AllocLayout) {
-        if WATCHING.try_with(Cell::get).unwrap_or(false) {
+        let this_thread = WATCHING.try_with(Cell::get).unwrap_or(false);
+        // rayon's index of the thread is a thread-local pointer without a destructor, which
+        // reading allocates nothing
+        if !this_thread && EVERY_THREAD.load(Relaxed) && rayon::current_thread_index().is_some() {
+            // SAFETY: as below.
+            let bytes = unsafe { core::slice::from_raw_parts(ptr, layout.size()) };
+            OTHERS.fetch_add(1, Relaxed);
+            if bytes.iter().any(|&b| b != 0) {
+                OTHERS_DIRTY.fetch_add(1, Relaxed);
+            }
+        }
+        if this_thread {
             // SAFETY: the block is allocated and `layout.size()` bytes long until it is freed
             // below. Its bytes are read as the allocator gets them back, spare capacity included.
             let bytes = unsafe { core::slice::from_raw_parts(ptr, layout.size()) };
@@ -112,11 +135,30 @@ static ALLOCATOR: Inspect = Inspect;
 
 /// Runs `f` with this thread's frees inspected.
 fn watch(f: impl FnOnce()) -> Freed {
+    let _turn = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+    // the pools of the tasks, started on every thread of theirs before the first inspection: their
+    // threads free blocks of their own as they start
+    #[cfg(feature = "parallel")]
+    {
+        static STARTED: std::sync::Once = std::sync::Once::new();
+        STARTED.call_once(|| {
+            rayon::broadcast(|_| ());
+            side_channel_toolkit::dit::pool().broadcast(|_| ());
+        });
+    }
+    let every = cfg!(feature = "parallel");
+    OTHERS.store(0, Relaxed);
+    OTHERS_DIRTY.store(0, Relaxed);
     FREED.set(NOTHING);
+    EVERY_THREAD.store(every, Relaxed);
     WATCHING.set(true);
     f();
     WATCHING.set(false);
-    FREED.get()
+    EVERY_THREAD.store(false, Relaxed);
+    let mut freed = FREED.get();
+    freed.blocks += OTHERS.load(Relaxed);
+    freed.dirty += OTHERS_DIRTY.load(Relaxed);
+    freed
 }
 
 /// Runs `f` with this thread's frees inspected, and tells what became of the blocks at
