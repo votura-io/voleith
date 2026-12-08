@@ -822,7 +822,9 @@ pub(crate) fn vole_hash(p: &VolePowers, x0: &[u8]) -> (Gf128, Gf64) {
         #[cfg(target_arch = "aarch64")]
         Backend::Pmull(k) => arm::vole_hash(k, p, x0),
         #[cfg(target_arch = "x86_64")]
-        Backend::Pclmul(k) | Backend::Vpclmul(k, _) => x86::vole_hash(k, p, x0),
+        Backend::Pclmul(k) => x86::vole_hash(k, p, x0),
+        #[cfg(target_arch = "x86_64")]
+        Backend::Vpclmul(k, w) => x86::vole_hash_wide(k, w, p, x0),
         Backend::Portable => vole_hash_k::<Portable>(p, x0),
     };
     (Gf128(h0), Gf64(h1))
@@ -1062,9 +1064,11 @@ mod arm {
 #[allow(unsafe_code)]
 mod x86 {
     use core::arch::x86_64::{
-        __m128i, __m256i, _mm_clmulepi64_si128, _mm_set_epi64x, _mm_slli_si128, _mm_srli_si128,
-        _mm_xor_si128, _mm256_clmulepi64_epi128, _mm256_loadu_si256, _mm256_set1_epi64x,
-        _mm256_slli_si256, _mm256_srli_si256, _mm256_storeu_si256, _mm256_xor_si256,
+        __m128i, __m256i, _mm_clmulepi64_si128, _mm_cvtsi64_si128, _mm_set_epi64x,
+        _mm_setzero_si128, _mm_slli_si128, _mm_srli_si128, _mm_xor_si128, _mm256_castsi256_si128,
+        _mm256_clmulepi64_epi128, _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_set1_epi64x,
+        _mm256_setzero_si256, _mm256_slli_si256, _mm256_srli_si256, _mm256_storeu_si256,
+        _mm256_xor_si256,
     };
 
     use super::Clmul;
@@ -1297,6 +1301,138 @@ mod x86 {
             unsafe { _mm256_storeu_si256(o.as_mut_ptr().cast::<__m256i>(), r) };
         }
         out
+    }
+
+    /// [`super::vole_hash`] with VPCLMULQDQ.
+    #[inline(always)]
+    pub(super) fn vole_hash_wide(
+        _: Token,
+        _: WideToken,
+        p: &super::VolePowers,
+        x0: &[u8],
+    ) -> (u128, u64) {
+        // SAFETY: the tokens show that the processor has PCLMULQDQ, AVX2 and VPCLMULQDQ.
+        unsafe { vole_hash_wide_tf(p, x0) }
+    }
+
+    /// The batches of [`super::vole_hash_k`] two blocks to a register ([`wide_batch`]). Every batch
+    /// is whole: the first takes zero blocks in front of the $`n \bmod B`$ blocks left over (or
+    /// $`B`$), and the last the zero padded block, each from a copy, the others in place. On an AMD
+    /// EPYC (Zen 3) both instructions take two cycles each, so that two blocks to an instruction
+    /// halve the cycles of the products, which bound the chains there: about seven per block with
+    /// PCLMULQDQ alone. No index is checked at run time, so that no panic follows from the input.
+    #[target_feature(enable = "pclmulqdq,avx2,vpclmulqdq")]
+    #[inline]
+    fn vole_hash_wide_tf(p: &super::VolePowers, x0: &[u8]) -> (u128, u64) {
+        const B: usize = super::VOLE_BATCH;
+        let (blocks, rem) = x0.as_chunks::<16>();
+        let n = blocks.len() + usize::from(!rem.is_empty());
+        if n == 0 {
+            return (0, 0);
+        }
+        let front = B * n.div_ceil(B) - n;
+        let mut h = (_mm_setzero_si128(), 0u64);
+        // the first batch, and the padded block if it is the only one
+        let (head, rest) = blocks.split_at_checked(B - front).unwrap_or((blocks, &[]));
+        let mut copy = [[0u8; 16]; B];
+        for (slot, block) in copy.iter_mut().skip(front).zip(head) {
+            *slot = *block;
+        }
+        if rest.is_empty()
+            && let Some(slot) = copy.get_mut(front + head.len())
+        {
+            for (a, b) in slot.iter_mut().zip(rem) {
+                *a = *b;
+            }
+        }
+        wide_batch(&mut h, p, &copy);
+        // the batches in place, then the last one with the padded block
+        let (batches, tail) = rest.as_chunks::<B>();
+        for batch in batches {
+            wide_batch(&mut h, p, batch);
+        }
+        if !rest.is_empty() && !rem.is_empty() {
+            let mut copy = [[0u8; 16]; B];
+            for (slot, block) in copy.iter_mut().zip(tail) {
+                *slot = *block;
+            }
+            if let Some(slot) = copy.get_mut(tail.len()) {
+                for (a, b) in slot.iter_mut().zip(rem) {
+                    *a = *b;
+                }
+            }
+            wide_batch(&mut h, p, &copy);
+        }
+        (Pclmul::store(h.0), h.1)
+    }
+
+    /// One batch of [`vole_hash_wide_tf`]: its products by the powers of $`s`$ and $`t`$, two blocks
+    /// to a register and summed unreduced in each lane, the lanes added, the hash so far times
+    /// $`s^B`$ and $`t^{2B}`$ added, and one reduction per chain.
+    #[target_feature(enable = "pclmulqdq,avx2,vpclmulqdq")]
+    #[inline]
+    fn wide_batch(
+        h: &mut (__m128i, u64),
+        p: &super::VolePowers,
+        batch: &[[u8; 16]; super::VOLE_BATCH],
+    ) {
+        let (mut lo, mut hi, mut mid, mut w) = (
+            _mm256_setzero_si256(),
+            _mm256_setzero_si256(),
+            _mm256_setzero_si256(),
+            _mm256_setzero_si256(),
+        );
+        for ((x, s), t) in batch
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(p.s.as_chunks::<2>().0)
+            .zip(p.t.as_chunks::<2>().0)
+        {
+            // SAFETY: two blocks and two `u128` are 32 bytes each, and the loads take any
+            // alignment.
+            let (x, s, t) = unsafe {
+                (
+                    _mm256_loadu_si256(x.as_ptr().cast::<__m256i>()),
+                    _mm256_loadu_si256(s.as_ptr().cast::<__m256i>()),
+                    _mm256_loadu_si256(t.as_ptr().cast::<__m256i>()),
+                )
+            };
+            lo = _mm256_xor_si256(lo, _mm256_clmulepi64_epi128::<0x00>(x, s));
+            hi = _mm256_xor_si256(hi, _mm256_clmulepi64_epi128::<0x11>(x, s));
+            mid = _mm256_xor_si256(
+                mid,
+                _mm256_xor_si256(
+                    _mm256_clmulepi64_epi128::<0x01>(x, s),
+                    _mm256_clmulepi64_epi128::<0x10>(x, s),
+                ),
+            );
+            // each word of a block times its power of t, the halves of the lane's pair
+            w = _mm256_xor_si256(
+                w,
+                _mm256_xor_si256(
+                    _mm256_clmulepi64_epi128::<0x00>(x, t),
+                    _mm256_clmulepi64_epi128::<0x11>(x, t),
+                ),
+            );
+        }
+        let mid = fold(mid);
+        let (l, hh) = Pclmul::clmul(h.0, Pclmul::load(p.s_batch));
+        let lo = _mm_xor_si128(_mm_xor_si128(fold(lo), l), _mm_slli_si128::<8>(mid));
+        let hi = _mm_xor_si128(_mm_xor_si128(fold(hi), hh), _mm_srli_si128::<8>(mid));
+        h.0 = Pclmul::reduce(lo, hi);
+        let wt = _mm_clmulepi64_si128::<0x00>(
+            _mm_cvtsi64_si128(h.1 as i64),
+            _mm_cvtsi64_si128(p.t_batch as i64),
+        );
+        h.1 = super::reduce64(Pclmul::store(_mm_xor_si128(fold(w), wt)));
+    }
+
+    /// The sum of the two lanes of `v`.
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    fn fold(v: __m256i) -> __m128i {
+        _mm_xor_si128(_mm256_castsi256_si128(v), _mm256_extracti128_si256::<1>(v))
     }
 }
 
@@ -1570,6 +1706,15 @@ mod tests {
             }
             assert_eq!(vole_hash(&powers, x0), (h0, h1), "length {len}");
             assert_eq!(vole_hash_k::<Portable>(&powers, x0), (h0.0, h1.0));
+            // both kernels of x86-64 where the processor has them, whichever the dispatch takes
+            #[cfg(target_arch = "x86_64")]
+            if let Some(k) = x86::token() {
+                assert_eq!(x86::vole_hash(k, &powers, x0), (h0.0, h1.0), "length {len}");
+                if let Some(w) = x86::wide_token() {
+                    let got = x86::vole_hash_wide(k, w, &powers, x0);
+                    assert_eq!(got, (h0.0, h1.0), "length {len}, VPCLMULQDQ");
+                }
+            }
         }
     }
 

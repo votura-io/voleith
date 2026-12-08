@@ -3,6 +3,20 @@
 All notable changes to this crate are listed here. The crate follows [semantic
 versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
+## [Unreleased]
+
+### Changed
+
+- `VOLEHash` multiplies two blocks per instruction with VPCLMULQDQ on x86-64 where the processor
+  has it and AVX2, in batches of eight blocks as before. On an AMD EPYC (Zen 3) PCLMULQDQ and
+  VPCLMULQDQ both take one instruction every two cycles and four cycles of latency (measured on its
+  core), and the products, about seven instructions per block with PCLMULQDQ, bound the hash at
+  some 16 cycles per block. The 129 rows of a VOLE check hash 1.94 times as fast there with rows
+  of 4,674 bytes (198.7 against 102.6 µs) and 1.72 times with rows of 1,098 bytes (50.5 against
+  29.4 µs), in 4 alternated runs. Its first and last batches come from copies and the others are
+  read in place, with no index checked at run time: the assembly checker reads its probe without a
+  panic's path.
+
 ## [0.2.1] - 2026-12-08
 
 Proofs are those of 0.2.0 and the versions before it byte for byte, pinned by
