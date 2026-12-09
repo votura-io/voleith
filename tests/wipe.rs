@@ -83,6 +83,15 @@ static OTHERS_DIRTY: AtomicUsize = AtomicUsize::new(0);
 /// The sizes of the first dirty blocks that rayon's threads free.
 static OTHERS_SIZES: [AtomicUsize; 8] = [const { AtomicUsize::new(0) }; 8];
 static TURNS: Mutex<()> = Mutex::new(());
+/// Held by each test for its whole run: the buffers that the process keeps for the next proof are
+/// the process's, and a test that ran meanwhile would take them, give its own back or empty them
+/// (`watch`) between a test's work and its inspection of them.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+/// The tests one at a time (`SERIAL`).
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 thread_local! {
     /// Whether this thread's frees are inspected. Each test runs on a thread of its own.
@@ -305,6 +314,7 @@ fn evaluations_of<S: Statement>(name: &str, st: &S, w: &[u8]) {
 
 #[test]
 fn evaluations_free_nothing_with_data() {
+    let _serial = serial();
     let st = Products {
         degree: 16,
         groups: 7,
@@ -365,6 +375,7 @@ impl Statement for Careless {
 /// in it, which the inspection sees, with the feature or without it.
 #[test]
 fn a_dropped_gadget_output_is_wiped() {
+    let _serial = serial();
     let control = watch(|| drop(std::hint::black_box(vec![0x5au8; 64])));
     assert_eq!((control.blocks, control.dirty), (1, 1), "{control:?}");
     let x = ShakeRng::new("wipe careless").bytes::<X_BYTES>();
@@ -385,6 +396,7 @@ fn a_dropped_gadget_output_is_wiped() {
 /// it keeps for the next proof.
 #[test]
 fn the_vole_commitment_frees_no_secret() {
+    let _serial = serial();
     let zeroize = cfg!(feature = "zeroize");
     for profile in Profile::<L128>::ALL {
         let lhat_bytes = 1_500;
@@ -463,6 +475,7 @@ fn proofs_of<S: Statement>(name: &str, st: &S, w: &[u8]) {
 
 #[test]
 fn a_proof_frees_no_secret() {
+    let _serial = serial();
     let st = Products {
         degree: 16,
         groups: 7,
