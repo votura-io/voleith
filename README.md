@@ -94,12 +94,13 @@ thread, the median of 24 runs of voleith 0.3.0 (small / fast):
 
 | statement | proof | prove | verify |
 |---|---|---|---|
-| SHAKE256 preimage, degree 16 | 14.3 / 20.1 kB | 5.69 / 2.70 ms | 3.25 / 0.68 ms |
-| UOV signature on a secret message, degree 16 | 15.7 / 22.2 kB | 6.70 / 3.45 ms | 3.89 / 1.16 ms |
-| SHAKE256 preimage, degree 2 | 53.6 / 77.3 kB | 10.9 / 2.52 ms | 10.0 / 2.01 ms |
+| SHAKE256 preimage, degree 16 | 14.3 / 20.1 kB | 5.72 / 2.77 ms | 3.33 / 0.66 ms |
+| UOV signature on a secret message, degree 16 | 15.7 / 22.2 kB | 6.49 / 3.56 ms | 3.99 / 1.15 ms |
+| SHAKE256 preimage, degree 2 | 53.6 / 77.3 kB | 11.0 / 2.46 ms | 10.3 / 1.89 ms |
 
-With the feature `parallel` and 4 threads, `prove` proves the first two in 2.2 to 2.5 / 0.9 to
-1.1 ms and 2.8 to 3.3 / 1.3 to 1.8 ms, the range of two runs on a desktop in use.
+With the feature `parallel` and 4 threads, `prove` proves the first two in 2.59 / 1.29 ms and
+3.11 / 1.76 ms on the desktop in use, whose runs vary by about 10 %. A proof keeps its large
+buffers for the next one, a few MB, which `voleith::release_buffers()` frees.
 
 At degree 16 the SHAKE256 gadget commits 4 intermediate states of the permutation, at degree 2
 all 23 of them, so degree 16 gives proofs about 3.8 times smaller. Results on an AMD EPYC server,
@@ -135,11 +136,12 @@ proof. voleith runs on the calling thread, or with the feature `parallel` on ray
   Linux. An assembly checker reads the machine code of the kernels that handle secrets, and a
   timing test (dudect) screens them on an AMD EPYC and an Apple M4. Verification handles public
   data only.
-* **Wiping.** With `zeroize`, the secrets of a proof are wiped when they are dropped, and `prove`
-  overwrites 16 KiB of stack when it returns.
+* **Wiping.** With `zeroize`, the secrets of a proof are wiped when they are dropped or kept for
+  the next proof, and `prove` overwrites 16 KiB of stack when it returns.
 * **Your part.** Wipe the witness that you pass in. In a statement, give back with
-  `Eval::give_vals` every vector of values that you take from the evaluator or get from a gadget.
-  A vector that you drop goes back to the allocator with secret values in it.
+  `Eval::give_vals` every vector of values that you take from the evaluator or get from a gadget,
+  so that the evaluator reuses it: such a vector, a `Vals`, wipes itself if you drop it, but a
+  vector that your code builds itself goes back to the allocator with secret values in it.
 * **Not audited.** No third party has reviewed this code. Please report vulnerabilities
   privately, as [SECURITY.md](SECURITY.md) describes.
 

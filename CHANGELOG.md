@@ -46,17 +46,32 @@ Proofs are those of 0.2.2 and the versions before it byte for byte, pinned by
 
 - `backends()`: the code that the build runs on the processor, the products, Keccak and AES, in
   place of `field::backend`, `oracle::backend` and `prg::backend`.
+- `release_buffers()`: frees the buffers that proofs and verifications keep for the next ones
+  (below), wiped.
 - `Vals`, the vector of values above.
 - `docs/specification.md`: the proof system and the bytes of a proof at λ = 128, and each place
   where they differ from FAEST version 2. A prover and a verifier written from it alone, in
   Python, reproduced 5 of the pinned proofs byte for byte (products of degrees 2, 3 and 5 and
   bytes under the fast profile, products of degree 2 under the small one).
 - `tests/wipe.rs` checks whole proofs of every statement of the tests under both profiles, on
-  every thread: a proof frees nothing with data in it but two buffers of public values, the leaf
-  commitments and the statement's encoding, which it recognizes by their lengths.
+  every thread, and the buffers kept after them: a proof frees nothing with data in it, and keeps
+  nothing with data in it but two buffers of public values, the leaf commitments and the
+  statement's encoding, which the test recognizes by their kinds and lengths.
 
 ### Changed
 
+- A proof and a verification keep their large buffers for the next ones rather than free them:
+  the node keys, the seeds and the commitments of the leaves, the rows of the VOLE, the partial
+  sums of the leaves and the `u_i`, the columns of the tags, the marks of the tree, the vectors of
+  values of the evaluators, the tables of the UOV gadget's `combine` and the statement's encoding
+  go back to buffers that the process keeps, at most 32 of each kind, so that the next proof takes
+  them back zeroed rather than ask the allocator for them. Those of secrets are wiped as they go
+  back, eight bytes at a time rather than one as `zeroize` wiped the node keys and the rows before,
+  and what leaves them for the allocator is wiped first. After a proof and a verification of the
+  statements of the benchmarks the process keeps 1.4 to 3.9 MB, 2.6 to 6.3 MB with the feature
+  `parallel`, and `release_buffers` frees them. On glibc, whose allocator gives the top of its heap
+  back to the system after a proof, the next proof no longer faults its megabytes in again
+  (below).
 - A proof wipes the buffers of public values that it frees, as it wipes its secrets, but the leaf
   commitments of the vector commitment and the statement's encoding, which can take a megabyte or
   so each. Among them: the keys of LeafHash, the corrections `c`, the opening, the marks of its
@@ -72,17 +87,22 @@ Proofs are those of 0.2.2 and the versions before it byte for byte, pinned by
 - The plain check and the verifier's passes reuse their vectors of values from a pool, as the
   prover's passes do. The plain check wiped each vector as it came back, and its pool wipes them
   once when it ends. The verifier's values are public, and its pool wipes nothing.
-- Time, against 0.2.2 in the same runs, one thread: on an Apple M4, proofs take 0.99 to 1.01 times
-  the time and verifications 0.98 to 1.02 (24 runs). On an AMD EPYC (Zen 3) with glibc's allocator
-  as it comes, verifications take 1.00 to 1.01 times the time and proofs under the fast profile
-  1.01 to 1.02, but proofs under the small profile 1.09 to 1.12 and the statement of products of
-  degree 16 of the benchmarks 1.14 (prove) and 1.20 (verify): glibc gives the top of its heap back
-  after a proof, and the next faults its megabytes in again, which small blocks of 0.2.2's
-  interpolation happened to prevent. With the heap kept between proofs (`MALLOC_TRIM_THRESHOLD_`
-  and `MALLOC_TOP_PAD_`), proofs take 1.00 to 1.02 times the time of 0.2.2 and verifications 0.99
-  to 1.01 (`docs/performance.md`).
-- With the feature `parallel` on the M4, against 0.2.2's `prove_parallel`: 0.92 to 1.13 times the
-  time with 4 threads across two runs on the desktop in use, and up to 1.11 with 1 thread, where
+- Time, against 0.2.2 in the same runs, one thread (`docs/performance.md`): on an Apple M4, proofs
+  take 0.97 to 1.02 times the time, verifications 0.93 to 1.01 (24 runs), and the statements with
+  their own products 0.90 to 1.00 (16 runs). On an AMD EPYC (Zen 3) with glibc's allocator as it
+  comes, proofs take 0.98 to 1.02 times the time, verifications 0.97 to 1.01, and the statements
+  with their own products 0.84 to 1.02. Without the kept buffers, in the same runs, proofs under the
+  small profile took 1.09 to 1.13 times the time of 0.2.2 and the products of degree 16 1.14 and
+  1.19: glibc gave the top of its heap back after a proof, and the next faulted its megabytes in
+  again, which small blocks of 0.2.2's interpolation happened to prevent.
+- On glibc, a statement whose own code allocates 128 KiB or more at each call takes longer than
+  with 0.2.2: 0.2.2 freed megabytes after each proof, which raised glibc's threshold for mapping a
+  block on its own, so that such blocks came from the heap, and now nothing does. The UOV
+  statement of the benchmarks, written to encode its key afresh at each call (278 KB), proves in
+  1.02 / 1.06 times the time of 0.2.2 and verifies in 1.04 / 1.12 on the EPYC, and written to keep
+  the key's bytes, as the tests' statement does, in 1.00 / 1.02 and 1.00 / 1.01.
+- With the feature `parallel` on the M4, against 0.2.2's `prove_parallel`: proofs take 0.87 to 0.99
+  times the time with 4 threads and verifications 0.85 to 0.97, and up to 1.11 with 1 thread, where
   0.2.2's calling thread worked beside a pool of one.
 
 ## [0.2.2] - 2026-12-09

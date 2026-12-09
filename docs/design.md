@@ -145,3 +145,12 @@ Two configuration flags help testing:
 * `--cfg voleith_portable` selects the portable product and the `aes` crate everywhere, and on
   x86-64 the transposition and SHAKE128 without AVX2.
 * With `--cfg aes_backend="soft"` as well, the `aes` crate uses its software AES.
+
+## Memory
+
+A proof and a verification take their large buffers, from the node keys of the vector commitment
+to the vectors of values of the evaluators, from buffers that the process keeps, at most 32 of each
+kind, and give them back when they are done. After the first proof, the next ones allocate little
+of their own, and their time does not depend on what the allocator does with megabytes freed and
+asked for again (`docs/performance.md`). Buffers of secrets are wiped as they go back
+(`docs/side-channels.md`), and `release_buffers` frees them all, wiped.

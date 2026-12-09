@@ -150,11 +150,21 @@ With the feature `zeroize`, the secrets of a proof are wiped when they are dropp
 * the sponges of the random oracles, those that hash several inputs at once among them, and the
   key schedules of AES
 
-The buffers of public values that a proof frees are wiped too, so that a proof hands no block back
-to the allocator with data in it, but two that can take a megabyte or so each: the leaf
-commitments of the vector commitment, 48 bytes for each of its 22,528 or 3,072 leaves, which the
-verifier recomputes but for the hidden ones that the proof carries, and the encoding of your
-statement, which `prove` hashes into µ.
+The buffers of public values are wiped too, so that a proof neither frees nor keeps a block with
+data in it, but two that can take a megabyte or so each, which it keeps for the next proof as they
+are: the leaf commitments of the vector commitment, 48 bytes for each of its 22,528 or 3,072
+leaves, which the verifier recomputes but for the hidden ones that the proof carries, and the
+encoding of your statement, which `prove` hashes into µ.
+
+A proof and a verification keep their large buffers for the next ones rather than free them, so
+that their time does not depend on what the allocator does with megabytes freed and asked for again
+(`docs/performance.md`): the node keys, the seeds and the commitments of the leaves, the rows of
+the VOLE, the partial sums of the leaves, the `u_i`, the columns of the tags, the marks of the
+tree, the vectors of values of the evaluators, the tables of the UOV gadget and the statement's
+encoding go back to buffers that the process keeps, at most 32 of each kind, a few megabytes in
+all. A buffer of secrets is wiped as it goes back, its whole allocation, and a buffer is zeroed
+when a proof takes it again. A buffer that leaves them for the allocator, given up for a larger one
+or freed by `voleith::release_buffers()`, is wiped first, public values too.
 
 After a proof, `prove` overwrites 16 KiB of stack below its frame, 1.7 times what a proof of the
 test statements uses. Round keys that the AES kernels make as they go may stay there otherwise.
@@ -175,14 +185,16 @@ Two things are up to you:
 
 How the wiping is checked:
 
-* `tests/wipe.rs` installs an allocator that inspects every block freed while a test watches. A
-  whole proof of each statement of the tests, under both profiles, frees nothing with data in it
-  but the two buffers above, which the test recognizes by their lengths: the statements of the
-  tests reserve the length of their encoding and wipe their prepared values, so that what their
-  own code allocates leaves nothing either. The prover's evaluations, the plain check and the
-  passes that `prove` runs among them, free nothing with data in it, a gadget output that a
-  statement drops is wiped, and the VOLE commitment frees nothing with data in it and wipes `u`,
-  the rows of `V` and the keys of the nodes when it is dropped. With the feature `parallel` it
+* `tests/wipe.rs` installs an allocator that inspects every block freed while a test watches, and
+  inspects the buffers kept for the next proof when the test ends, after it emptied them before
+  the test began. A whole proof of each statement of the tests, under both profiles, frees nothing
+  with data in it and keeps nothing with data in it but the two buffers above, which the test
+  recognizes by their kinds and lengths: the statements of the tests reserve the length of their
+  encoding and wipe their prepared values, so that what their own code allocates leaves nothing
+  either. The prover's evaluations, the plain check and the passes that `prove` runs among them,
+  free and keep nothing with data in it, a gadget output that a statement drops is wiped, and the
+  VOLE commitment frees and keeps nothing with data in it and wipes `u`, the rows of `V` and the
+  keys of the nodes when it is dropped. With the feature `parallel` it
   inspects the blocks that rayon's threads free as well, with the same result: the tasks of a
   proof are rayon's jobs on the stack, and a thread outside the pool waits on a latch that rayon
   keeps for it, so that they allocate nothing of their own.
