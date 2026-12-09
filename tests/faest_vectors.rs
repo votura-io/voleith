@@ -9,7 +9,7 @@ use shake::{
     digest::{ExtendableOutput, Update, XofReader},
 };
 use voleith::{
-    Gf128, Profile, bavc,
+    Gf128, L128, Profile, bavc,
     prg::Prg,
     uhash::{VoleHasher, ZkHashKey, leaf_hash},
     vole,
@@ -43,10 +43,10 @@ fn hash_array(data: &[u8]) -> Vec<u8> {
     out
 }
 
-fn profile_of(mode: &str) -> Profile {
+fn profile_of(mode: &str) -> Profile<L128> {
     match mode {
-        "s" => Profile::SMALL,
-        "f" => Profile::FAST,
+        "s" => Profile::<L128>::SMALL,
+        "f" => Profile::<L128>::FAST,
         other => panic!("mode {other}"),
     }
 }

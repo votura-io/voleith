@@ -3,19 +3,20 @@
 //!
 //! You describe what you prove by implementing [`Statement`]: how many secret bits there are, the
 //! degree of the constraints, the public inputs, and the constraints themselves. The constraints
-//! are written once over an evaluator ([`Eval`]) that serves both the prover and the verifier.
-//! [`prove`] makes a proof from a witness, and [`verify`] checks it. Proofs rest on AES-128 and
-//! SHAKE only, and the statement and profile fix their length ([`Shape::proof_bytes`]).
+//! are written once, over an evaluator ([`Eval`]) that serves both the prover and the verifier,
+//! and over every security level ([`Level`]). [`prove`] makes a proof from a witness, and
+//! [`verify`] checks it. Proofs rest on AES and SHAKE only, and the statement and profile fix
+//! their length ([`Shape::proof_bytes`]).
 //!
-//! * [`Profile::SMALL`] gives shorter proofs and [`Profile::FAST`] faster ones, with the
+//! * The level is a parameter of the profile: [`L128`], $`\lambda = 128`$, in this version.
+//!   [`Profile::SMALL`] gives shorter proofs and [`Profile::FAST`] faster ones, with the
 //!   parameters of FAEST-128s and FAEST-128f.
 //! * [`gadgets`] constrain one block of SHAKE256 and the verification equation of UOV.
 //! * The prover keeps the witness out of its branches and memory addresses, and wipes its secrets
 //!   when they are dropped (feature `zeroize`).
-//! * With the feature `parallel`, proofs run on rayon's threads, and `prove_parallel` runs the
-//!   passes of the constraints as tasks too, for a statement that threads can share.
+//! * With the feature `parallel`, proofs and verifications run on rayon's threads.
 //!
-//! Version 0.2, not audited. The design, the tests, the side-channel checks and the measurements
+//! Version 0.3, not audited. The design, the tests, the side-channel checks and the measurements
 //! are described in the [`docs/` folder](https://github.com/votura-io/voleith/tree/main/docs) of
 //! the repository.
 //!
@@ -26,13 +27,15 @@
 //!
 //! ```
 //! use rand::rngs::SysRng;
-//! use voleith::{Eval, Profile, Statement, prove, rand_core::UnwrapErr, verify};
+//! use voleith::{
+//!     Challenge, Eval, L128, Level, Profile, Statement, prove, rand_core::UnwrapErr, verify,
+//! };
 //!
 //! /// "I know a byte whose bits satisfy x0 * x1 = x2."
 //! struct AndGate;
 //!
 //! impl Statement for AndGate {
-//!     type Prepared = ();
+//!     type Prepared<L: Level> = ();
 //!
 //!     fn witness_bits(&self) -> usize {
 //!         8
@@ -48,9 +51,10 @@
 //!     }
 //!
 //!     // Nothing to derive from the challenge
-//!     fn prepare(&self, _chall2: &[u8; 56]) {}
+//!     fn prepare<L: Level>(&self, _chall2: &Challenge<L>) {}
 //!
-//!     fn constraints<E: Eval>(&self, _: &(), e: &mut E) {
+//!     // Written once, for every level: `e` evaluates over the level's field
+//!     fn constraints<L: Level, E: Eval<F = L::Field>>(&self, _: &(), e: &mut E) {
 //!         // x0 * x1 + x2 is zero exactly when x0 * x1 = x2 (addition is XOR)
 //!         let product = e.mul(e.bit(0), e.bit(1));
 //!         let difference = e.add(product, e.bit(2));
@@ -62,38 +66,77 @@
 //!     let mut rng = UnwrapErr(SysRng); // the operating system's generator, which panics if it fails
 //!     let witness = [0b0000_0111]; // x0 = x1 = x2 = 1
 //!
-//!     let proof = prove(&Profile::FAST, &AndGate, &witness, b"my context", &mut rng)?;
-//!     verify(&Profile::FAST, &AndGate, b"my context", &proof)?;
+//!     let profile = Profile::<L128>::FAST; // λ = 128, the fast parameters of FAEST
+//!
+//!     let proof = prove(&profile, &AndGate, &witness, b"my context", &mut rng)?;
+//!     verify(&profile, &AndGate, b"my context", &proof)?;
 //!
 //!     // A witness that breaks a constraint is refused before anything is committed
-//!     assert!(prove(&Profile::FAST, &AndGate, &[0b0000_0011], b"my context", &mut rng).is_err());
+//!     assert!(prove(&profile, &AndGate, &[0b0000_0011], b"my context", &mut rng).is_err());
 //!     println!("proof of {} bytes verified", proof.len());
 //!     Ok(())
 //! }
 //! ```
 
 mod aes;
+#[doc(hidden)]
 pub mod bavc;
 pub mod cs;
 pub mod field;
 pub mod gadgets;
+pub mod level;
+#[doc(hidden)]
 pub mod oracle;
 mod par;
+#[doc(hidden)]
 pub mod prg;
 pub mod profile;
 pub mod proof;
 mod sponge;
+#[doc(hidden)]
 pub mod uhash;
+#[doc(hidden)]
 pub mod vole;
 
-#[cfg(feature = "parallel")]
-pub use crate::proof::prove_parallel;
 pub use crate::{
-    cs::{Eval, Lanes, Statement, Val},
-    field::Gf128,
+    cs::{Challenge, Eval, Lanes, Statement, Val},
+    field::{Field, Gf128},
+    level::{L128, Level},
     profile::Profile,
     proof::{Error, Shape, prove, verify},
 };
+
+/// The traits that voleith alone implements ([`Level`], [`Field`], [`Eval`], [`Lanes`]), sealed
+/// so that a minor version can add to them.
+pub(crate) mod sealed {
+    /// Implemented by voleith's own types only.
+    pub trait Sealed {}
+}
+
+/// The code that this build runs on this processor, chosen once when a proof first needs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Backends {
+    /// The products in $`\mathrm{GF}(2^{128})`$: `"pmull"`, `"pclmulqdq"`, `"vpclmulqdq"`
+    /// (PCLMULQDQ, and VPCLMULQDQ for four products at once) or `"portable"`.
+    pub products: &'static str,
+    /// Keccak-f\[1600\] of several states at once, for SHAKE of several inputs: `"avx2"` (four
+    /// states on x86-64), `"sha3"` (two with the SHA3 instructions of AArch64) or `"keccak"` (one
+    /// at a time).
+    pub keccak: &'static str,
+    /// AES: `"armv8"`, `"aes-ni"`, `"vaes"` (AES-NI, and VAES for the streams of the leaves) or
+    /// `"aes crate"`.
+    pub aes: &'static str,
+}
+
+/// The code that this build runs on this processor ([`Backends`]).
+pub fn backends() -> Backends {
+    Backends {
+        products: field::backend(),
+        keccak: oracle::backend(),
+        aes: prg::backend(),
+    }
+}
 /// `rand_core` 0.10, whose `CryptoRng` [`prove`] takes, re-exported so that callers can name its
 /// traits and wrappers without depending on it.
 pub use rand_core;

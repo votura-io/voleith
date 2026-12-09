@@ -33,7 +33,7 @@ use common::{
 };
 use side_channel_toolkit::wipe::ENABLED as WIPES;
 use voleith::{
-    Profile, Statement,
+    L128, Profile, Statement,
     gadgets::keccak::{Layout, shake256_block},
     prove,
 };
@@ -105,7 +105,7 @@ impl Largest {
 
 /// The report for a proof of `st` under each profile, printed.
 fn proofs<S: Statement>(name: &str, st: &S, w: &[u8], largest: &mut Largest) {
-    for profile in Profile::ALL {
+    for profile in Profile::<L128>::ALL {
         let mut rng = ShakeRng::new("stack depth");
         let report = deepest(PROVE_WIPE, || {
             black_box(prove(&profile, st, w, b"", &mut rng).expect("a proof"));

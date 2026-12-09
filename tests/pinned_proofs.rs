@@ -14,7 +14,7 @@ use common::{
     ByteProducts, Preimage, Products, ShakeRng, UovCircuit, UovEquation, UovFixture, X_BYTES,
 };
 use sha2::{Digest, Sha256};
-use voleith::{Profile, Statement, gadgets::keccak::Layout, prove, verify};
+use voleith::{L128, Profile, Statement, gadgets::keccak::Layout, prove, verify};
 
 /// The case, the bytes of its proof and the SHA-256 of the proof.
 const PINNED: &[(&str, usize, &str)] = &[
@@ -122,7 +122,7 @@ const PINNED: &[(&str, usize, &str)] = &[
 
 /// Proves `st` under both profiles, checks that the proofs verify, and records them.
 fn record<S: Statement>(name: &str, st: &S, w: &[u8], out: &mut Vec<(String, usize, String)>) {
-    for profile in Profile::ALL {
+    for profile in Profile::<L128>::ALL {
         let case = format!("{name}, {}", profile.name());
         let mut rng = ShakeRng::new(&format!("prove {case}"));
         let proof = prove(&profile, st, w, b"pinned", &mut rng).expect("a proof");

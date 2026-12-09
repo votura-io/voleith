@@ -43,10 +43,11 @@ use side_channel_toolkit::wipe::Secret;
 use crate::{
     bavc::{self, LeafCommitment, Seed},
     cs::{
-        CheckPass, Eval, Kernel, L4, Lanes, ProverPass, Statement, VerifierEval, VerifierPass,
-        batch_inverse,
+        Challenge, CheckPass, Eval, Kernel, L4, Lanes, ProverPass, Statement, VerifierEval,
+        VerifierPass, batch_inverse,
     },
     field::{self, Gf128, Products, WithProducts},
+    level::{L128, Level},
     oracle::{Hasher, Oracle},
     par,
     profile::{LAMBDA, LAMBDA_BYTES, Profile},
@@ -94,8 +95,9 @@ impl Trace {
     }
 }
 
-/// The errors of proving and verifying.
+/// The errors of proving and verifying. A later version may add variants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
     /// The witness does not have `witness_bits / 8` bytes.
     WitnessLength {
@@ -133,20 +135,20 @@ impl core::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// The sizes of the proofs of a statement shape under a profile.
+/// The sizes of the proofs of a statement shape under a profile of the level `L`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Shape {
-    profile: Profile,
+pub struct Shape<L: Level> {
+    profile: Profile<L>,
     witness_bits: usize,
     degree: usize,
 }
 
-impl Shape {
+impl<L: Level> Shape<L> {
     /// The shape of `witness_bits` committed bits and constraints of degree `degree`.
     ///
     /// # Errors
     /// [`Error::UnsupportedStatement`] if `degree < 2` or `witness_bits` is not a multiple of 8.
-    pub fn new(profile: Profile, witness_bits: usize, degree: usize) -> Result<Self, Error> {
+    pub fn new(profile: Profile<L>, witness_bits: usize, degree: usize) -> Result<Self, Error> {
         if degree < 2 || !witness_bits.is_multiple_of(8) {
             return Err(Error::UnsupportedStatement);
         }
@@ -159,18 +161,20 @@ impl Shape {
 
     /// $`\hat\ell = \ell + (d - 1)\lambda + \lambda + B`$ in bytes.
     pub fn lhat_bytes(&self) -> usize {
-        (self.witness_bits + (self.degree - 1) * LAMBDA + LAMBDA + B_BITS) / 8
+        (self.witness_bits + (self.degree - 1) * L::LAMBDA + L::LAMBDA + B_BITS) / 8
     }
 
     /// The bytes of a proof.
     pub fn proof_bytes(&self) -> usize {
         let p = &self.profile;
+        // c, ũ (λ + B bits), d, ã_1 … ã_{d−1}, the opening, chall3, iv_pre (128 bits at every
+        // level) and the counter
         (p.tau() - 1) * self.lhat_bytes()
-            + VOLE_HASH_BYTES
+            + (L::LAMBDA + B_BITS) / 8
             + self.witness_bits / 8
-            + (self.degree - 1) * LAMBDA_BYTES
+            + (self.degree - 1) * (L::LAMBDA / 8)
             + p.decommitment_bytes()
-            + LAMBDA_BYTES
+            + L::LAMBDA / 8
             + 16
             + 4
     }
@@ -190,7 +194,7 @@ struct Parts<'a> {
 }
 
 impl<'a> Parts<'a> {
-    fn split(shape: &Shape, proof: &'a [u8]) -> Self {
+    fn split(shape: &Shape<L128>, proof: &'a [u8]) -> Self {
         let p = &shape.profile;
         let (c, rest) = proof.split_at((p.tau() - 1) * shape.lhat_bytes());
         let (u_tilde, rest) = rest.split_at(VOLE_HASH_BYTES);
@@ -223,7 +227,7 @@ fn public_of<S: Statement>(statement: &S) -> Vec<u8> {
 
 /// `µ = H2^0(…)`: the domain, the profile, the shape, the statement's public encoding `public`
 /// and the context, each with its length, so that the encoding is injective.
-fn hash_mu(shape: &Shape, public: &[u8], ctx: &[u8]) -> [u8; 2 * LAMBDA_BYTES] {
+fn hash_mu(shape: &Shape<L128>, public: &[u8], ctx: &[u8]) -> [u8; 2 * LAMBDA_BYTES] {
     let mut h = Hasher::new(Oracle::H2_0);
     for item in [
         b"voleith-v1".as_slice(),
@@ -254,7 +258,7 @@ fn mask_elements(columns: &[Gf128], witness_bits: usize, degree: usize) -> Vec<G
 #[doc(hidden)]
 pub fn plain_check<S: Statement>(
     statement: &S,
-    prepared: &S::Prepared,
+    prepared: &S::Prepared<L128>,
     witness: &[u8],
 ) -> Option<usize> {
     plain_check_and_kernels(statement, prepared, witness).0
@@ -264,13 +268,17 @@ pub fn plain_check<S: Statement>(
 /// evaluator of the prover's passes ([`prover_hashes`]). Public for the tests of wiping and for
 /// benchmarks, not part of the API.
 #[doc(hidden)]
-pub fn runs_kernels<S: Statement>(statement: &S, prepared: &S::Prepared, witness: &[u8]) -> bool {
+pub fn runs_kernels<S: Statement>(
+    statement: &S,
+    prepared: &S::Prepared<L128>,
+    witness: &[u8],
+) -> bool {
     plain_check_and_kernels(statement, prepared, witness).1
 }
 
 fn plain_check_and_kernels<S: Statement>(
     statement: &S,
-    prepared: &S::Prepared,
+    prepared: &S::Prepared<L128>,
     witness: &[u8],
 ) -> (Option<usize>, bool) {
     field::with_products(PlainCheck {
@@ -287,7 +295,7 @@ fn plain_check_and_kernels<S: Statement>(
 #[doc(hidden)]
 pub fn prover_hashes<S: Statement>(
     statement: &S,
-    prepared: &S::Prepared,
+    prepared: &S::Prepared<L128>,
     tags: &[Gf128],
     witness: &[u8],
     key: &ZkHashKey,
@@ -309,7 +317,7 @@ pub fn prover_hashes<S: Statement>(
 #[doc(hidden)]
 pub fn verifier_hash<S: Statement>(
     statement: &S,
-    prepared: &S::Prepared,
+    prepared: &S::Prepared<L128>,
     keys: &[Gf128],
     delta: Gf128,
     key: &ZkHashKey,
@@ -331,14 +339,14 @@ pub fn verifier_hash<S: Statement>(
 /// them.
 struct Constraints<'a, S: Statement> {
     statement: &'a S,
-    prepared: &'a S::Prepared,
+    prepared: &'a S::Prepared<L128>,
 }
 
-impl<S: Statement, L: Lanes> Kernel<L> for Constraints<'_, S> {
+impl<S: Statement, L: Lanes<F = Gf128>> Kernel<L> for Constraints<'_, S> {
     type Output = ();
     #[inline(always)]
-    fn run<E: Eval<L = L>>(self, e: &mut E) {
-        self.statement.constraints(self.prepared, e);
+    fn run<E: Eval<F = L::F, L = L>>(self, e: &mut E) {
+        self.statement.constraints::<L128, _>(self.prepared, e);
     }
 }
 
@@ -346,7 +354,7 @@ impl<S: Statement, L: Lanes> Kernel<L> for Constraints<'_, S> {
 /// violates, if any, and whether a kernel ran.
 struct PlainCheck<'a, S: Statement> {
     statement: &'a S,
-    prepared: &'a S::Prepared,
+    prepared: &'a S::Prepared<L128>,
     witness: &'a [u8],
     degree: usize,
 }
@@ -374,7 +382,7 @@ impl<S: Statement> WithProducts for PlainCheck<'_, S> {
 /// statement runs kernels, else homogeneous only.
 struct ProverPasses<'a, S: Statement> {
     statement: &'a S,
-    prepared: &'a S::Prepared,
+    prepared: &'a S::Prepared<L128>,
     tags: &'a [Gf128],
     witness: &'a [u8],
     degree: usize,
@@ -484,7 +492,7 @@ fn wipe_points(points: &mut Vec<Gf128>, inverses: &mut Vec<Gf128>) {
 }
 
 /// How the prover runs the passes of the constraints: one after the other on the calling thread
-/// ([`InOrder`]), or as tasks for a statement that threads can share ([`AsTasks`]).
+/// ([`InOrder`]), or as tasks ([`AsTasks`], with the feature `parallel`).
 trait Passes<S: Statement> {
     /// The hashes at the points $`1, \dots, d`$.
     fn run(passes: ProverPasses<'_, S>) -> Secret<Vec<Gf128>>;
@@ -492,23 +500,22 @@ trait Passes<S: Statement> {
 
 /// The passes one after the other, on the calling thread: four points per pass, the remainder
 /// one per pass.
+#[cfg(not(feature = "parallel"))]
 struct InOrder;
 
+#[cfg(not(feature = "parallel"))]
 impl<S: Statement> Passes<S> for InOrder {
     fn run(passes: ProverPasses<'_, S>) -> Secret<Vec<Gf128>> {
         field::with_products(passes)
     }
 }
 
-/// The passes as tasks (`par`), for [`prove_parallel`].
+/// The passes as tasks (`par`), with the feature `parallel`.
 #[cfg(feature = "parallel")]
 struct AsTasks;
 
 #[cfg(feature = "parallel")]
-impl<S: Statement + Sync> Passes<S> for AsTasks
-where
-    S::Prepared: Sync,
-{
+impl<S: Statement> Passes<S> for AsTasks {
     fn run(passes: ProverPasses<'_, S>) -> Secret<Vec<Gf128>> {
         field::with_products(TaskPasses(passes))
     }
@@ -519,10 +526,7 @@ where
 struct TaskPasses<'a, S: Statement>(ProverPasses<'a, S>);
 
 #[cfg(feature = "parallel")]
-impl<S: Statement + Sync> WithProducts for TaskPasses<'_, S>
-where
-    S::Prepared: Sync,
-{
+impl<S: Statement> WithProducts for TaskPasses<'_, S> {
     type Output = Secret<Vec<Gf128>>;
     fn run<P: Products>(self, p: P) -> Secret<Vec<Gf128>> {
         if self.0.kernels {
@@ -534,10 +538,7 @@ where
 }
 
 #[cfg(feature = "parallel")]
-impl<S: Statement + Sync> TaskPasses<'_, S>
-where
-    S::Prepared: Sync,
-{
+impl<S: Statement> TaskPasses<'_, S> {
     fn passes<P: Products, const FORMS: bool>(&self, p: P) -> Secret<Vec<Gf128>> {
         let passes = &self.0;
         let d = passes.degree;
@@ -568,7 +569,7 @@ where
 /// where $`\Delta = 0`$).
 struct VerifierPasses<'a, S: Statement> {
     statement: &'a S,
-    prepared: &'a S::Prepared,
+    prepared: &'a S::Prepared<L128>,
     keys: &'a [Gf128],
     delta: Gf128,
     degree: usize,
@@ -636,49 +637,42 @@ fn interpolate(z: &[Gf128]) -> Vec<Gf128> {
 /// `voleith::rand_core`), such as `rand::rng()`, or the operating system's generator in
 /// `rand_core::UnwrapErr`. The same 32 bytes give the same proof.
 ///
-/// With the feature `parallel`, the VOLE commitment, the VOLE check and the transposition run as
-/// tasks on rayon's threads, beside the statement's own work, which stays on the calling thread
-/// (`prove_parallel` runs the passes of the constraints as tasks too). Each task wipes the stack
-/// it used, and with `constant-time` they run on side-channel-toolkit's pool, whose threads keep
-/// DIT set. The proof is the same.
+/// With the feature `parallel`, the VOLE commitment, the VOLE check, the transposition and the
+/// passes of the constraints run as tasks on rayon's threads, beside the statement's own work on
+/// the calling thread. Each task wipes the stack it used, and with `constant-time` they run on
+/// side-channel-toolkit's pool, whose threads keep DIT set. The proof is the same.
 ///
 /// # Errors
 /// [`Error::WitnessLength`], [`Error::UnsupportedStatement`],
 /// [`Error::WitnessDoesNotSatisfy`] (checked before anything is committed, without the feature
 /// `parallel`, and with it while the commitment is made, which is then dropped),
 /// [`Error::GrindingFailed`].
-pub fn prove<S: Statement, R: CryptoRng + ?Sized>(
-    profile: &Profile,
+pub fn prove<L: Level, S: Statement, R: CryptoRng + ?Sized>(
+    profile: &Profile<L>,
     statement: &S,
     witness: &[u8],
     ctx: &[u8],
     rng: &mut R,
 ) -> Result<Vec<u8>, Error> {
-    let proof = prove_inner::<S, R, InOrder>(profile, statement, witness, ctx, rng, true);
-    side_channel_toolkit::wipe::wipe_stack_after::<PROVER_STACK_WIPE>();
-    proof
+    L::prove(profile, statement, witness, ctx, rng)
 }
 
-/// [`prove`] with the passes of the constraints as tasks as well, for a statement that threads
-/// can share (the feature `parallel`): the passes at four points each, and the remaining points
-/// one per pass, at once. The same proof as [`prove`] from the same randomness.
-///
-/// # Errors
-/// As [`prove`].
+/// How [`prove`] runs the passes of the constraints: as tasks with the feature `parallel`.
 #[cfg(feature = "parallel")]
-pub fn prove_parallel<S, R>(
-    profile: &Profile,
+type ProverPassesRun = AsTasks;
+/// How [`prove`] runs the passes of the constraints: in order on the calling thread.
+#[cfg(not(feature = "parallel"))]
+type ProverPassesRun = InOrder;
+
+/// [`prove`] at $`\lambda = 128`$ ([`Level::prove`]).
+pub(crate) fn prove_128<S: Statement, R: CryptoRng + ?Sized>(
+    profile: &Profile<L128>,
     statement: &S,
     witness: &[u8],
     ctx: &[u8],
     rng: &mut R,
-) -> Result<Vec<u8>, Error>
-where
-    S: Statement + Sync,
-    S::Prepared: Sync,
-    R: CryptoRng + ?Sized,
-{
-    let proof = prove_inner::<S, R, AsTasks>(profile, statement, witness, ctx, rng, true);
+) -> Result<Vec<u8>, Error> {
+    let proof = prove_inner::<S, R, ProverPassesRun>(profile, statement, witness, ctx, rng, true);
     side_channel_toolkit::wipe::wipe_stack_after::<PROVER_STACK_WIPE>();
     proof
 }
@@ -699,20 +693,20 @@ pub(crate) const PROVER_STACK_WIPE: usize = 16 * 1024;
 /// a false statement is rejected. Never use it otherwise.
 #[doc(hidden)]
 pub fn prove_unchecked<S: Statement, R: CryptoRng + ?Sized>(
-    profile: &Profile,
+    profile: &Profile<L128>,
     statement: &S,
     witness: &[u8],
     ctx: &[u8],
     rng: &mut R,
 ) -> Result<Vec<u8>, Error> {
-    let proof = prove_inner::<S, R, InOrder>(profile, statement, witness, ctx, rng, false);
+    let proof = prove_inner::<S, R, ProverPassesRun>(profile, statement, witness, ctx, rng, false);
     side_channel_toolkit::wipe::wipe_stack_after::<PROVER_STACK_WIPE>();
     proof
 }
 
 #[inline(never)]
 fn prove_inner<S: Statement, R: CryptoRng + ?Sized, T: Passes<S>>(
-    profile: &Profile,
+    profile: &Profile<L128>,
     statement: &S,
     witness: &[u8],
     ctx: &[u8],
@@ -766,7 +760,7 @@ fn prove_inner<S: Statement, R: CryptoRng + ?Sized, T: Passes<S>>(
             return Ok(true);
         }
         let zero_chall = [0u8; ZK_HASH_SEED_BYTES];
-        let prepared = statement.prepare(&zero_chall);
+        let prepared = statement.prepare(&Challenge::new(zero_chall));
         match field::with_products(PlainCheck {
             statement,
             prepared: &prepared,
@@ -811,7 +805,7 @@ fn prove_inner<S: Statement, R: CryptoRng + ?Sized, T: Passes<S>>(
                 *m = w ^ u;
             }
             let (u_tilde, chall2) = prover_chall2(&chall1, &vc.v, &vc.u, &d_masked);
-            let prepared = statement.prepare(&chall2);
+            let prepared = statement.prepare(&Challenge::new(chall2));
             (u_tilde, d_masked, chall2, prepared)
         },
     );
@@ -993,8 +987,18 @@ fn verifier_chall2(
 /// # Errors
 /// [`Error::UnsupportedStatement`], [`Error::ProofLength`], [`Error::ChallengeNotGround`],
 /// [`Error::MalformedOpening`], [`Error::Rejected`].
-pub fn verify<S: Statement>(
-    profile: &Profile,
+pub fn verify<L: Level, S: Statement>(
+    profile: &Profile<L>,
+    statement: &S,
+    ctx: &[u8],
+    proof: &[u8],
+) -> Result<(), Error> {
+    L::verify(profile, statement, ctx, proof)
+}
+
+/// [`verify`] at $`\lambda = 128`$ ([`Level::verify`]).
+pub(crate) fn verify_128<S: Statement>(
+    profile: &Profile<L128>,
     statement: &S,
     ctx: &[u8],
     proof: &[u8],
@@ -1053,7 +1057,7 @@ pub fn verify<S: Statement>(
                 h.finish_array::<VOLE_HASH_SEED_BYTES>()
             };
             let chall2 = verifier_chall2(&chall1, &q, parts.u_tilde, &chall3, parts.d);
-            let prepared = statement.prepare(&chall2);
+            let prepared = statement.prepare(&Challenge::new(chall2));
             (chall2, prepared)
         },
     );

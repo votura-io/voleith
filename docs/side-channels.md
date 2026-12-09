@@ -34,7 +34,7 @@ each it also checks the refusal of a false witness. Memcheck must report nothing
 
 CI runs it, with the features `constant-time` and `ctgrind`, on the systems below, and on x86-64
 Linux a second time with the feature `parallel`, where Memcheck follows the tasks on rayon's
-threads and the test proves each statement with `prove_parallel` as well:
+threads, the passes over the constraints among them:
 
 | system | products | AES | SHAKE128 of several inputs |
 |---|---|---|---|

@@ -13,29 +13,31 @@ Two gadgets come with it: one block of SHAKE256, and the verification equation o
 signature scheme ([quadric-uov](https://crates.io/crates/quadric-uov)). Together they prove that
 you hold a valid UOV signature on a message that you keep secret.
 
-Version 0.2, not audited. Proofs are the same byte for byte as those of 0.1.0.
+Version 0.3, not audited. Proofs are the same byte for byte as those of 0.1.0.
 
 ## Usage
 
 ```toml
 [dependencies]
-voleith = "0.2"
+voleith = "0.3"
 rand = "0.10" # for the operating system's random generator in the example
 ```
 
 A statement says how many secret bits it has, the degree of its constraints, how its public
 inputs are encoded, and what the constraints are. You write the constraints once, over an
-evaluator, and the same code serves the prover and the verifier:
+evaluator, and the same code serves the prover and the verifier at every security level:
 
 ```rust
 use rand::rngs::SysRng;
-use voleith::{Eval, Profile, Statement, prove, rand_core::UnwrapErr, verify};
+use voleith::{
+    Challenge, Eval, L128, Level, Profile, Statement, prove, rand_core::UnwrapErr, verify,
+};
 
 /// "I know a byte whose bits satisfy x0 * x1 = x2."
 struct AndGate;
 
 impl Statement for AndGate {
-    type Prepared = ();
+    type Prepared<L: Level> = ();
 
     fn witness_bits(&self) -> usize {
         8
@@ -51,9 +53,10 @@ impl Statement for AndGate {
     }
 
     // Nothing to derive from the challenge
-    fn prepare(&self, _chall2: &[u8; 56]) {}
+    fn prepare<L: Level>(&self, _chall2: &Challenge<L>) {}
 
-    fn constraints<E: Eval>(&self, _: &(), e: &mut E) {
+    // Written once, for every level: `e` evaluates over the level's field
+    fn constraints<L: Level, E: Eval<F = L::Field>>(&self, _: &(), e: &mut E) {
         // x0 * x1 + x2 is zero exactly when x0 * x1 = x2 (addition is XOR)
         let product = e.mul(e.bit(0), e.bit(1));
         let difference = e.add(product, e.bit(2));
@@ -65,11 +68,13 @@ fn main() -> Result<(), voleith::Error> {
     let mut rng = UnwrapErr(SysRng); // the operating system's generator, which panics if it fails
     let witness = [0b0000_0111]; // x0 = x1 = x2 = 1
 
-    let proof = prove(&Profile::FAST, &AndGate, &witness, b"my context", &mut rng)?;
-    verify(&Profile::FAST, &AndGate, b"my context", &proof)?;
+    let profile = Profile::<L128>::FAST; // λ = 128, the fast parameters of FAEST
+
+    let proof = prove(&profile, &AndGate, &witness, b"my context", &mut rng)?;
+    verify(&profile, &AndGate, b"my context", &proof)?;
 
     // A witness that breaks a constraint is refused before anything is committed
-    assert!(prove(&Profile::FAST, &AndGate, &[0b0000_0011], b"my context", &mut rng).is_err());
+    assert!(prove(&profile, &AndGate, &[0b0000_0011], b"my context", &mut rng).is_err());
     println!("proof of {} bytes verified", proof.len());
     Ok(())
 }
@@ -82,9 +87,10 @@ context string: the proof verifies only with the same context.
 
 ## Proof size and speed
 
-There are two profiles at the 128-bit security level, with the VOLE parameters of FAEST-128s and
-FAEST-128f: `Profile::SMALL` for shorter proofs and `Profile::FAST` for faster ones. Measured on
-an Apple M4 with one thread, the median of 12 runs of voleith 0.2.2 (small / fast):
+The security level is a parameter of the profile: `L128`, the 128-bit level, in this version, with
+the VOLE parameters of FAEST-128s and FAEST-128f in its two profiles, `Profile::<L128>::SMALL` for
+shorter proofs and `Profile::<L128>::FAST` for faster ones. Measured on an Apple M4 with one
+thread, the median of 12 runs of voleith 0.2.2 (small / fast):
 
 | statement | proof | prove | verify |
 |---|---|---|---|
@@ -92,8 +98,8 @@ an Apple M4 with one thread, the median of 12 runs of voleith 0.2.2 (small / fas
 | UOV signature on a secret message, degree 16 | 15.7 / 22.2 kB | 6.69 / 3.41 ms | 3.92 / 1.15 ms |
 | SHAKE256 preimage, degree 2 | 53.6 / 77.3 kB | 10.8 / 2.51 ms | 10.1 / 1.99 ms |
 
-With the feature `parallel` and 4 threads, `prove_parallel` proves the first two in 2.35 / 0.92 ms
-and 2.91 / 1.36 ms.
+With the feature `parallel` and 4 threads, the `prove_parallel` of 0.2.2, which `prove` is now,
+proves the first two in 2.35 / 0.92 ms and 2.91 / 1.36 ms.
 
 At degree 16 the SHAKE256 gadget commits 4 intermediate states of the permutation, at degree 2
 all 23 of them, so degree 16 gives proofs about 3.8 times smaller. Results on an AMD EPYC server,
@@ -106,7 +112,7 @@ the building blocks and the method are in [docs/performance.md](docs/performance
 | `zeroize` | on | Wipes the secrets of a proof when they are dropped, and the stack after a proof. |
 | `constant-time` | off | Sets Arm's DIT (data-independent timing) around a proof, and turns on the timing measures of quadric-uov that cost time. voleith's own constant-time code needs no feature. |
 | `ctgrind` | off | Valgrind's client requests, for the constant-time test `tests/ctgrind.rs`. |
-| `parallel` | off | Proves and verifies on rayon's threads: the VOLE commitment, the VOLE check and the transposition run beside the statement's own work, and `prove_parallel` runs the passes of the constraints as tasks too, for a statement that is `Sync`. Each task wipes the stack it used, and with `constant-time` the threads keep DIT set. The proofs are the same. |
+| `parallel` | off | Proves and verifies on rayon's threads: the VOLE commitment, the VOLE check, the transposition and the prover's passes over the constraints run as tasks, beside the statement's own work. Each task wipes the stack it used, and with `constant-time` the threads keep DIT set. The proofs are the same. |
 
 `zeroize` and `constant-time` are passed on to quadric-uov.
 
@@ -118,7 +124,7 @@ the building blocks and the method are in [docs/performance.md](docs/performance
 | AES-128 | AES-NI, and VAES for the leaves | `AESE` and `AESMC` | the `aes` crate |
 
 The instructions are detected at run time, unless the target guarantees them, as Apple's targets
-do. `field::backend()` and `prg::backend()` name the code in use, and `--cfg voleith_portable`
+do. `voleith::backends()` names the code in use, and `--cfg voleith_portable`
 selects the portable code everywhere. With the same randomness, every backend gives the same
 proof. voleith runs on the calling thread, or with the feature `parallel` on rayon's threads as
 well.

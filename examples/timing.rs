@@ -8,7 +8,7 @@ use shake::{
     digest::{ExtendableOutput, Update, XofReader},
 };
 use voleith::{
-    Eval, Profile, Shape, Statement,
+    Challenge, Eval, L128, Level, Profile, Shape, Statement,
     gadgets::keccak::{
         Byte, Layout, constrain_permutation, shake256_block, shake256_input, write_state,
     },
@@ -20,7 +20,7 @@ struct Preimage {
     y: [u8; 32],
 }
 impl Statement for Preimage {
-    type Prepared = ();
+    type Prepared<L: Level> = ();
     fn witness_bits(&self) -> usize {
         320 + self.layout.committed_bits()
     }
@@ -30,8 +30,8 @@ impl Statement for Preimage {
     fn write_public(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.y);
     }
-    fn prepare(&self, _c: &[u8; 56]) {}
-    fn constraints<E: Eval>(&self, _: &(), e: &mut E) {
+    fn prepare<L: Level>(&self, _c: &Challenge<L>) {}
+    fn constraints<L: Level, E: Eval<F = L::Field>>(&self, _: &(), e: &mut E) {
         let input: Vec<Byte> = (0..40).map(|i| Byte::Witness(8 * i)).collect();
         let state = shake256_input(e, &input);
         let out = constrain_permutation(e, &self.layout, state, 320, 256);
@@ -60,7 +60,7 @@ fn main() {
         for (k, s) in committed.iter().enumerate() {
             write_state(&mut w, 320 + 1600 * k, s);
         }
-        for profile in Profile::ALL {
+        for profile in Profile::<L128>::ALL {
             let shape = Shape::new(profile, st.witness_bits(), st.degree()).unwrap();
             let n = 5;
             let t = Instant::now();

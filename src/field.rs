@@ -25,14 +25,20 @@
 
 use core::{
     fmt,
+    hash::Hash,
+    iter::Sum,
     ops::{Add, AddAssign, Mul, MulAssign, Sub, SubAssign},
 };
 
-use crate::cs::{Eval, Kernel};
+use crate::{
+    cs::{Eval, Kernel},
+    sealed::Sealed,
+};
 
 /// The carry-less multiplication that this build runs on this processor: `"pmull"`,
 /// `"pclmulqdq"`, `"vpclmulqdq"` (PCLMULQDQ, and VPCLMULQDQ for four products at once) or
-/// `"portable"`.
+/// `"portable"` ([`crate::backends`]). Hidden: not part of the API.
+#[doc(hidden)]
 pub fn backend() -> &'static str {
     Backend::detect().name()
 }
@@ -86,7 +92,57 @@ impl Backend {
     }
 }
 
-/// An element of $`\mathrm{GF}(2^{128})`$.
+/// The field $`\mathrm{GF}(2^\lambda)`$ of a [`Level`](crate::Level), in which a statement's
+/// constraints are evaluated: what its code needs of the constants it adds and multiplies
+/// ([`Eval::constant`], [`Eval::scale`]). Addition is XOR, and subtraction is addition. Sealed:
+/// [`Gf128`] in this version.
+pub trait Field:
+    Sealed
+    + Copy
+    + fmt::Debug
+    + Default
+    + PartialEq
+    + Eq
+    + Hash
+    + Send
+    + Sync
+    + 'static
+    + Add<Output = Self>
+    + AddAssign
+    + Sub<Output = Self>
+    + SubAssign
+    + Mul<Output = Self>
+    + MulAssign
+    + Sum
+{
+    /// `0`.
+    const ZERO: Self;
+    /// `1`.
+    const ONE: Self;
+
+    /// The least significant bit of `b` as `0` or `1`.
+    fn from_bit(b: u8) -> Self;
+
+    /// The embedding of the $`\mathrm{GF}(2^8)`$ element `b`, the field of AES and of UOV
+    /// ($`x^8 + x^4 + x^3 + x + 1`$), as FAEST embeds it: a field homomorphism, so that sums and
+    /// products of bytes hold embedded.
+    fn embed(b: u8) -> Self;
+
+    /// $`\mathit{self}^2`$.
+    fn square(self) -> Self;
+
+    /// $`\mathit{self}^{-1}`$, with $`0^{-1} = 0`$. For public values: its time does not depend
+    /// on the element, but it takes some hundred products.
+    fn inv(self) -> Self;
+
+    /// The images $`\beta, \beta^2, \dots, \beta^7`$ of the basis of $`\mathrm{GF}(2^8)`$.
+    /// Hidden: not part of the API.
+    #[doc(hidden)]
+    const ALPHA: [Self; 7];
+}
+
+/// An element of $`\mathrm{GF}(2^{128})`$, the field of [`L128`](crate::L128). Bit `i` of the
+/// integer is the coefficient of $`x^i`$.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, zeroize::Zeroize)]
 #[repr(transparent)]
 pub struct Gf128(pub u128);
@@ -136,6 +192,7 @@ impl Gf128 {
     }
 
     /// $`\mathit{self} \cdot x`$.
+    #[doc(hidden)]
     #[inline(always)]
     pub const fn double(self) -> Self {
         let carry = 0u128.wrapping_sub(self.0 >> 127);
@@ -143,6 +200,7 @@ impl Gf128 {
     }
 
     /// $`\mathit{self} \cdot \mathit{rhs}`$ with the portable carry-less multiplication.
+    #[doc(hidden)]
     #[inline]
     pub fn mul_portable(self, rhs: Self) -> Self {
         let (lo, hi) = portable::clmul128(self.0, rhs.0);
@@ -150,6 +208,7 @@ impl Gf128 {
     }
 
     /// $`\mathit{self} \cdot \mathit{rhs}`$, multiplication without the dispatch (usable in
+    #[doc(hidden)]
     /// `const` items).
     pub const fn mul_const(self, rhs: Self) -> Self {
         let mut a = self;
@@ -192,6 +251,7 @@ impl Gf128 {
     }
 
     /// $`\sum_i v_i x^i`$ (FAEST's `sum_poly`): $`\lambda`$ field elements combined into one.
+    #[doc(hidden)]
     pub fn sum_poly(v: &[Self]) -> Self {
         v.iter()
             .rev()
@@ -204,6 +264,34 @@ impl Gf128 {
     #[inline(always)]
     pub fn embed(b: u8) -> Self {
         EMBED[b as usize]
+    }
+}
+
+impl Sealed for Gf128 {}
+
+impl Field for Gf128 {
+    const ZERO: Self = Self::ZERO;
+    const ONE: Self = Self::ONE;
+    const ALPHA: [Self; 7] = ALPHA;
+
+    #[inline(always)]
+    fn from_bit(b: u8) -> Self {
+        Self::from_bit(b)
+    }
+
+    #[inline(always)]
+    fn embed(b: u8) -> Self {
+        Self::embed(b)
+    }
+
+    #[inline(always)]
+    fn square(self) -> Self {
+        Self::square(self)
+    }
+
+    #[inline]
+    fn inv(self) -> Self {
+        Self::inv(self)
     }
 }
 
@@ -1437,7 +1525,9 @@ mod x86 {
 }
 
 /// The portable, constant-time carry-less multiplication: 32-bit products with "holes"
-/// (BearSSL's `bmul32` method) in 64-bit integer multiplications, and Karatsuba above.
+/// (BearSSL's `bmul32` method) in 64-bit integer multiplications, and Karatsuba above. Hidden: not
+/// part of the API.
+#[doc(hidden)]
 pub mod portable {
     /// The 64-bit carry-less product of two 32-bit polynomials. The bits of each operand are
     /// split into four classes modulo 4, at most 8 bits each, so a coefficient of a partial
@@ -1485,7 +1575,8 @@ pub mod portable {
 }
 
 /// An element of $`\mathrm{GF}(2^{64}) = \mathrm{GF}(2)[x]/(x^{64} + x^4 + x^3 + x + 1)`$, the
-/// field of the second polynomial hash of VOLEHash.
+/// field of the second polynomial hash of VOLEHash. Hidden: not part of the API.
+#[doc(hidden)]
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 #[repr(transparent)]
 pub struct Gf64(pub u64);
@@ -1525,7 +1616,9 @@ impl Mul for Gf64 {
 }
 
 /// $`\beta, \beta^2, \dots, \beta^7`$ for the root $`\beta`$ of $`x^8 + x^4 + x^3 + x + 1`$ in
-/// $`\mathrm{GF}(2^{128})`$ that FAEST uses (faest-rs `ALPHA` of `GF128`).
+/// $`\mathrm{GF}(2^{128})`$ that FAEST uses (faest-rs `ALPHA` of `GF128`), [`Field::ALPHA`].
+/// Hidden: not part of the API.
+#[doc(hidden)]
 pub const ALPHA: [Gf128; 7] = [
     Gf128(0x053d8555a9979a1ca13fe8ac5560ce0d),
     Gf128(0x4cf4b7439cbfbb84ec7759ca3488aee1),

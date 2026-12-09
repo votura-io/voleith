@@ -1,19 +1,25 @@
-//! The parameter profiles: the VOLE parameters of FAEST-128s and FAEST-128f (FAEST v2,
-//! faest-rs `Tau128Small`, `Tau128Fast` and the grinding parameter `WGRIND`).
+//! The parameter profiles of a level: at $`\lambda = 128`$, the VOLE parameters of FAEST-128s and
+//! FAEST-128f (FAEST v2, faest-rs `Tau128Small`, `Tau128Fast` and the grinding parameter
+//! `WGRIND`).
 //!
 //! $`\tau`$ small VOLE instances share one GGM tree: $`\tau_1`$ of them have $`k`$ bits ($`2^k`$
 //! leaves) and $`\tau_0`$ have $`k - 1`$ bits. Their bits make up $`\lambda - w_{\mathrm{grind}}`$
 //! bits of $`\Delta`$. The last `w_grind` bits of the challenge `chall3` must be zero, which the
 //! prover reaches by grinding a counter.
 
-/// $`\lambda`$, the security parameter, in bits.
-pub const LAMBDA: usize = 128;
-/// $`\lambda`$ in bytes.
-pub const LAMBDA_BYTES: usize = LAMBDA / 8;
+use core::marker::PhantomData;
 
-/// The parameters of the VOLE commitment of a proof.
+use crate::level::{L128, Level};
+
+/// $`\lambda`$ of the code of [`L128`], in bits.
+pub(crate) const LAMBDA: usize = L128::LAMBDA;
+/// $`\lambda`$ in bytes.
+pub(crate) const LAMBDA_BYTES: usize = LAMBDA / 8;
+
+/// The parameters of a profile of a level. Hidden: not part of the API.
+#[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Profile {
+pub struct Params {
     name: &'static str,
     tau: usize,
     k: usize,
@@ -22,10 +28,10 @@ pub struct Profile {
     w_grind: usize,
 }
 
-impl Profile {
-    /// The small profile, the VOLE parameters of FAEST-128s v2: $`\tau = 11`$ instances of 11
-    /// bits, `w_grind = 7`, `T_open = 102`, 22,528 leaves.
-    pub const SMALL: Self = Self {
+impl Params {
+    /// The VOLE parameters of FAEST-128s v2: $`\tau = 11`$ instances of 11 bits, `w_grind = 7`,
+    /// `T_open = 102`, 22,528 leaves.
+    pub(crate) const FAEST_128S: Self = Self {
         name: "faest-v2-128s",
         tau: 11,
         k: 12,
@@ -34,9 +40,9 @@ impl Profile {
         w_grind: 7,
     };
 
-    /// The fast profile, the VOLE parameters of FAEST-128f v2: $`\tau = 16`$ instances, 8 of 8
-    /// bits and 8 of 7 bits, `w_grind = 8`, `T_open = 110`, 3,072 leaves.
-    pub const FAST: Self = Self {
+    /// The VOLE parameters of FAEST-128f v2: $`\tau = 16`$ instances, 8 of 8 bits and 8 of 7
+    /// bits, `w_grind = 8`, `T_open = 110`, 3,072 leaves.
+    pub(crate) const FAEST_128F: Self = Self {
         name: "faest-v2-128f",
         tau: 16,
         k: 8,
@@ -44,101 +50,142 @@ impl Profile {
         t_open: 110,
         w_grind: 8,
     };
+}
+
+/// The parameters of the VOLE commitment of a proof at the level `L`: [`Profile::SMALL`] for
+/// shorter proofs, [`Profile::FAST`] for faster ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Profile<L: Level> {
+    params: Params,
+    level: PhantomData<L>,
+}
+
+impl<L: Level> Profile<L> {
+    /// The small profile: at $`\lambda = 128`$, the VOLE parameters of FAEST-128s v2,
+    /// $`\tau = 11`$ instances of 11 bits, `w_grind = 7`, `T_open = 102`, 22,528 leaves.
+    pub const SMALL: Self = Self {
+        params: L::PROFILES[0],
+        level: PhantomData,
+    };
+
+    /// The fast profile: at $`\lambda = 128`$, the VOLE parameters of FAEST-128f v2,
+    /// $`\tau = 16`$ instances, 8 of 8 bits and 8 of 7 bits, `w_grind = 8`, `T_open = 110`,
+    /// 3,072 leaves.
+    pub const FAST: Self = Self {
+        params: L::PROFILES[1],
+        level: PhantomData,
+    };
 
     /// Both profiles.
     pub const ALL: [Self; 2] = [Self::SMALL, Self::FAST];
 
-    /// The name of the profile, which enters the hash of the statement.
+    /// The name of the profile, which enters the hash of the statement (`"faest-v2-128s"`,
+    /// `"faest-v2-128f"`).
     pub const fn name(&self) -> &'static str {
-        self.name
+        self.params.name
     }
 
     /// The number of small VOLE instances $`\tau`$.
     pub const fn tau(&self) -> usize {
-        self.tau
+        self.params.tau
     }
 
     /// The grinding parameter `w_grind`.
     pub const fn w_grind(&self) -> usize {
-        self.w_grind
+        self.params.w_grind
     }
 
     /// The opening threshold `T_open`.
     pub const fn t_open(&self) -> usize {
-        self.t_open
+        self.params.t_open
     }
 
     /// The number of instances with $`k`$ bits.
     pub const fn tau1(&self) -> usize {
-        self.tau1
+        self.params.tau1
     }
 
     /// The larger bit length $`k`$.
     pub const fn k(&self) -> usize {
-        self.k
+        self.params.k
     }
 
     /// The bit length of instance `i` (`bavc_max_node_depth`).
+    #[doc(hidden)]
     pub const fn depth(&self, i: usize) -> usize {
-        if i < self.tau1 { self.k } else { self.k - 1 }
+        if i < self.params.tau1 {
+            self.params.k
+        } else {
+            self.params.k - 1
+        }
     }
 
     /// The number of leaves of instance `i`, $`N_i = 2^{\mathrm{depth}(i)}`$.
+    #[doc(hidden)]
     pub const fn leaves_of(&self, i: usize) -> usize {
         1 << self.depth(i)
     }
 
     /// The number of leaves of the tree, $`L = \sum N_i`$.
+    #[doc(hidden)]
     pub const fn leaves(&self) -> usize {
-        self.tau1 * (1 << self.k) + (self.tau - self.tau1) * (1 << (self.k - 1))
+        self.params.tau1 * (1 << self.params.k)
+            + (self.params.tau - self.params.tau1) * (1 << (self.params.k - 1))
     }
 
     /// The index of the first leaf of instance `i` in the order of the instances
     /// (`bavc_index_offset`).
+    #[doc(hidden)]
     pub const fn leaf_offset(&self, i: usize) -> usize {
-        if i < self.tau1 {
-            (1 << self.k) * i
+        if i < self.params.tau1 {
+            (1 << self.params.k) * i
         } else {
-            self.tau1 * (1 << self.k) + (1 << (self.k - 1)) * (i - self.tau1)
+            self.params.tau1 * (1 << self.params.k)
+                + (1 << (self.params.k - 1)) * (i - self.params.tau1)
         }
     }
 
     /// The first bit of instance `i` in $`\Delta`$ (`tau1_offset`, `tau0_offset`).
+    #[doc(hidden)]
     pub const fn bit_offset(&self, i: usize) -> usize {
-        if i < self.tau1 {
-            self.k * i
+        if i < self.params.tau1 {
+            self.params.k * i
         } else {
-            self.tau1 * self.k + (self.k - 1) * (i - self.tau1)
+            self.params.tau1 * self.params.k + (self.params.k - 1) * (i - self.params.tau1)
         }
     }
 
     /// The node of the tree that holds leaf `j` of instance `i` (`pos_in_tree`): the instances
     /// are interleaved over the leaves of one tree of $`2L - 1`$ nodes.
+    #[doc(hidden)]
     pub const fn pos_in_tree(&self, i: usize, j: usize) -> usize {
-        let half = 1 << (self.k - 1);
+        let half = 1 << (self.params.k - 1);
         let l = self.leaves();
         if j < half {
-            l - 1 + self.tau * j + i
+            l - 1 + self.params.tau * j + i
         } else {
-            l - 1 + self.tau * half + self.tau1 * (j & (half - 1)) + i
+            l - 1 + self.params.tau * half + self.params.tau1 * (j & (half - 1)) + i
         }
     }
 
     /// The bits of $`\Delta`$ that the instances cover, $`\lambda - w_{\mathrm{grind}}`$.
+    #[doc(hidden)]
     pub const fn delta_bits(&self) -> usize {
-        LAMBDA - self.w_grind
+        L::LAMBDA - self.params.w_grind
     }
 
     /// The bytes of the opening of the vector commitment: the commitments of the $`\tau`$ hidden
     /// leaves ($`3\lambda`$ bits each) and `T_open` nodes.
+    #[doc(hidden)]
     pub const fn decommitment_bytes(&self) -> usize {
-        self.tau * 3 * LAMBDA_BYTES + self.t_open * LAMBDA_BYTES
+        (self.params.tau * 3 + self.params.t_open) * (L::LAMBDA / 8)
     }
 
     /// The indices $`\Delta_i`$ of the hidden leaves encoded in `chall3` (`decode_all_chall_3`):
     /// the `depth(i)` bits of instance `i` from bit `bit_offset(i)`, least significant first.
-    pub fn decode_challenge(&self, chall3: &[u8; LAMBDA_BYTES]) -> Vec<usize> {
-        (0..self.tau)
+    #[doc(hidden)]
+    pub fn decode_challenge(&self, chall3: &[u8]) -> Vec<usize> {
+        (0..self.params.tau)
             .map(|i| {
                 let start = self.bit_offset(i);
                 (0..self.depth(i)).fold(0usize, |acc, b| {
@@ -150,8 +197,9 @@ impl Profile {
     }
 
     /// Whether the last `w_grind` bits of `chall3` are zero (`check_challenge_3`).
-    pub fn challenge_is_ground(&self, chall3: &[u8; LAMBDA_BYTES]) -> bool {
-        (self.delta_bits()..LAMBDA).all(|bit| (chall3[bit / 8] >> (bit % 8)) & 1 == 0)
+    #[doc(hidden)]
+    pub fn challenge_is_ground(&self, chall3: &[u8]) -> bool {
+        (self.delta_bits()..L::LAMBDA).all(|bit| (chall3[bit / 8] >> (bit % 8)) & 1 == 0)
     }
 }
 
@@ -161,7 +209,7 @@ mod tests {
 
     #[test]
     fn the_instances_cover_delta_and_the_leaves() {
-        for p in Profile::ALL {
+        for p in Profile::<L128>::ALL {
             let bits: usize = (0..p.tau()).map(|i| p.depth(i)).sum();
             assert_eq!(bits, p.delta_bits(), "{}", p.name());
             let leaves: usize = (0..p.tau()).map(|i| p.leaves_of(i)).sum();
@@ -185,7 +233,7 @@ mod tests {
             }
             assert!(seen.iter().all(|&s| s));
         }
-        assert_eq!(Profile::SMALL.leaves(), 22_528);
-        assert_eq!(Profile::FAST.leaves(), 3_072);
+        assert_eq!(Profile::<L128>::SMALL.leaves(), 22_528);
+        assert_eq!(Profile::<L128>::FAST.leaves(), 3_072);
     }
 }

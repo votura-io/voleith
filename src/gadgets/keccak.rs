@@ -25,7 +25,7 @@
 
 use crate::{
     cs::{Eval, Kernel, Lanes, Val},
-    field::Gf128,
+    field::Field,
 };
 
 /// The number of rounds of Keccak-f\[1600\].
@@ -428,7 +428,7 @@ struct Permutation<'a, L> {
 impl<L: Lanes> Kernel<L> for Permutation<'_, L> {
     type Output = Vec<Val<L>>;
     #[inline(always)]
-    fn run<E: Eval<L = L>>(self, e: &mut E) -> Vec<Val<L>> {
+    fn run<E: Eval<F = L::F, L = L>>(self, e: &mut E) -> Vec<Val<L>> {
         permutation(e, self.layout, self.input, self.offset, self.output_bits)
     }
 }
@@ -538,8 +538,8 @@ pub fn shake256_input<E: Eval>(e: &E, input: &[Byte]) -> Vec<Val<E::L>> {
         let bit = i % 8;
         match input.get(byte) {
             Some(Byte::Witness(start)) => e.bit(start + bit),
-            Some(Byte::Public(v)) => e.lifted_constant(Gf128::from_bit((v >> bit) & 1), 1),
-            None => e.lifted_constant(Gf128::from_bit((padding[byte] >> bit) & 1), 1),
+            Some(Byte::Public(v)) => e.lifted_constant(E::F::from_bit((v >> bit) & 1), 1),
+            None => e.lifted_constant(E::F::from_bit((padding[byte] >> bit) & 1), 1),
         }
     }));
     state

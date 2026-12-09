@@ -28,8 +28,12 @@ single message. voleith differs from FAEST version 2 in four ways:
 * **Fixed-length proofs.** `Shape::proof_bytes` gives the length from the profile, the number of
   witness bits and the degree.
 
-`Profile::SMALL` and `Profile::FAST` have the VOLE parameters of FAEST-128s and FAEST-128f, at the
-security level λ = 128. The code is in the module `proof`.
+The security level is a type, a parameter of the profile and of `prove` and `verify`:
+`Profile::<L128>::SMALL` and `Profile::<L128>::FAST` have the VOLE parameters of FAEST-128s and
+FAEST-128f, at the security level λ = 128 (`L128`), the one level of this version. A statement's
+`prepare` and `constraints` take the level as a parameter and work in its field (`L::Field`,
+`Gf128` at λ = 128), so that a statement written once proves at every level. The code is in the
+module `proof`, and the levels in `level`.
 
 ## Building blocks from FAEST
 
@@ -45,6 +49,9 @@ at run time, and reproduce its test vectors byte for byte:
 | `oracle` | the random oracles H0 to H4 |
 | `field` | GF(2¹²⁸) and the embedding of GF(2⁸) into it |
 | `profile` | the parameters, and the decoding of the last challenge into the leaves left closed |
+
+Since 0.3.0 these modules but `field` and `profile` are hidden from the API: the tests, the
+benchmarks and the side-channel probes use them, and they may change in any version.
 
 ## Constraint systems
 
@@ -76,12 +83,12 @@ operand, with one product at most. The hash of the constraints is linear, so it 
 x⁻ᵈ when a gadget starts and by xᵈ when it ends. Testing the flag costs a few percent of the
 prover's work on a statement's own products, so the plain check also finds whether the statement
 runs a gadget, and the prover evaluates a statement without gadgets homogeneous throughout,
-without the tests. The public evaluators `CheckEval`, `ProverEval` and `VerifierEval` give the
-same results the homogeneous way, at any point, for tests of a statement.
+without the tests. The evaluators `CheckEval`, `ProverEval` and `VerifierEval`, hidden from the
+API, give the same results the homogeneous way, at any point, for the tests.
 
 A statement that needs randomness after the commitment, for instance coefficients that combine
 many constraints into one, derives it from the challenge `chall2` in `Statement::prepare`
-(`cs::challenge_coefficients`).
+(`Challenge::coefficients`).
 
 ## Gadgets
 
@@ -123,7 +130,7 @@ the four blocks side by side in vector registers, with AVX2 on x86-64 where the 
 
 SHAKE128, the hash of the random oracles, runs several inputs in step where the processor allows
 it: four states in the registers of AVX2 on x86-64, two with the SHA3 instructions of AArch64
-(`keccak`'s own permutation of two states), one at a time elsewhere (`oracle::backend` names the
+(`keccak`'s own permutation of two states), one at a time elsewhere (`voleith::backends` names the
 choice). H1 hashes the leaf commitments of up to four instances with the same number of leaves at
 once, and the prover grinds `chall3` over as many counters at once, trying them in order, so that
 it finds the same counter as one at a time.

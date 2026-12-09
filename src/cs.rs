@@ -32,30 +32,44 @@
 use side_channel_toolkit::{ct::Mask, wipe::Secret};
 
 use crate::{
-    field::{ALPHA, Gf128, Products},
+    field::{ALPHA, Field, Gf128, Products},
+    level::Level,
+    sealed::Sealed,
     uhash::{ZK_HASH_SEED_BYTES, ZkHasher},
 };
 
-/// A field element per evaluation point.
-pub trait Lanes: Copy + Default + Send + Sync + 'static {
+/// A field element per evaluation point: what a [`Val`] holds, one per point at which an
+/// evaluator evaluates the constraints. Sealed, and its methods are hidden: a statement names it
+/// (`Val<E::L>`) but does not use it.
+pub trait Lanes: Sealed + Copy + Default + Send + Sync + 'static {
+    /// The field of the elements.
+    type F: Field;
     /// The number of points.
+    #[doc(hidden)]
     const N: usize;
     /// The same element at every point.
-    fn splat(x: Gf128) -> Self;
+    #[doc(hidden)]
+    fn splat(x: Self::F) -> Self;
     /// Lane-wise sum.
+    #[doc(hidden)]
     fn add(self, rhs: Self) -> Self;
     /// Lane-wise product.
+    #[doc(hidden)]
     fn mul(self, rhs: Self) -> Self;
     /// Every lane times `c`.
-    fn scale(self, c: Gf128) -> Self;
+    #[doc(hidden)]
+    fn scale(self, c: Self::F) -> Self;
     /// Lane `i`.
-    fn get(&self, i: usize) -> Gf128;
+    #[doc(hidden)]
+    fn get(&self, i: usize) -> Self::F;
     /// Every lane ANDed with `mask` (all ones or zero), so that a value can be kept or dropped
     /// without a branch.
+    #[doc(hidden)]
     fn masked(self, mask: u128) -> Self;
 }
 
 impl Lanes for Gf128 {
+    type F = Gf128;
     const N: usize = 1;
     #[inline(always)]
     fn splat(x: Gf128) -> Self {
@@ -85,10 +99,15 @@ impl Lanes for Gf128 {
 
 /// Four evaluation points: four independent multiplications per operation, in one call where
 /// the instructions are detected at run time (`field::mul4`), which the processor overlaps.
+/// Hidden: not part of the API.
+#[doc(hidden)]
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct L4(pub [Gf128; 4]);
 
+impl Sealed for L4 {}
+
 impl Lanes for L4 {
+    type F = Gf128;
     const N: usize = 4;
     #[inline(always)]
     fn splat(x: Gf128) -> Self {
@@ -156,9 +175,12 @@ fn add_homogeneous<L: Lanes>(x_pows: &[L], a: Val<L>, b: Val<L>) -> Val<L> {
 }
 
 /// The evaluation of a constraint system: what a statement's constraints are written against.
-pub trait Eval {
+/// Sealed: the evaluators are voleith's.
+pub trait Eval: Sealed {
+    /// The field of the constraints, $`\mathrm{GF}(2^\lambda)`$ of the level.
+    type F: Field;
     /// The field elements of the evaluation points.
-    type L: Lanes;
+    type L: Lanes<F = Self::F>;
 
     /// Committed bit `i` of the witness (degree 1).
     fn bit(&self, i: usize) -> Val<Self::L>;
@@ -195,7 +217,7 @@ pub trait Eval {
 
     /// The public constant `c` (degree 0).
     #[inline(always)]
-    fn constant(&self, c: Gf128) -> Val<Self::L> {
+    fn constant(&self, c: Self::F) -> Val<Self::L> {
         Val {
             v: Self::L::splat(c),
             deg: 0,
@@ -205,7 +227,7 @@ pub trait Eval {
     /// The public bit `b` (degree 0).
     #[inline(always)]
     fn constant_bit(&self, b: u8) -> Val<Self::L> {
-        self.constant(Gf128::from_bit(b))
+        self.constant(Self::F::from_bit(b))
     }
 
     /// $`a + b`$ (homogeneous).
@@ -225,7 +247,7 @@ pub trait Eval {
 
     /// $`c \cdot a`$ for a public `c`.
     #[inline(always)]
-    fn scale(&self, a: Val<Self::L>, c: Gf128) -> Val<Self::L> {
+    fn scale(&self, a: Val<Self::L>, c: Self::F) -> Val<Self::L> {
         Val {
             v: a.v.scale(c),
             deg: a.deg,
@@ -285,7 +307,7 @@ pub trait Eval {
     /// Hidden: for voleith's gadgets, not part of the API.
     #[doc(hidden)]
     #[inline(always)]
-    fn lifted_constant(&self, c: Gf128, deg: u32) -> Val<Self::L> {
+    fn lifted_constant(&self, c: Self::F, deg: u32) -> Val<Self::L> {
         self.lift(self.constant(c), deg)
     }
 
@@ -296,7 +318,7 @@ pub trait Eval {
     fn byte(&self, start: usize) -> Val<Self::L> {
         let mut acc = self.bit(start);
         for b in 1..8 {
-            let term = self.scale(self.bit(start + b), crate::field::ALPHA[b - 1]);
+            let term = self.scale(self.bit(start + b), <Self::F as Field>::ALPHA[b - 1]);
             acc = Val {
                 v: acc.v.add(term.v),
                 deg: 1,
@@ -317,7 +339,7 @@ pub trait Kernel<L: Lanes> {
     /// What the code gives: its values only through this, which an evaluator may convert.
     type Output: KernelOutput<L>;
     /// Runs the code with `e`.
-    fn run<E: Eval<L = L>>(self, e: &mut E) -> Self::Output;
+    fn run<E: Eval<F = L::F, L = L>>(self, e: &mut E) -> Self::Output;
 }
 
 /// What a [`Kernel`] gives back, with the values in it, which an evaluator converts to the form of
@@ -363,10 +385,19 @@ pub fn fold_failure(failed: Mask, leading: usize, value: u128) -> (Mask, usize) 
 
 /// A statement: a constraint system over a committed witness of `witness_bits` bits, with
 /// constraints of degree at most `degree`.
-pub trait Statement {
-    /// What the constraints need from the challenge `chall2` (for instance random coefficients
-    /// that combine many constraints into one), computed once per proof or verification.
-    type Prepared;
+///
+/// Its constraints are written once over every security level: [`Statement::prepare`] and
+/// [`Statement::constraints`] take the level `L` as a parameter, and work in its field
+/// `L::Field` through what [`Field`] and [`Eval`] offer. A statement proves at every level that
+/// voleith has, those of later versions too.
+///
+/// `Sync`, with its prepared values, so that the prover's passes over the constraints can run as
+/// tasks on several threads (the feature `parallel`).
+pub trait Statement: Sync {
+    /// What the constraints need from the challenge `chall2` at the level `L` (for instance
+    /// random coefficients that combine many constraints into one), computed once per proof or
+    /// verification.
+    type Prepared<L: Level>: Sync;
 
     /// The number of committed bits, a multiple of 8.
     fn witness_bits(&self) -> usize;
@@ -380,7 +411,7 @@ pub trait Statement {
 
     /// What the constraints need from `chall2`, which the prover receives after it has committed
     /// to the witness.
-    fn prepare(&self, chall2: &[u8; ZK_HASH_SEED_BYTES]) -> Self::Prepared;
+    fn prepare<L: Level>(&self, chall2: &Challenge<L>) -> Self::Prepared<L>;
 
     /// Emits the constraints. The vectors of values that it takes from `e` or receives from the
     /// gadgets go back to `e` ([`Eval::take_vals`]), so that the prover wipes them.
@@ -391,12 +422,51 @@ pub trait Statement {
     /// can mark its implementation `#[inline(always)]`: it is then compiled into that function,
     /// and its products inline instead of being calls. On an AMD EPYC, products of degree 16 then
     /// prove 1.11 times as fast (`docs/performance.md`).
-    fn constraints<E: Eval>(&self, prepared: &Self::Prepared, e: &mut E);
+    fn constraints<L: Level, E: Eval<F = L::Field>>(&self, prepared: &Self::Prepared<L>, e: &mut E);
+}
+
+/// The challenge `chall2` of a proof, which the prover receives after it has committed to the
+/// witness, and from which a statement derives what its constraints need
+/// ([`Statement::prepare`]): $`3\lambda/8 + 8`$ bytes, 56 at $`\lambda = 128`$.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Challenge<L: Level>(L::ChallengeBytes);
+
+impl<L: Level> Challenge<L> {
+    /// The challenge of `bytes`, if they have the length of a challenge of the level.
+    pub fn from_slice(bytes: &[u8]) -> Option<Self> {
+        L::challenge_bytes(bytes).map(Self)
+    }
+
+    /// The bytes of the challenge.
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_ref()
+    }
+
+    /// The bytes of the challenge, in the form of the level.
+    pub(crate) fn bytes(&self) -> &L::ChallengeBytes {
+        &self.0
+    }
+
+    /// `n` uniform field elements derived from the challenge under `label`, for instance
+    /// coefficients that combine many constraints into one: at $`\lambda = 128`$, SHAKE128 of a
+    /// domain string, the label, the challenge and the separator byte `0x20`, which no oracle of
+    /// FAEST uses, read 16 bytes per element.
+    pub fn coefficients(&self, label: &[u8], n: usize) -> Vec<L::Field> {
+        L::coefficients(self, label, n)
+    }
+}
+
+impl Challenge<crate::level::L128> {
+    /// The challenge of the bytes of $`\lambda = 128`$.
+    pub(crate) const fn new(bytes: [u8; ZK_HASH_SEED_BYTES]) -> Self {
+        Self(bytes)
+    }
 }
 
 /// `n` uniform field elements derived from `chall2` under `label`: SHAKE128 of a domain string,
-/// the label, `chall2` and the separator byte `0x20`, which no oracle of FAEST uses.
-pub fn challenge_coefficients(
+/// the label, `chall2` and the separator byte `0x20`, which no oracle of FAEST uses
+/// ([`Challenge::coefficients`]).
+pub(crate) fn challenge_coefficients(
     chall2: &[u8; ZK_HASH_SEED_BYTES],
     label: &[u8],
     n: usize,
@@ -424,7 +494,7 @@ pub fn challenge_coefficients(
 /// The powers $`x^0, \dots, x^d`$.
 fn powers<L: Lanes>(x: L, d: u32) -> Vec<L> {
     let mut p = Vec::with_capacity(d as usize + 1);
-    p.push(L::splat(Gf128::ONE));
+    p.push(L::splat(L::F::ONE));
     for k in 1..=d as usize {
         let next = p[k - 1].mul(x);
         p.push(next);
@@ -434,6 +504,9 @@ fn powers<L: Lanes>(x: L, d: u32) -> Vec<L> {
 
 /// The verifier's evaluation: $`X = \Delta`$, bit `i` is $`q_i`$ (with the witness correction
 /// applied).
+///
+/// Hidden: not part of the API, for the tests and the benchmarks.
+#[doc(hidden)]
 pub struct VerifierEval<'a> {
     q: &'a [Gf128],
     degree: u32,
@@ -458,7 +531,10 @@ impl<'a> VerifierEval<'a> {
     }
 }
 
+impl Sealed for VerifierEval<'_> {}
+
 impl Eval for VerifierEval<'_> {
+    type F = Gf128;
     type L = Gf128;
 
     #[inline(always)]
@@ -548,7 +624,10 @@ impl<L: Lanes> Drop for Pool<L> {
 }
 
 /// The prover's evaluation at the points of `x` (one per lane): bit `i` is $`v_i + w_i x`$.
-pub struct ProverEval<'a, L: Lanes> {
+///
+/// Hidden: not part of the API, for the tests and the benchmarks.
+#[doc(hidden)]
+pub struct ProverEval<'a, L: Lanes<F = Gf128>> {
     v: &'a [Gf128],
     w: &'a [u8],
     x: L,
@@ -559,7 +638,7 @@ pub struct ProverEval<'a, L: Lanes> {
     pool: Pool<L>,
 }
 
-impl<'a, L: Lanes> ProverEval<'a, L> {
+impl<'a, L: Lanes<F = Gf128>> ProverEval<'a, L> {
     /// The evaluation at `x` of the tags `v` of the witness `w` (bits, least significant first).
     pub fn new(v: &'a [Gf128], w: &'a [u8], x: L, degree: u32, hasher: ZkHasher) -> Self {
         Self {
@@ -580,7 +659,7 @@ impl<'a, L: Lanes> ProverEval<'a, L> {
     }
 }
 
-impl<L: Lanes> Drop for ProverEval<'_, L> {
+impl<L: Lanes<F = Gf128>> Drop for ProverEval<'_, L> {
     /// Wipes the hashers, which have absorbed evaluations of the constraints on the witness, with
     /// the powers of the points beside them, so that nothing that the evaluation allocated goes
     /// back to the allocator with data in it. The pool wipes itself.
@@ -592,7 +671,10 @@ impl<L: Lanes> Drop for ProverEval<'_, L> {
     }
 }
 
-impl<L: Lanes> Eval for ProverEval<'_, L> {
+impl<L: Lanes<F = Gf128>> Sealed for ProverEval<'_, L> {}
+
+impl<L: Lanes<F = Gf128>> Eval for ProverEval<'_, L> {
+    type F = Gf128;
     type L = L;
 
     #[inline(always)]
@@ -646,6 +728,9 @@ impl<L: Lanes> Eval for ProverEval<'_, L> {
 /// Its values are the witness's bits and what the constraints compute from them: it wipes every
 /// vector of values given back to it ([`Eval::take_vals`]). It keeps no pool, which would make it
 /// lose `Sync`, so each vector is wiped when it comes back.
+///
+/// Hidden: not part of the API, for the tests and the benchmarks.
+#[doc(hidden)]
 pub struct CheckEval<'a> {
     w: &'a [u8],
     degree: u32,
@@ -683,7 +768,10 @@ impl<'a> CheckEval<'a> {
     }
 }
 
+impl Sealed for CheckEval<'_> {}
+
 impl Eval for CheckEval<'_> {
+    type F = Gf128;
     type L = Gf128;
 
     #[inline(always)]
@@ -795,7 +883,7 @@ impl Drop for CheckEval<'_> {
 /// The products of a [`Lanes`] type with the backend `P`, and sums with a constant that make no
 /// copies of it in memory: a splat of four lanes on every NOT made LLVM call `memset_pattern16` on
 /// macOS, which cost the prover's pass more than the products that dehomogenizing saved.
-pub(crate) trait LanesWith: Lanes {
+pub(crate) trait LanesWith: Lanes<F = Gf128> {
     /// The lanes whose values are `f(0), f(1), …`.
     fn from_lanes(f: impl Fn(usize) -> Gf128) -> Self;
     /// Lane-wise product.
@@ -1310,7 +1398,10 @@ impl<'a, P: Products> CheckPass<'a, P> {
     }
 }
 
+impl<P: Products> Sealed for CheckPass<'_, P> {}
+
 impl<P: Products> Eval for CheckPass<'_, P> {
+    type F = Gf128;
     type L = Gf128;
 
     #[inline(always)]
@@ -1510,7 +1601,10 @@ impl<L: LanesWith, P: Products, const FORMS: bool> Drop for ProverPass<'_, L, P,
     }
 }
 
+impl<L: LanesWith, P: Products, const FORMS: bool> Sealed for ProverPass<'_, L, P, FORMS> {}
+
 impl<L: LanesWith, P: Products, const FORMS: bool> Eval for ProverPass<'_, L, P, FORMS> {
+    type F = Gf128;
     type L = L;
 
     #[inline(always)]
@@ -1623,7 +1717,10 @@ pub(crate) struct ProverKernel<'s, L: LanesWith, P: Products> {
     p: P,
 }
 
+impl<L: LanesWith, P: Products> Sealed for ProverKernel<'_, L, P> {}
+
 impl<L: LanesWith, P: Products> Eval for ProverKernel<'_, L, P> {
+    type F = Gf128;
     type L = L;
 
     #[inline(always)]
@@ -1754,7 +1851,10 @@ impl<'a, P: Products> VerifierPass<'a, P> {
     }
 }
 
+impl<P: Products> Sealed for VerifierPass<'_, P> {}
+
 impl<P: Products> Eval for VerifierPass<'_, P> {
+    type F = Gf128;
     type L = Gf128;
 
     #[inline(always)]
@@ -1829,7 +1929,10 @@ pub(crate) struct VerifierKernel<'s, P: Products> {
     p: P,
 }
 
+impl<P: Products> Sealed for VerifierKernel<'_, P> {}
+
 impl<P: Products> Eval for VerifierKernel<'_, P> {
+    type F = Gf128;
     type L = Gf128;
 
     #[inline(always)]
@@ -1879,6 +1982,7 @@ impl<P: Products> Eval for VerifierKernel<'_, P> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::level::L128;
     use crate::uhash::ZkHashKey;
 
     /// The first violated constraint, found without a branch: none, the first, a later one, the
@@ -1969,7 +2073,7 @@ mod tests {
     struct Permutation16;
 
     impl Statement for Permutation16 {
-        type Prepared = ();
+        type Prepared<L: Level> = ();
         fn witness_bits(&self) -> usize {
             320 + crate::gadgets::keccak::Layout::DEGREE_16.committed_bits()
         }
@@ -1977,8 +2081,8 @@ mod tests {
             16
         }
         fn write_public(&self, _: &mut Vec<u8>) {}
-        fn prepare(&self, _: &[u8; ZK_HASH_SEED_BYTES]) {}
-        fn constraints<E: Eval>(&self, _: &(), e: &mut E) {
+        fn prepare<L: Level>(&self, _: &Challenge<L>) {}
+        fn constraints<L: Level, E: Eval<F = L::Field>>(&self, _: &(), e: &mut E) {
             use crate::gadgets::keccak::{Byte, Layout, constrain_permutation, shake256_input};
             let input: [Byte; 40] = core::array::from_fn(|i| Byte::Witness(8 * i));
             let state = shake256_input(e, &input);
@@ -1995,7 +2099,7 @@ mod tests {
     struct Small;
 
     impl Statement for Small {
-        type Prepared = ();
+        type Prepared<L: Level> = ();
         fn witness_bits(&self) -> usize {
             16
         }
@@ -2003,16 +2107,16 @@ mod tests {
             5
         }
         fn write_public(&self, _: &mut Vec<u8>) {}
-        fn prepare(&self, _: &[u8; ZK_HASH_SEED_BYTES]) {}
-        fn constraints<E: Eval>(&self, _: &(), e: &mut E) {
+        fn prepare<L: Level>(&self, _: &Challenge<L>) {}
+        fn constraints<L: Level, E: Eval<F = L::Field>>(&self, _: &(), e: &mut E) {
             let (a, b, c) = (e.bit(0), e.bit(1), e.bit(2));
             let ac = e.mul(a, c);
             let t = e.add(ac, a);
             e.constrain_zero(t);
             let abc = e.mul(e.mul(a, b), c);
-            let t = e.add(abc, e.scale(b, Gf128(0x77)));
+            let t = e.add(abc, e.scale(b, Field::embed(0x77)));
             e.constrain_zero(t);
-            let t = e.add(e.not(b), e.constant(Gf128(5)));
+            let t = e.add(e.not(b), e.constant(Field::embed(5)));
             e.constrain_zero(t);
             let byte = e.byte(8);
             let t = e.mul(e.mul(byte, byte), e.lift(e.not(e.bit(3)), 2));
@@ -2029,17 +2133,17 @@ mod tests {
 
     impl<L: Lanes> Kernel<L> for Mix<'_, L> {
         type Output = Vec<Val<L>>;
-        fn run<E: Eval<L = L>>(self, e: &mut E) -> Vec<Val<L>> {
+        fn run<E: Eval<F = L::F, L = L>>(self, e: &mut E) -> Vec<Val<L>> {
             let inputs: Vec<Val<L>> = self.inputs.iter().map(|&v| e.kernel_input(v)).collect();
             let (a, b) = (e.bit(4), e.byte(8));
             let mut out = e.take_vals(8);
-            out.push(e.constant(Gf128(3)));
+            out.push(e.constant(Field::embed(3)));
             out.push(a);
             out.push(e.add(b, e.not(a)));
             out.push(e.mul(e.not(a), inputs[0]));
             out.push(e.lift(e.add(inputs[1], e.bit(5)), 3));
-            out.push(e.mul(e.mul(a, b), e.lifted_constant(Gf128(6), 2)));
-            out.push(e.add(inputs[2], e.constant(Gf128(7))));
+            out.push(e.mul(e.mul(a, b), e.lifted_constant(Field::embed(6), 2)));
+            out.push(e.add(inputs[2], e.constant(Field::embed(7))));
             e.constrain_zero(e.add(e.mul(a, inputs[1]), b));
             out
         }
@@ -2050,7 +2154,7 @@ mod tests {
     struct Mixed;
 
     impl Statement for Mixed {
-        type Prepared = ();
+        type Prepared<L: Level> = ();
         fn witness_bits(&self) -> usize {
             24
         }
@@ -2058,8 +2162,8 @@ mod tests {
             9
         }
         fn write_public(&self, _: &mut Vec<u8>) {}
-        fn prepare(&self, _: &[u8; ZK_HASH_SEED_BYTES]) {}
-        fn constraints<E: Eval>(&self, _: &(), e: &mut E) {
+        fn prepare<L: Level>(&self, _: &Challenge<L>) {}
+        fn constraints<L: Level, E: Eval<F = L::Field>>(&self, _: &(), e: &mut E) {
             let (a, b, c) = (e.bit(0), e.bit(1), e.bit(2));
             let ab = e.mul(a, b);
             let c3 = e.lift(c, 3);
@@ -2070,14 +2174,14 @@ mod tests {
             let degrees: Vec<u32> = out.iter().map(Val::degree).collect();
             assert_eq!(degrees, [0, 1, 1, 2, 3, 4, 3]);
             let own = [
-                e.constant(Gf128(11)),
+                e.constant(Field::embed(11)),
                 a,
                 e.not(b),
                 ab,
                 c3,
                 e.byte(16),
-                e.lift(e.constant(Gf128(13)), 2),
-                e.lifted_constant(Gf128(17), 2),
+                e.lift(e.constant(Field::embed(13)), 2),
+                e.lifted_constant(Field::embed(17), 2),
             ];
             for &o in &out {
                 for &h in &own {
@@ -2087,7 +2191,7 @@ mod tests {
                     e.constrain_zero(e.mul(h, o));
                 }
                 e.constrain_zero(e.not(o));
-                e.constrain_zero(e.scale(o, Gf128(0x55)));
+                e.constrain_zero(e.scale(o, Field::embed(0x55)));
                 e.constrain_zero(e.lift(o, 9));
                 e.constrain_zero(e.add(e.lift(o, 5), ab));
             }
@@ -2108,7 +2212,7 @@ mod tests {
     /// dehomogenized, with the products of a backend) give what the homogeneous ones give: the
     /// prover's hashes at four nonzero points and at one, the verifier's hash at Δ, and the plain
     /// check's verdict.
-    struct Agree<'a, S: Statement<Prepared = ()>> {
+    struct Agree<'a, S: Statement> {
         st: &'a S,
         w: &'a [u8],
         v: &'a [Gf128],
@@ -2116,19 +2220,22 @@ mod tests {
         key: ZkHashKey,
     }
 
-    impl<S: Statement<Prepared = ()>> crate::field::WithProducts for Agree<'_, S> {
+    impl<S: Statement> crate::field::WithProducts for Agree<'_, S> {
         type Output = ();
         fn run<P: Products>(self, p: P) {
+            let prepared = self
+                .st
+                .prepare(&Challenge::<L128>::new([0; ZK_HASH_SEED_BYTES]));
             let d = self.st.degree() as u32;
-            let x = L4([Gf128(1), Gf128(2), Gf128(7), Gf128(0x1234_5678)]);
+            let x = L4([Gf128(1), Gf128(2), Field::embed(7), Gf128(0x1234_5678)]);
             let mut old = ProverEval::new(self.v, self.w, x, d, self.key.start());
-            self.st.constraints(&(), &mut old);
+            self.st.constraints::<L128, _>(&prepared, &mut old);
             let mut new = ProverPass::<_, _, true>::new(self.v, self.w, x, d, self.key.start(), p);
-            self.st.constraints(&(), &mut new);
+            self.st.constraints::<L128, _>(&prepared, &mut new);
             assert_eq!(*old.hashes(), *new.hashes(), "four points");
             let mut plain =
                 ProverPass::<_, _, false>::new(self.v, self.w, x, d, self.key.start(), p);
-            self.st.constraints(&(), &mut plain);
+            self.st.constraints::<L128, _>(&prepared, &mut plain);
             assert_eq!(
                 *old.hashes(),
                 *plain.hashes(),
@@ -2136,29 +2243,29 @@ mod tests {
             );
             let x = Gf128(9);
             let mut old = ProverEval::new(self.v, self.w, x, d, self.key.start());
-            self.st.constraints(&(), &mut old);
+            self.st.constraints::<L128, _>(&prepared, &mut old);
             let mut new = ProverPass::<_, _, true>::new(self.v, self.w, x, d, self.key.start(), p);
-            self.st.constraints(&(), &mut new);
+            self.st.constraints::<L128, _>(&prepared, &mut new);
             assert_eq!(*old.hashes(), *new.hashes(), "one point");
             let mut plain =
                 ProverPass::<_, _, false>::new(self.v, self.w, x, d, self.key.start(), p);
-            self.st.constraints(&(), &mut plain);
+            self.st.constraints::<L128, _>(&prepared, &mut plain);
             assert_eq!(
                 *old.hashes(),
                 *plain.hashes(),
                 "one point, homogeneous only"
             );
             let mut old = VerifierEval::new(self.v, self.delta, d, self.key.start());
-            self.st.constraints(&(), &mut old);
+            self.st.constraints::<L128, _>(&prepared, &mut old);
             let mut new = VerifierPass::new(self.v, self.delta, d, self.key.start(), p)
                 .expect("Δ is not zero");
-            self.st.constraints(&(), &mut new);
+            self.st.constraints::<L128, _>(&prepared, &mut new);
             assert_eq!(old.hash(), new.hash(), "verifier");
             assert!(VerifierPass::new(self.v, Gf128::ZERO, d, self.key.start(), p).is_none());
             let mut old = CheckEval::new(self.w, d);
-            self.st.constraints(&(), &mut old);
+            self.st.constraints::<L128, _>(&prepared, &mut old);
             let mut new = CheckPass::new(self.w, d, p);
-            self.st.constraints(&(), &mut new);
+            self.st.constraints::<L128, _>(&prepared, &mut new);
             assert_eq!(old.first_failure(), new.first_failure(), "plain check");
         }
     }
@@ -2172,10 +2279,10 @@ mod tests {
             fn run<P: Products>(self, p: P) {
                 let w = [0x5au8; 3];
                 let mut check = CheckPass::new(&w, Small.degree() as u32, p);
-                Small.constraints(&(), &mut check);
+                Small.constraints::<L128, _>(&(), &mut check);
                 assert!(!check.ran_kernels(), "a statement without gadgets");
                 let mut check = CheckPass::new(&w, Mixed.degree() as u32, p);
-                Mixed.constraints(&(), &mut check);
+                Mixed.constraints::<L128, _>(&(), &mut check);
                 assert!(check.ran_kernels(), "a statement with kernels");
             }
         }

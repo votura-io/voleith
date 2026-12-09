@@ -6,8 +6,8 @@
 
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use voleith::{
-    Error, Eval, Gf128, Profile, Shape, Statement, cs::challenge_coefficients,
-    proof::prove_unchecked, prove, verify,
+    Challenge, Error, Eval, Field, L128, Level, Profile, Shape, Statement, proof::prove_unchecked,
+    prove, verify,
 };
 
 /// `groups` products of `degree` bits: witness group `g` is `x_{g,1}, …, x_{g,d}, y_g`, and the
@@ -49,7 +49,7 @@ fn pack(bits: &[u8]) -> Vec<u8> {
 }
 
 impl Statement for Products {
-    type Prepared = ();
+    type Prepared<L: Level> = ();
 
     fn witness_bits(&self) -> usize {
         (self.groups * self.group_bits()).div_ceil(8) * 8
@@ -65,9 +65,9 @@ impl Statement for Products {
         out.extend_from_slice(&(self.groups as u64).to_le_bytes());
     }
 
-    fn prepare(&self, _chall2: &[u8; 56]) {}
+    fn prepare<L: Level>(&self, _chall2: &Challenge<L>) {}
 
-    fn constraints<E: Eval>(&self, _: &(), e: &mut E) {
+    fn constraints<L: Level, E: Eval<F = L::Field>>(&self, _: &(), e: &mut E) {
         for g in 0..self.groups {
             let base = g * self.group_bits();
             let mut product = e.bit(base);
@@ -94,7 +94,7 @@ struct ByteProducts {
 }
 
 impl Statement for ByteProducts {
-    type Prepared = Vec<Gf128>;
+    type Prepared<L: Level> = Vec<L::Field>;
 
     fn witness_bits(&self) -> usize {
         24 * self.n
@@ -109,12 +109,12 @@ impl Statement for ByteProducts {
         out.extend_from_slice(&(self.n as u64).to_le_bytes());
     }
 
-    fn prepare(&self, chall2: &[u8; 56]) -> Vec<Gf128> {
-        challenge_coefficients(chall2, b"test/byte-products", self.n)
+    fn prepare<L: Level>(&self, chall2: &Challenge<L>) -> Vec<L::Field> {
+        chall2.coefficients(b"test/byte-products", self.n)
     }
 
-    fn constraints<E: Eval>(&self, gamma: &Vec<Gf128>, e: &mut E) {
-        let mut acc = e.constant(Gf128::ZERO);
+    fn constraints<L: Level, E: Eval<F = L::Field>>(&self, gamma: &Vec<L::Field>, e: &mut E) {
+        let mut acc = e.constant(L::Field::ZERO);
         for (i, &g) in gamma.iter().enumerate() {
             let (a, b, c) = (e.byte(24 * i), e.byte(24 * i + 8), e.byte(24 * i + 16));
             let t = e.add(e.mul(a, b), c);
@@ -142,7 +142,7 @@ fn byte_witness<R: RngExt>(n: usize, rng: &mut R) -> Vec<u8> {
 #[test]
 fn completeness_at_several_degrees() {
     let mut rng = StdRng::seed_from_u64(0x636f_6d70);
-    for profile in Profile::ALL {
+    for profile in Profile::<L128>::ALL {
         for degree in [2, 3, 5, 8, 16] {
             let st = Products { degree, groups: 7 };
             let w = st.witness(&mut rng);
@@ -163,7 +163,7 @@ fn completeness_at_several_degrees() {
 fn embedded_bytes_and_challenge_coefficients() {
     let mut rng = StdRng::seed_from_u64(0x6279_7465);
     let st = ByteProducts { n: 20 };
-    for profile in Profile::ALL {
+    for profile in Profile::<L128>::ALL {
         let w = byte_witness(st.n, &mut rng);
         let proof = prove(&profile, &st, &w, b"", &mut rng).expect("prove");
         assert_eq!(verify(&profile, &st, b"", &proof), Ok(()));
@@ -175,7 +175,7 @@ fn embedded_bytes_and_challenge_coefficients() {
 #[test]
 fn false_statements_are_rejected() {
     let mut rng = StdRng::seed_from_u64(0x6661_6c73);
-    for profile in Profile::ALL {
+    for profile in Profile::<L128>::ALL {
         for degree in [2, 3, 16] {
             let st = Products { degree, groups: 5 };
             // output bits only: flipping an input of a product can leave it satisfied
@@ -214,7 +214,7 @@ fn false_statements_are_rejected() {
 #[test]
 fn tampered_proofs_are_rejected() {
     let mut rng = StdRng::seed_from_u64(0x7461_6d70);
-    for profile in Profile::ALL {
+    for profile in Profile::<L128>::ALL {
         let st = Products {
             degree: 3,
             groups: 9,
@@ -246,7 +246,7 @@ fn tampered_proofs_are_rejected() {
 #[ignore]
 fn every_bit_of_a_proof_is_bound() {
     let mut rng = StdRng::seed_from_u64(0x6269_7473);
-    for profile in Profile::ALL {
+    for profile in Profile::<L128>::ALL {
         let st = Products {
             degree: 2,
             groups: 5,
@@ -274,20 +274,23 @@ fn proofs_are_bound_to_context_statement_and_profile() {
         groups: 4,
     };
     let w = st.witness(&mut rng);
-    let proof = prove(&Profile::FAST, &st, &w, b"session 1", &mut rng).unwrap();
-    assert_eq!(verify(&Profile::FAST, &st, b"session 1", &proof), Ok(()));
+    let proof = prove(&Profile::<L128>::FAST, &st, &w, b"session 1", &mut rng).unwrap();
     assert_eq!(
-        verify(&Profile::FAST, &st, b"session 2", &proof),
+        verify(&Profile::<L128>::FAST, &st, b"session 1", &proof),
+        Ok(())
+    );
+    assert_eq!(
+        verify(&Profile::<L128>::FAST, &st, b"session 2", &proof),
         Err(Error::Rejected)
     );
     assert_eq!(
-        verify(&Profile::FAST, &st, b"", &proof),
+        verify(&Profile::<L128>::FAST, &st, b"", &proof),
         Err(Error::Rejected)
     );
     // the same constraints under another public description
     struct Renamed<'a>(&'a Products);
     impl Statement for Renamed<'_> {
-        type Prepared = ();
+        type Prepared<L: Level> = ();
         fn witness_bits(&self) -> usize {
             self.0.witness_bits()
         }
@@ -298,18 +301,18 @@ fn proofs_are_bound_to_context_statement_and_profile() {
             self.0.write_public(out);
             out.push(0);
         }
-        fn prepare(&self, _c: &[u8; 56]) {}
-        fn constraints<E: Eval>(&self, p: &(), e: &mut E) {
-            self.0.constraints(p, e)
+        fn prepare<L: Level>(&self, _c: &Challenge<L>) {}
+        fn constraints<L: Level, E: Eval<F = L::Field>>(&self, p: &(), e: &mut E) {
+            self.0.constraints::<L, E>(p, e)
         }
     }
     assert_eq!(
-        verify(&Profile::FAST, &Renamed(&st), b"session 1", &proof),
+        verify(&Profile::<L128>::FAST, &Renamed(&st), b"session 1", &proof),
         Err(Error::Rejected)
     );
     // another profile: another length
     assert!(matches!(
-        verify(&Profile::SMALL, &st, b"session 1", &proof),
+        verify(&Profile::<L128>::SMALL, &st, b"session 1", &proof),
         Err(Error::ProofLength { .. })
     ));
 }
@@ -317,7 +320,7 @@ fn proofs_are_bound_to_context_statement_and_profile() {
 #[test]
 fn malformed_encodings_are_rejected() {
     let mut rng = StdRng::seed_from_u64(0x6d61_6c66);
-    let profile = Profile::FAST;
+    let profile = Profile::<L128>::FAST;
     let st = Products {
         degree: 2,
         groups: 4,
@@ -367,9 +370,9 @@ fn proofs_are_randomized() {
         groups: 3,
     };
     let w = st.witness(&mut rng);
-    let a = prove(&Profile::FAST, &st, &w, b"", &mut rng).unwrap();
-    let b = prove(&Profile::FAST, &st, &w, b"", &mut rng).unwrap();
+    let a = prove(&Profile::<L128>::FAST, &st, &w, b"", &mut rng).unwrap();
+    let b = prove(&Profile::<L128>::FAST, &st, &w, b"", &mut rng).unwrap();
     assert_ne!(a, b);
-    assert!(verify(&Profile::FAST, &st, b"", &a).is_ok());
-    assert!(verify(&Profile::FAST, &st, b"", &b).is_ok());
+    assert!(verify(&Profile::<L128>::FAST, &st, b"", &a).is_ok());
+    assert!(verify(&Profile::<L128>::FAST, &st, b"", &b).is_ok());
 }

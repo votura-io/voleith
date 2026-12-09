@@ -22,7 +22,7 @@ use std::hint::black_box;
 use criterion::{BenchmarkId, Criterion, Throughput};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use voleith::{
-    Eval, Gf128, Profile, Statement, bavc,
+    Challenge, Eval, Gf128, L128, Level, Profile, Statement, bavc,
     gadgets::keccak::{Byte, Layout, constrain_permutation, shake256_input},
     prg::{self, Prg},
     proof,
@@ -106,7 +106,7 @@ fn vole_layer(c: &mut Criterion) {
     let lhat = 2857;
     let mut group = c.benchmark_group("vole");
     group.sample_size(10);
-    for profile in Profile::ALL {
+    for profile in Profile::<L128>::ALL {
         let r = [7u8; 16];
         let iv = [9u8; 16];
         group.bench_with_input(
@@ -133,7 +133,7 @@ fn vole_layer(c: &mut Criterion) {
                 |b, p| b.iter(|| vole::reconstruct(p, &i_delta, &coms, &nodes, &vc.c, &iv, lhat)),
             );
         }
-        if profile == Profile::SMALL {
+        if profile == Profile::<L128>::SMALL {
             group.bench_function("transpose/22856", |b| {
                 b.iter(|| vole::transpose(&vc.v, 0, 22_856))
             });
@@ -146,7 +146,7 @@ fn vole_layer(c: &mut Criterion) {
 struct Permutation;
 
 impl Statement for Permutation {
-    type Prepared = ();
+    type Prepared<L: Level> = ();
     fn witness_bits(&self) -> usize {
         320 + Layout::DEGREE_16.committed_bits()
     }
@@ -154,8 +154,8 @@ impl Statement for Permutation {
         16
     }
     fn write_public(&self, _: &mut Vec<u8>) {}
-    fn prepare(&self, _: &[u8; 56]) {}
-    fn constraints<E: Eval>(&self, _: &(), e: &mut E) {
+    fn prepare<L: Level>(&self, _: &Challenge<L>) {}
+    fn constraints<L: Level, E: Eval<F = L::Field>>(&self, _: &(), e: &mut E) {
         let input: Vec<Byte> = (0..40).map(|i| Byte::Witness(8 * i)).collect();
         let state = shake256_input(e, &input);
         let out = constrain_permutation(e, &Layout::DEGREE_16, state, 320, 256);
@@ -218,7 +218,7 @@ fn passes<S: Statement>(
         .map(|_| Gf128(rng.random()))
         .collect();
     let key = ZkHashKey::new(&[3; 56]);
-    let prepared = st.prepare(&[1; 56]);
+    let prepared = st.prepare(&Challenge::<L128>::from_slice(&[1; 56]).expect("a challenge"));
     // the evaluator that `prove` chooses for the statement
     let kernels = proof::runs_kernels(st, &prepared, w);
     group.bench_function(format!("{name}/prover-passes"), |b| {

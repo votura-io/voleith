@@ -57,7 +57,7 @@ products inline:
 impl Statement for MyStatement {
     // …
     #[inline(always)]
-    fn constraints<E: Eval>(&self, prepared: &Self::Prepared, e: &mut E) {
+    fn constraints<L: Level, E: Eval<F = L::Field>>(&self, prepared: &Self::Prepared<L>, e: &mut E) {
         // …
     }
 }

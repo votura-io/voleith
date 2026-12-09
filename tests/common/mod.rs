@@ -14,8 +14,7 @@ use shake::{
 };
 use uov::{Params, PublicKey, Signature};
 use voleith::{
-    Eval, Gf128, Statement,
-    cs::challenge_coefficients,
+    Challenge, Eval, Field, Level, Statement,
     gadgets::{
         keccak::{Byte, Layout, constrain_permutation, shake256_block, shake256_input},
         uov::{combine, constrain, embed_bits},
@@ -110,7 +109,7 @@ impl Products {
 }
 
 impl Statement for Products {
-    type Prepared = ();
+    type Prepared<L: Level> = ();
 
     fn witness_bits(&self) -> usize {
         (self.groups * self.group_bits()).div_ceil(8) * 8
@@ -126,9 +125,9 @@ impl Statement for Products {
         out.extend_from_slice(&(self.groups as u64).to_le_bytes());
     }
 
-    fn prepare(&self, _chall2: &[u8; 56]) {}
+    fn prepare<L: Level>(&self, _chall2: &Challenge<L>) {}
 
-    fn constraints<E: Eval>(&self, _: &(), e: &mut E) {
+    fn constraints<L: Level, E: Eval<F = L::Field>>(&self, _: &(), e: &mut E) {
         for g in 0..self.groups {
             let base = g * self.group_bits();
             let mut product = e.bit(base);
@@ -167,7 +166,7 @@ impl ByteProducts {
 }
 
 impl Statement for ByteProducts {
-    type Prepared = Vec<Gf128>;
+    type Prepared<L: Level> = Vec<L::Field>;
 
     fn witness_bits(&self) -> usize {
         24 * self.n
@@ -182,12 +181,12 @@ impl Statement for ByteProducts {
         out.extend_from_slice(&(self.n as u64).to_le_bytes());
     }
 
-    fn prepare(&self, chall2: &[u8; 56]) -> Vec<Gf128> {
-        challenge_coefficients(chall2, b"test/byte-products", self.n)
+    fn prepare<L: Level>(&self, chall2: &Challenge<L>) -> Vec<L::Field> {
+        chall2.coefficients(b"test/byte-products", self.n)
     }
 
-    fn constraints<E: Eval>(&self, gamma: &Vec<Gf128>, e: &mut E) {
-        let mut acc = e.constant(Gf128::ZERO);
+    fn constraints<L: Level, E: Eval<F = L::Field>>(&self, gamma: &Vec<L::Field>, e: &mut E) {
+        let mut acc = e.constant(L::Field::ZERO);
         for (i, &g) in gamma.iter().enumerate() {
             let (a, b, c) = (e.byte(24 * i), e.byte(24 * i + 8), e.byte(24 * i + 16));
             let t = e.add(e.mul(a, b), c);
@@ -226,7 +225,7 @@ impl Preimage {
 }
 
 impl Statement for Preimage {
-    type Prepared = ();
+    type Prepared<L: Level> = ();
 
     fn witness_bits(&self) -> usize {
         8 * X_BYTES + self.layout.committed_bits()
@@ -242,9 +241,9 @@ impl Statement for Preimage {
         out.extend_from_slice(&self.y);
     }
 
-    fn prepare(&self, _c: &[u8; 56]) {}
+    fn prepare<L: Level>(&self, _c: &Challenge<L>) {}
 
-    fn constraints<E: Eval>(&self, _: &(), e: &mut E) {
+    fn constraints<L: Level, E: Eval<F = L::Field>>(&self, _: &(), e: &mut E) {
         let input: [Byte; X_BYTES] = core::array::from_fn(|i| Byte::Witness(8 * i));
         let state = shake256_input(e, &input);
         let out = constrain_permutation(e, &self.layout, state, 8 * X_BYTES, 256);
@@ -302,7 +301,7 @@ impl<'a> UovEquation<'a> {
 }
 
 impl Statement for UovEquation<'_> {
-    type Prepared = (Vec<Gf128>, Vec<Gf128>);
+    type Prepared<L: Level> = (Vec<L::Field>, Vec<L::Field>);
 
     fn witness_bits(&self) -> usize {
         8 * self.pk.params().n()
@@ -318,15 +317,19 @@ impl Statement for UovEquation<'_> {
         out.extend_from_slice(&self.t);
     }
 
-    fn prepare(&self, chall2: &[u8; 56]) -> Self::Prepared {
-        let gamma = challenge_coefficients(chall2, b"test/uov", self.pk.params().m());
+    fn prepare<L: Level>(&self, chall2: &Challenge<L>) -> Self::Prepared<L> {
+        let gamma = chall2.coefficients(b"test/uov", self.pk.params().m());
         let combined = combine(self.pk, &gamma);
         (gamma, combined)
     }
 
-    fn constraints<E: Eval>(&self, (gamma, combined): &Self::Prepared, e: &mut E) {
+    fn constraints<L: Level, E: Eval<F = L::Field>>(
+        &self,
+        (gamma, combined): &Self::Prepared<L>,
+        e: &mut E,
+    ) {
         let mut target = e.take_vals(self.t.len());
-        target.extend(self.t.iter().map(|&b| e.constant(Gf128::embed(b))));
+        target.extend(self.t.iter().map(|&b| e.constant(L::Field::embed(b))));
         constrain(e, self.pk.params().n(), combined, 0, gamma, &target);
         e.give_vals(target);
     }
@@ -367,7 +370,7 @@ impl<'a> UovCircuit<'a> {
 }
 
 impl Statement for UovCircuit<'_> {
-    type Prepared = (Vec<Gf128>, Vec<Gf128>);
+    type Prepared<L: Level> = (Vec<L::Field>, Vec<L::Field>);
 
     fn witness_bits(&self) -> usize {
         self.states() + self.layout.committed_bits()
@@ -383,13 +386,17 @@ impl Statement for UovCircuit<'_> {
         out.extend_from_slice(&self.pk.to_bytes());
     }
 
-    fn prepare(&self, chall2: &[u8; 56]) -> Self::Prepared {
-        let gamma = challenge_coefficients(chall2, b"test/uov", self.pk.params().m());
+    fn prepare<L: Level>(&self, chall2: &Challenge<L>) -> Self::Prepared<L> {
+        let gamma = chall2.coefficients(b"test/uov", self.pk.params().m());
         let combined = combine(self.pk, &gamma);
         (gamma, combined)
     }
 
-    fn constraints<E: Eval>(&self, (gamma, combined): &Self::Prepared, e: &mut E) {
+    fn constraints<L: Level, E: Eval<F = L::Field>>(
+        &self,
+        (gamma, combined): &Self::Prepared<L>,
+        e: &mut E,
+    ) {
         let m = self.pk.params().m();
         let input: [Byte; 48] = core::array::from_fn(|i| {
             if i < 32 {

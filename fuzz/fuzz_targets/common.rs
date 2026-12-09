@@ -7,7 +7,7 @@
 use std::sync::OnceLock;
 
 use rand_core::{Rng, TryCryptoRng, TryRng};
-use voleith::{Eval, Profile, Shape, Statement, prove};
+use voleith::{Challenge, Eval, L128, Level, Profile, Shape, Statement, prove};
 
 /// `groups` products of `degree` bits: group `g` is `x_1, …, x_d, y, z` with the constraints
 /// `Π_j x_j + y = 0`, `(x_1 + 1) · x_2 + z = 0` and `x_1 + x_1 + 0 = 0`.
@@ -44,7 +44,7 @@ impl Products {
 }
 
 impl Statement for Products {
-    type Prepared = ();
+    type Prepared<L: Level> = ();
 
     fn witness_bits(&self) -> usize {
         (self.groups * self.group_bits()).div_ceil(8) * 8
@@ -60,9 +60,9 @@ impl Statement for Products {
         out.extend_from_slice(&(self.groups as u64).to_le_bytes());
     }
 
-    fn prepare(&self, _chall2: &[u8; 56]) {}
+    fn prepare<L: Level>(&self, _chall2: &Challenge<L>) {}
 
-    fn constraints<E: Eval>(&self, _: &(), e: &mut E) {
+    fn constraints<L: Level, E: Eval<F = L::Field>>(&self, _: &(), e: &mut E) {
         for g in 0..self.groups {
             let base = g * self.group_bits();
             let mut product = e.bit(base);
@@ -116,22 +116,22 @@ impl TryCryptoRng for Deterministic {}
 pub const CTX: &[u8] = b"fuzz";
 
 /// The four cases: both profiles, at the degrees 2 and 3.
-pub fn case(selector: u8) -> (Profile, Products) {
-    let profile = Profile::ALL[usize::from(selector & 1)];
+pub fn case(selector: u8) -> (Profile<L128>, Products) {
+    let profile = Profile::<L128>::ALL[usize::from(selector & 1)];
     let degree = 2 + usize::from((selector >> 1) & 1);
     (profile, Products { degree, groups: 5 })
 }
 
 /// The length of a proof of a case.
-pub fn proof_len(profile: &Profile, st: &Products) -> usize {
+pub fn proof_len(profile: &Profile<L128>, st: &Products) -> usize {
     Shape::new(*profile, st.witness_bits(), st.degree())
         .expect("a supported statement")
         .proof_bytes()
 }
 
 /// A valid proof of each case, made once.
-pub fn valid(selector: u8) -> &'static (Profile, Products, Vec<u8>) {
-    static PROOFS: OnceLock<Vec<(Profile, Products, Vec<u8>)>> = OnceLock::new();
+pub fn valid(selector: u8) -> &'static (Profile<L128>, Products, Vec<u8>) {
+    static PROOFS: OnceLock<Vec<(Profile<L128>, Products, Vec<u8>)>> = OnceLock::new();
     let proofs = PROOFS.get_or_init(|| {
         (0..4u8)
             .map(|sel| {

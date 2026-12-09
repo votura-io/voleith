@@ -7,6 +7,7 @@ use core::ops::Range;
 
 use crate::{
     aes::{self, Backend},
+    level::L128,
     oracle::{Hasher, Oracle},
     par,
     prg::{Iv, LEAVES, NODES, SEED_BYTES, first_block, leaf_blocks, node_blocks},
@@ -155,7 +156,7 @@ fn expand_nodes(
 
 /// The keys of the $`2L - 1`$ nodes: `keys[0] = r`, and node $`\alpha`$ expands with the tweak
 /// $`\alpha`$ into its children $`2\alpha + 1`$ and $`2\alpha + 2`$.
-fn construct_keys(profile: &Profile, r: &Seed, iv: &Iv) -> Vec<Seed> {
+fn construct_keys(profile: &Profile<L128>, r: &Seed, iv: &Iv) -> Vec<Seed> {
     let l = profile.leaves();
     let mut keys = vec![[0u8; SEED_BYTES]; 2 * l - 1];
     keys[0] = *r;
@@ -166,7 +167,7 @@ fn construct_keys(profile: &Profile, r: &Seed, iv: &Iv) -> Vec<Seed> {
 }
 
 /// The universal hash keys of the leaf commitments: $`3\lambda`$ bits per instance from `H0(iv)`.
-fn uhash_keys(profile: &Profile, iv: &Iv) -> Vec<[u8; 48]> {
+fn uhash_keys(profile: &Profile<L128>, iv: &Iv) -> Vec<[u8; 48]> {
     let mut h0 = Hasher::new(Oracle::H0);
     h0.update(iv);
     let mut reader = h0.finish();
@@ -183,7 +184,7 @@ fn uhash_keys(profile: &Profile, iv: &Iv) -> Vec<[u8; 48]> {
 const MAX_TAU: usize = 32;
 
 /// `BAVC.Commit(r, iv)`.
-pub fn commit(profile: &Profile, r: &Seed, iv: &Iv) -> Commitment {
+pub fn commit(profile: &Profile<L128>, r: &Seed, iv: &Iv) -> Commitment {
     let (l, tau, tau1) = (profile.leaves(), profile.tau(), profile.tau1());
     assert!(tau <= MAX_TAU);
     let keys = construct_keys(profile, r, iv);
@@ -227,7 +228,7 @@ pub fn commit(profile: &Profile, r: &Seed, iv: &Iv) -> Commitment {
 /// are in the cache. The groups and their instances as tasks.
 #[allow(clippy::too_many_arguments)]
 fn commit_run(
-    profile: &Profile,
+    profile: &Profile<L128>,
     keys: &[Seed],
     iv: &Iv,
     uhash: &[[u8; 48]],
@@ -264,7 +265,7 @@ fn commit_run(
 /// The seeds and the commitments of the leaves of instance `inst`, written into `seeds` and
 /// `coms`.
 fn commit_leaves(
-    profile: &Profile,
+    profile: &Profile<L128>,
     keys: &[Seed],
     iv: &Iv,
     uhash: &[u8; 48],
@@ -293,7 +294,7 @@ fn commit_leaves(
 
 /// Marks the hidden leaves and their ancestors in `marked` and returns the number of marked
 /// nodes (`mark_nodes`).
-fn mark(profile: &Profile, marked: &mut [bool], i_delta: &[usize]) -> usize {
+fn mark(profile: &Profile<L128>, marked: &mut [bool], i_delta: &[usize]) -> usize {
     let mut n_h = 0;
     for (i, &d) in i_delta.iter().enumerate() {
         let mut alpha = profile.pos_in_tree(i, d);
@@ -316,7 +317,11 @@ fn mark(profile: &Profile, marked: &mut [bool], i_delta: &[usize]) -> usize {
 /// `marked` ($`2L - 1`$ entries, all clear) as scratch, which it leaves clear: for the prover's
 /// grinding, which asks it of every challenge whose last bits are zero, 43 times per proof on
 /// average under the small profile, without the allocation of [`open`] each time.
-pub(crate) fn opening_fits(profile: &Profile, marked: &mut [bool], i_delta: &[usize]) -> bool {
+pub(crate) fn opening_fits(
+    profile: &Profile<L128>,
+    marked: &mut [bool],
+    i_delta: &[usize],
+) -> bool {
     let n_h = mark(profile, marked, i_delta);
     // each path cleared up to a node that a path before it cleared, above which all are clear
     for (i, &d) in i_delta.iter().enumerate() {
@@ -335,7 +340,7 @@ pub(crate) fn opening_fits(profile: &Profile, marked: &mut [bool], i_delta: &[us
 /// `BAVC.Open(decom, I_Δ)`: `None` when the opening would exceed `T_open` nodes (the prover then
 /// grinds another challenge).
 pub fn open<'a>(
-    profile: &Profile,
+    profile: &Profile<L128>,
     decom: &'a Decommitment,
     i_delta: &[usize],
 ) -> Option<Opening<'a>> {
@@ -364,7 +369,7 @@ pub fn open<'a>(
 /// hidden ones, in the order of the instances. `None` for a malformed opening: too few nodes, or
 /// padding that is not zero.
 pub fn reconstruct(
-    profile: &Profile,
+    profile: &Profile<L128>,
     coms: &[LeafCommitment],
     nodes: &[Seed],
     i_delta: &[usize],
@@ -432,7 +437,7 @@ pub fn reconstruct(
 /// What the verifier knows of the leaves: the node keys outside the paths of the hidden leaves,
 /// which `marked` marks, and the commitments of the hidden leaves, one per instance.
 struct Known<'a> {
-    profile: &'a Profile,
+    profile: &'a Profile<L128>,
     keys: &'a [Seed],
     marked: &'a [bool],
     coms: &'a [LeafCommitment],

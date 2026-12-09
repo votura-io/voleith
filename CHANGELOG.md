@@ -3,6 +3,43 @@
 All notable changes to this crate are listed here. The crate follows [semantic
 versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
+## [Unreleased]
+
+Proofs are those of 0.2.2 and the versions before it byte for byte, pinned by
+`tests/pinned_proofs.rs`. The API changes so that a later version can add the security levels
+λ = 192 and 256 without changing it again.
+
+### Changed (breaking)
+
+- The security level is a type: `Level`, sealed, with `L128` (λ = 128) its one implementation.
+  `Profile<L>` (`Profile::<L128>::SMALL` and `Profile::<L128>::FAST`, the parameters of FAEST-128s
+  and FAEST-128f as before) and `Shape<L>` take it, and so do `prove` and `verify`, through the
+  profile.
+- `Statement` is written once for every level: `prepare` and `constraints` take the level as a type
+  parameter, the prepared values are `type Prepared<L: Level>`, `prepare` receives a `Challenge<L>`
+  instead of the 56 bytes of `chall2`, and `constraints` takes an evaluator over the level's field,
+  `E: Eval<F = L::Field>`. A statement proves at every level that voleith has, those of later
+  versions too. `Challenge::coefficients` replaces `cs::challenge_coefficients` and gives the same
+  elements, and `Challenge::as_bytes` the bytes.
+- `Statement` requires `Sync`, and its prepared values too, so that `prove` runs the passes over
+  the constraints as tasks with the feature `parallel`, as `prove_parallel` did in 0.2.2.
+  `prove_parallel` goes.
+- `Field`, sealed: what a statement's code needs of the field of a level, `ZERO`, `ONE`,
+  `from_bit`, `embed` (of GF(2⁸)), `square`, `inv` and the operations. `Gf128` implements it.
+  `Eval` has the field as `type F`, which its constants and `scale` take. `Eval` and `Lanes` are
+  sealed, and the methods of `Lanes` hidden.
+- `Error` is `#[non_exhaustive]`.
+- Hidden from the API, for the tests, the benchmarks and the side-channel probes, and free to
+  change in any version: the modules `bavc`, `vole`, `uhash`, `oracle` and `prg`, the evaluators
+  `CheckEval`, `ProverEval` and `VerifierEval`, `L4`, the field's kernels, `Gf64`, `ALPHA` and
+  `field::portable`, and the profile's internals (`depth`, `leaves`, `decode_challenge` and the
+  like). `profile::LAMBDA` and `LAMBDA_BYTES` go, for `L128::LAMBDA`.
+
+### Added
+
+- `backends()`: the code that the build runs on the processor, the products, Keccak and AES, in
+  place of `field::backend`, `oracle::backend` and `prg::backend`.
+
 ## [0.2.2] - 2026-12-09
 
 Proofs are those of 0.2.1 and the versions before it byte for byte, with or without the new

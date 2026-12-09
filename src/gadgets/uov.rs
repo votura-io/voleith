@@ -14,23 +14,23 @@ use uov::PublicKey;
 
 use crate::{
     cs::{Eval, Kernel, Lanes, Val},
-    field::{ALPHA, Gf128},
+    field::Field,
 };
 
 /// $`P^* = \sum_e \gamma_e P_e`$ over the upper triangle, row by row (entry $`(j, k)`$,
 /// $`j \le k`$, at the position of [`PublicKey::row`]).
-pub fn combine(pk: &PublicKey, gamma: &[Gf128]) -> Vec<Gf128> {
+pub fn combine<F: Field>(pk: &PublicKey, gamma: &[F]) -> Vec<F> {
     let (n, m) = (pk.params().n(), pk.params().m());
     assert_eq!(gamma.len(), m, "one coefficient per equation");
     // γ_e · emb(v) for every byte v: the products of the 8 basis elements, then subset sums
-    let tables: Vec<[Gf128; 256]> = gamma
+    let tables: Vec<[F; 256]> = gamma
         .iter()
         .map(|&g| {
             let mut basis = [g; 8];
-            for (b, alpha) in ALPHA.iter().enumerate() {
+            for (b, alpha) in F::ALPHA.iter().enumerate() {
                 basis[b + 1] = g * *alpha;
             }
-            let mut t = [Gf128::ZERO; 256];
+            let mut t = [F::ZERO; 256];
             for v in 1..256usize {
                 let low = v.trailing_zeros() as usize;
                 t[v] = t[v & (v - 1)] + basis[low];
@@ -41,7 +41,7 @@ pub fn combine(pk: &PublicKey, gamma: &[Gf128]) -> Vec<Gf128> {
     let mut out = Vec::with_capacity(n * (n + 1) / 2);
     for j in 0..n {
         for entry in pk.row(j).chunks_exact(m) {
-            let mut acc = Gf128::ZERO;
+            let mut acc = F::ZERO;
             for (table, &c) in tables.iter().zip(entry) {
                 acc += table[c as usize];
             }
@@ -55,7 +55,7 @@ pub fn combine(pk: &PublicKey, gamma: &[Gf128]) -> Vec<Gf128> {
 pub fn embed_bits<E: Eval>(e: &E, bits: &[Val<E::L>]) -> Val<E::L> {
     let mut acc = bits[0];
     for (b, &bit) in bits.iter().enumerate().skip(1) {
-        acc = e.add(acc, e.scale(bit, ALPHA[b - 1]));
+        acc = e.add(acc, e.scale(bit, <E::F as Field>::ALPHA[b - 1]));
     }
     acc
 }
@@ -66,9 +66,9 @@ pub fn embed_bits<E: Eval>(e: &E, bits: &[Val<E::L>]) -> Val<E::L> {
 pub fn constrain<E: Eval>(
     e: &mut E,
     n: usize,
-    combined: &[Gf128],
+    combined: &[E::F],
     s_offset: usize,
-    gamma: &[Gf128],
+    gamma: &[E::F],
     target: &[Val<E::L>],
 ) {
     e.run_kernel(Equation {
@@ -81,18 +81,18 @@ pub fn constrain<E: Eval>(
 }
 
 /// [`constrain`] as a kernel of the evaluator ([`Eval::run_kernel`]).
-struct Equation<'a, L> {
+struct Equation<'a, L: Lanes> {
     n: usize,
-    combined: &'a [Gf128],
+    combined: &'a [L::F],
     s_offset: usize,
-    gamma: &'a [Gf128],
+    gamma: &'a [L::F],
     target: &'a [Val<L>],
 }
 
 impl<L: Lanes> Kernel<L> for Equation<'_, L> {
     type Output = ();
     #[inline(always)]
-    fn run<E: Eval<L = L>>(self, e: &mut E) {
+    fn run<E: Eval<F = L::F, L = L>>(self, e: &mut E) {
         equation(
             e,
             self.n,
@@ -110,9 +110,9 @@ impl<L: Lanes> Kernel<L> for Equation<'_, L> {
 fn equation<E: Eval>(
     e: &mut E,
     n: usize,
-    combined: &[Gf128],
+    combined: &[E::F],
     s_offset: usize,
-    gamma: &[Gf128],
+    gamma: &[E::F],
     target: &[Val<E::L>],
 ) {
     let mut s = e.take_vals(n);

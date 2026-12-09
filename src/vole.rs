@@ -19,6 +19,7 @@ use crate::{
     aes::{Backend, Ciphers},
     bavc::{self, Commitment, Decommitment, LeafCommitment, Seed},
     field::Gf128,
+    level::L128,
     par,
     prg::{Iv, first_block},
     profile::{LAMBDA, LAMBDA_BYTES, Profile},
@@ -90,7 +91,7 @@ fn xor_into(acc: &mut [u8], x: &[u8]) {
 /// deepest stack below that of 0.2.0 once H1 hashed four instances at once.
 #[inline(never)]
 fn convert_to_vole<'a>(
-    profile: &Profile,
+    profile: &Profile<L128>,
     round: usize,
     mut seeds: impl Iterator<Item = Option<&'a Seed>>,
     iv: &Iv,
@@ -166,7 +167,7 @@ pub struct VoleCommitment {
 }
 
 /// $`\mathrm{VOLECommit}(r, \mathit{iv}, \hat\ell)`$.
-pub fn commit(profile: &Profile, r: &Seed, iv: &Iv, lhat_bytes: usize) -> VoleCommitment {
+pub fn commit(profile: &Profile<L128>, r: &Seed, iv: &Iv, lhat_bytes: usize) -> VoleCommitment {
     let Commitment { com, decom, seeds } = bavc::commit(profile, r, iv);
     let (l, tau, tau1) = (lhat_bytes, profile.tau(), profile.tau1());
     let mut v = Rows::zero(l);
@@ -221,7 +222,7 @@ pub fn commit(profile: &Profile, r: &Seed, iv: &Iv, lhat_bytes: usize) -> VoleCo
 /// $`\mathrm{VOLEReconstruct}(\mathit{chall}_3, \mathit{decom}_I, c, \mathit{iv}, \hat\ell)`$:
 /// the commitment and the rows of $`Q`$. `None` for a malformed opening.
 pub fn reconstruct(
-    profile: &Profile,
+    profile: &Profile<L128>,
     i_delta: &[usize],
     coms: &[LeafCommitment],
     nodes: &[Seed],

@@ -11,8 +11,8 @@ use shake::{
 };
 use uov::{Params, PublicKey, keygen, target};
 use voleith::{
-    Error, Eval, Gf128, Profile, Statement,
-    cs::{CheckEval, challenge_coefficients},
+    Challenge, Error, Eval, Field, L128, Level, Profile, Statement,
+    cs::CheckEval,
     gadgets::{
         keccak::{
             Byte, Layout, constrain_permutation, shake256_block, shake256_input, write_state,
@@ -40,7 +40,7 @@ struct Preimage {
 const X_BYTES: usize = 40;
 
 impl Statement for Preimage {
-    type Prepared = ();
+    type Prepared<L: Level> = ();
 
     fn witness_bits(&self) -> usize {
         8 * X_BYTES + self.layout.committed_bits()
@@ -56,9 +56,9 @@ impl Statement for Preimage {
         out.extend_from_slice(&self.y);
     }
 
-    fn prepare(&self, _c: &[u8; 56]) {}
+    fn prepare<L: Level>(&self, _c: &Challenge<L>) {}
 
-    fn constraints<E: Eval>(&self, _: &(), e: &mut E) {
+    fn constraints<L: Level, E: Eval<F = L::Field>>(&self, _: &(), e: &mut E) {
         let input: Vec<Byte> = (0..X_BYTES).map(|i| Byte::Witness(8 * i)).collect();
         let state = shake256_input(e, &input);
         let out = constrain_permutation(e, &self.layout, state, 8 * X_BYTES, 256);
@@ -94,10 +94,10 @@ fn shake256_preimage_under_both_layouts() {
         let st = Preimage { layout, y };
         let w = preimage_witness(&layout, &x);
         let mut check = CheckEval::new(&w, st.degree() as u32);
-        st.constraints(&(), &mut check);
+        st.constraints::<L128, _>(&(), &mut check);
         assert_eq!(check.first_failure(), None);
         assert_eq!(check.count(), layout.committed_bits() + 256);
-        for profile in Profile::ALL {
+        for profile in Profile::<L128>::ALL {
             let proof = prove(&profile, &st, &w, b"", &mut rng).expect("prove");
             assert_eq!(
                 verify(&profile, &st, b"", &proof),
@@ -112,19 +112,19 @@ fn shake256_preimage_under_both_layouts() {
         wrong[31] ^= 0x40;
         let false_st = Preimage { layout, y: wrong };
         assert!(matches!(
-            prove(&Profile::FAST, &false_st, &w, b"", &mut rng),
+            prove(&Profile::<L128>::FAST, &false_st, &w, b"", &mut rng),
             Err(Error::WitnessDoesNotSatisfy(_))
         ));
-        let forged = prove_unchecked(&Profile::FAST, &false_st, &w, b"", &mut rng).unwrap();
+        let forged = prove_unchecked(&Profile::<L128>::FAST, &false_st, &w, b"", &mut rng).unwrap();
         assert_eq!(
-            verify(&Profile::FAST, &false_st, b"", &forged),
+            verify(&Profile::<L128>::FAST, &false_st, b"", &forged),
             Err(Error::Rejected)
         );
         // a committed intermediate state off by one bit: refused by the plain check
         let mut bad = w.clone();
         bad[X_BYTES + 100] ^= 1;
         let mut check = CheckEval::new(&bad, st.degree() as u32);
-        st.constraints(&(), &mut check);
+        st.constraints::<L128, _>(&(), &mut check);
         assert!(check.first_failure().is_some());
     }
 }
@@ -136,7 +136,7 @@ struct UovPreimage<'a> {
 }
 
 impl Statement for UovPreimage<'_> {
-    type Prepared = (Vec<Gf128>, Vec<Gf128>);
+    type Prepared<L: Level> = (Vec<L::Field>, Vec<L::Field>);
 
     fn witness_bits(&self) -> usize {
         8 * self.pk.params().n()
@@ -152,15 +152,19 @@ impl Statement for UovPreimage<'_> {
         out.extend_from_slice(&self.t);
     }
 
-    fn prepare(&self, chall2: &[u8; 56]) -> Self::Prepared {
-        let gamma = challenge_coefficients(chall2, b"test/uov", self.pk.params().m());
+    fn prepare<L: Level>(&self, chall2: &Challenge<L>) -> Self::Prepared<L> {
+        let gamma = chall2.coefficients(b"test/uov", self.pk.params().m());
         let combined = combine(self.pk, &gamma);
         (gamma, combined)
     }
 
-    fn constraints<E: Eval>(&self, (gamma, combined): &Self::Prepared, e: &mut E) {
+    fn constraints<L: Level, E: Eval<F = L::Field>>(
+        &self,
+        (gamma, combined): &Self::Prepared<L>,
+        e: &mut E,
+    ) {
         let mut target = e.take_vals(self.t.len());
-        target.extend(self.t.iter().map(|&b| e.constant(Gf128::embed(b))));
+        target.extend(self.t.iter().map(|&b| e.constant(L::Field::embed(b))));
         constrain(e, self.pk.params().n(), combined, 0, gamma, &target);
         e.give_vals(target);
     }
@@ -179,7 +183,7 @@ fn uov_equation_on_a_signature() {
         t: t.clone(),
     };
     let w = sig.s().to_vec();
-    for profile in Profile::ALL {
+    for profile in Profile::<L128>::ALL {
         let proof = prove(&profile, &st, &w, b"", &mut rng).unwrap();
         assert_eq!(verify(&profile, &st, b"", &proof), Ok(()));
     }
@@ -187,10 +191,10 @@ fn uov_equation_on_a_signature() {
     let mut t2 = t;
     t2[0] ^= 1;
     let st2 = UovPreimage { pk: &pk, t: t2 };
-    assert!(prove(&Profile::FAST, &st2, &w, b"", &mut rng).is_err());
-    let forged = prove_unchecked(&Profile::FAST, &st2, &w, b"", &mut rng).unwrap();
+    assert!(prove(&Profile::<L128>::FAST, &st2, &w, b"", &mut rng).is_err());
+    let forged = prove_unchecked(&Profile::<L128>::FAST, &st2, &w, b"", &mut rng).unwrap();
     assert_eq!(
-        verify(&Profile::FAST, &st2, b"", &forged),
+        verify(&Profile::<L128>::FAST, &st2, b"", &forged),
         Err(Error::Rejected)
     );
 }
@@ -212,7 +216,7 @@ impl UovVerification<'_> {
 }
 
 impl Statement for UovVerification<'_> {
-    type Prepared = (Vec<Gf128>, Vec<Gf128>);
+    type Prepared<L: Level> = (Vec<L::Field>, Vec<L::Field>);
 
     fn witness_bits(&self) -> usize {
         self.states() + self.layout.committed_bits()
@@ -228,13 +232,17 @@ impl Statement for UovVerification<'_> {
         out.extend_from_slice(&self.pk.to_bytes());
     }
 
-    fn prepare(&self, chall2: &[u8; 56]) -> Self::Prepared {
-        let gamma = challenge_coefficients(chall2, b"test/uov", self.pk.params().m());
+    fn prepare<L: Level>(&self, chall2: &Challenge<L>) -> Self::Prepared<L> {
+        let gamma = chall2.coefficients(b"test/uov", self.pk.params().m());
         let combined = combine(self.pk, &gamma);
         (gamma, combined)
     }
 
-    fn constraints<E: Eval>(&self, (gamma, combined): &Self::Prepared, e: &mut E) {
+    fn constraints<L: Level, E: Eval<F = L::Field>>(
+        &self,
+        (gamma, combined): &Self::Prepared<L>,
+        e: &mut E,
+    ) {
         let m = self.pk.params().m();
         let mut input: Vec<Byte> = (0..32).map(|i| Byte::Witness(Self::MSG + 8 * i)).collect();
         input.extend((0..16).map(|i| Byte::Witness(Self::SALT + 8 * i)));
@@ -273,9 +281,12 @@ fn uov_verification_circuit_over_one_witness() {
             write_state(&mut w, st.states() + 1600 * k, s);
         }
         let mut check = CheckEval::new(&w, st.degree() as u32);
-        st.constraints(&st.prepare(&[1; 56]), &mut check);
+        st.constraints::<L128, _>(
+            &st.prepare(&Challenge::<L128>::from_slice(&[1; 56]).expect("a challenge")),
+            &mut check,
+        );
         assert_eq!(check.first_failure(), None);
-        for profile in Profile::ALL {
+        for profile in Profile::<L128>::ALL {
             let proof = prove(&profile, &st, &w, b"", &mut rng).unwrap();
             assert_eq!(
                 verify(&profile, &st, b"", &proof),
@@ -294,10 +305,10 @@ fn uov_verification_circuit_over_one_witness() {
             write_state(&mut bad, st.states() + 1600 * k, s);
         }
         input.clear();
-        assert!(prove(&Profile::FAST, &st, &bad, b"", &mut rng).is_err());
-        let forged = prove_unchecked(&Profile::FAST, &st, &bad, b"", &mut rng).unwrap();
+        assert!(prove(&Profile::<L128>::FAST, &st, &bad, b"", &mut rng).is_err());
+        let forged = prove_unchecked(&Profile::<L128>::FAST, &st, &bad, b"", &mut rng).unwrap();
         assert_eq!(
-            verify(&Profile::FAST, &st, b"", &forged),
+            verify(&Profile::<L128>::FAST, &st, b"", &forged),
             Err(Error::Rejected)
         );
     }

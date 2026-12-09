@@ -27,7 +27,7 @@ use common::{
     ByteProducts, Preimage, Products, ShakeRng, UovCircuit, UovEquation, UovFixture, X_BYTES,
 };
 use voleith::{
-    Eval, Gf128, Profile, Statement,
+    Challenge, Eval, Gf128, L128, Level, Profile, Statement,
     cs::{CheckEval, L4, Lanes, ProverEval},
     gadgets::keccak::{Byte, Layout, constrain_permutation, shake256_input},
     uhash::ZkHashKey,
@@ -177,23 +177,23 @@ fn tags(n: usize) -> Vec<Gf128> {
 }
 
 /// One evaluation of `st` by the prover at the points `x`, watched.
-fn prover_pass<S: Statement, L: Lanes>(st: &S, w: &[u8], x: L) -> Freed {
-    let prepared = st.prepare(&[7; 56]);
+fn prover_pass<S: Statement, L: Lanes<F = Gf128>>(st: &S, w: &[u8], x: L) -> Freed {
+    let prepared = st.prepare(&Challenge::<L128>::from_slice(&[7; 56]).expect("a challenge"));
     let v = tags(st.witness_bits());
     let key = ZkHashKey::new(&[3; 56]);
     watch(|| {
         let mut e = ProverEval::new(&v, w, x, st.degree() as u32, key.start());
-        st.constraints(&prepared, &mut e);
+        st.constraints::<L128, _>(&prepared, &mut e);
         drop(e.hashes());
     })
 }
 
 /// The plain check of `st` on `w`, watched.
 fn plain_check<S: Statement>(st: &S, w: &[u8]) -> Freed {
-    let prepared = st.prepare(&[7; 56]);
+    let prepared = st.prepare(&Challenge::<L128>::from_slice(&[7; 56]).expect("a challenge"));
     watch(|| {
         let mut e = CheckEval::new(w, st.degree() as u32);
-        st.constraints(&prepared, &mut e);
+        st.constraints::<L128, _>(&prepared, &mut e);
         assert_eq!(e.first_failure(), None, "a satisfying witness");
     })
 }
@@ -201,7 +201,7 @@ fn plain_check<S: Statement>(st: &S, w: &[u8]) -> Freed {
 /// The plain check and the passes of `prove` on `st` and `w`, through the functions of `proof`
 /// that `prove` runs, watched.
 fn proof_passes<S: Statement>(st: &S, w: &[u8]) -> Freed {
-    let prepared = st.prepare(&[7; 56]);
+    let prepared = st.prepare(&Challenge::<L128>::from_slice(&[7; 56]).expect("a challenge"));
     let v = tags(st.witness_bits());
     let key = ZkHashKey::new(&[3; 56]);
     // the evaluator that `prove` chooses for the statement
@@ -263,7 +263,7 @@ fn evaluations_free_nothing_with_data() {
 struct Careless(Preimage);
 
 impl Statement for Careless {
-    type Prepared = ();
+    type Prepared<L: Level> = ();
 
     fn witness_bits(&self) -> usize {
         self.0.witness_bits()
@@ -277,9 +277,9 @@ impl Statement for Careless {
         self.0.write_public(out);
     }
 
-    fn prepare(&self, _c: &[u8; 56]) {}
+    fn prepare<L: Level>(&self, _c: &Challenge<L>) {}
 
-    fn constraints<E: Eval>(&self, _: &(), e: &mut E) {
+    fn constraints<L: Level, E: Eval<F = L::Field>>(&self, _: &(), e: &mut E) {
         let input: [Byte; X_BYTES] = core::array::from_fn(|i| Byte::Witness(8 * i));
         let state = shake256_input(e, &input);
         let out = constrain_permutation(e, &self.0.layout, state, 8 * X_BYTES, 256);
@@ -313,7 +313,7 @@ fn a_dropped_gadget_output_is_seen() {
 #[test]
 fn the_vole_commitment_frees_no_secret() {
     let zeroize = cfg!(feature = "zeroize");
-    for profile in Profile::ALL {
+    for profile in Profile::<L128>::ALL {
         let lhat_bytes = 1_500;
         let mut commitment = None;
         let during = watch(|| {
