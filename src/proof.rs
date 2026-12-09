@@ -47,6 +47,7 @@ use crate::{
         VerifierPass, batch_inverse,
     },
     field::{self, Gf128, Products, WithProducts},
+    keep::{Buf, Encoding},
     level::{L128, Level},
     oracle::{Hasher, Oracle},
     par,
@@ -219,8 +220,8 @@ impl<'a> Parts<'a> {
 }
 
 /// The encoding of the relation and the public inputs of `statement` ([`Statement::write_public`]).
-fn public_of<S: Statement>(statement: &S) -> Vec<u8> {
-    let mut public = Vec::new();
+fn public_of<S: Statement>(statement: &S) -> Encoding {
+    let mut public = Encoding::new();
     statement.write_public(&mut public);
     public
 }
@@ -810,10 +811,11 @@ fn prove_body<S: Statement, T: Passes<S>>(
     // the transposition beside them, as a task
     // the secret values from here on (the tags, the masks, the unmasked coefficients) are wiped on
     // drop
-    let mut columns = Secret::new(Vec::new());
+    // in a buffer that the process keeps, wiped when it goes back
+    let mut columns = None;
     let (u_tilde, d_masked, chall2, prepared) = par::beside(
         par::Data::Secret,
-        || *columns = vole::transpose(&vc.v, 0, ell + (d - 1) * LAMBDA),
+        || columns = Some(vole::transpose(&vc.v, 0, ell + (d - 1) * LAMBDA)),
         || {
             let chall1 = {
                 let mut h = Hasher::new(Oracle::H2_1);
@@ -835,6 +837,7 @@ fn prove_body<S: Statement, T: Passes<S>>(
         },
     );
     trace.phase("VOLE check, chall2, prepare, transpose");
+    let columns = columns.expect("the columns");
 
     // 4. QuickSilver: the constraints at the points 1, …, d, interpolated, then masked
     let u_cols: Secret<Vec<Gf128>> = Secret::new(
@@ -900,8 +903,9 @@ fn prove_body<S: Statement, T: Passes<S>>(
     for at in &a_tilde {
         a_bytes.extend_from_slice(&at.to_le_bytes());
     }
-    // public buffers, reused across the counters and wiped after, as every buffer of a proof
-    let mut marked = vec![false; 2 * profile.leaves() - 1];
+    // public buffers, reused across the counters and wiped after, as every buffer of a proof (the
+    // marks in a buffer that the process keeps, wiped when it goes back)
+    let mut marked = Buf::zeroed(2 * profile.leaves() - 1, true);
     let mut i_delta = Vec::with_capacity(profile.tau());
     let found = crate::sponge::grind(&[&chall2, &a_bytes], Oracle::H2_3 as u8, |ctr, h| {
         // a Fiat–Shamir challenge, public (`ctgrind`)
@@ -918,7 +922,7 @@ fn prove_body<S: Statement, T: Passes<S>>(
     });
     crate::wipe_public(&mut a_tilde);
     crate::wipe_public(&mut a_bytes);
-    crate::wipe_public(&mut marked);
+    drop(marked);
     crate::wipe_public(&mut i_delta);
     let Some((ctr, chall3, mut opening)) = found else {
         return Err(Error::GrindingFailed);
@@ -1086,16 +1090,17 @@ fn verify_body<S: Statement>(
     // beside them, as a task: Δ added to the columns of the bits of the masked witness that are
     // one
     let delta = Gf128::from_le_bytes(chall3);
-    let mut columns = Vec::new();
+    let mut columns = None;
     let (chall2, prepared) = par::beside(
         par::Data::Public,
         || {
-            columns = vole::transpose_as(par::Data::Public, &q, 0, ell + (d - 1) * LAMBDA);
-            for (i, col) in columns.iter_mut().enumerate().take(ell) {
+            let mut c = vole::transpose_as(par::Data::Public, &q, 0, ell + (d - 1) * LAMBDA);
+            for (i, col) in c.iter_mut().enumerate().take(ell) {
                 if (parts.d[i / 8] >> (i % 8)) & 1 == 1 {
                     *col += delta;
                 }
             }
+            columns = Some(c);
         },
         || {
             let chall1 = {
@@ -1111,6 +1116,7 @@ fn verify_body<S: Statement>(
             (chall2, prepared)
         },
     );
+    let columns = columns.expect("the columns");
     let q_masks = mask_elements(&columns, ell, d);
     let key = ZkHashKey::new(&chall2);
     trace.phase("VOLE check, chall2, prepare, transpose");

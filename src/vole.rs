@@ -19,6 +19,7 @@ use crate::{
     aes::{Backend, Ciphers},
     bavc::{self, Commitment, Decommitment, LeafCommitment, Seed},
     field::Gf128,
+    keep::Buf,
     level::L128,
     par,
     prg::{Iv, first_block},
@@ -32,11 +33,12 @@ const TWEAK_OFFSET: u32 = 1 << 31;
 /// it is even, for the pairs of leaves.
 const LEAVES: usize = 8;
 
-/// $`\lambda`$ rows of $`\hat\ell / 8`$ bytes.
+/// $`\lambda`$ rows of $`\hat\ell / 8`$ bytes, in a buffer that the process keeps (`keep`): the
+/// prover's, secret, wiped when it goes back, the verifier's not.
 pub struct Rows {
     lhat_bytes: usize,
     /// The rows one after the other, then [`SLACK`] zero bytes.
-    data: Vec<u8>,
+    data: Buf<u8>,
 }
 
 /// The bytes after the last row of [`Rows`], so that [`transpose`] reads 32 bytes from any byte of
@@ -45,10 +47,11 @@ pub struct Rows {
 const SLACK: usize = 32;
 
 impl Rows {
-    fn zero(lhat_bytes: usize) -> Self {
+    /// Zero rows, secret ones if `secret`.
+    fn zero(lhat_bytes: usize, secret: bool) -> Self {
         Self {
             lhat_bytes,
-            data: vec![0; LAMBDA * lhat_bytes + SLACK],
+            data: Buf::zeroed(LAMBDA * lhat_bytes + SLACK, secret),
         }
     }
 
@@ -64,15 +67,6 @@ impl Rows {
     /// The number of bytes of a row, $`\hat\ell / 8`$.
     pub fn lhat_bytes(&self) -> usize {
         self.lhat_bytes
-    }
-}
-
-impl Drop for Rows {
-    fn drop(&mut self) {
-        use zeroize::Zeroize;
-        if cfg!(feature = "zeroize") {
-            self.data.zeroize();
-        }
     }
 }
 
@@ -109,8 +103,9 @@ fn convert_to_vole<'a>(
     // The stack of partial sums of subtrees, in `depth` slots of `l` bytes: after pair `i` it
     // holds one sum per set bit of `i` and the new pair, `popcount(i) + 1 ≤ depth` of them. The
     // expansions of the leaf seeds and their sums add up to `u_i`, which masks the witness: the
-    // slots are reused rather than allocated per leaf, and wiped on return.
-    let mut slots = Scratch::zeroed(depth.max(1) * l);
+    // slots are reused rather than allocated per leaf, in a buffer that the process keeps, wiped
+    // when it goes back if they are the prover's.
+    let mut slots = Buf::<u8>::zeroed(depth.max(1) * l, u.is_some());
     let mut right = Scratch::zeroed(l);
     let mut top = 0;
     let mut batch: [Option<&Seed>; LEAVES] = [None; LEAVES];
@@ -162,24 +157,18 @@ pub struct VoleCommitment {
     pub u: Secret<Vec<u8>>,
     /// The rows of $`V`$.
     pub v: Rows,
-    /// The corrections $`c_1, \dots, c_{\tau-1}`$, $`\hat\ell`$ bits each, public, wiped on
-    /// drop too.
-    pub c: Vec<u8>,
-}
-
-impl Drop for VoleCommitment {
-    fn drop(&mut self) {
-        crate::wipe_public(&mut self.c);
-    }
+    /// The corrections $`c_1, \dots, c_{\tau-1}`$, $`\hat\ell`$ bits each, public, wiped when
+    /// they go back too.
+    pub c: Buf<u8>,
 }
 
 /// $`\mathrm{VOLECommit}(r, \mathit{iv}, \hat\ell)`$.
 pub fn commit(profile: &Profile<L128>, r: &Seed, iv: &Iv, lhat_bytes: usize) -> VoleCommitment {
     let Commitment { com, decom, seeds } = bavc::commit(profile, r, iv);
     let (l, tau, tau1) = (lhat_bytes, profile.tau(), profile.tau1());
-    let mut v = Rows::zero(l);
-    // every `u_i` in place: as secret as `u`, since `u_i ⊕ c_i = u`, and wiped on drop
-    let mut us = Secret::new(vec![0u8; tau * l]);
+    let mut v = Rows::zero(l, true);
+    // every `u_i` in place: as secret as `u`, since `u_i ⊕ c_i = u`, and wiped when it goes back
+    let mut us = Buf::<u8>::zeroed(tau * l, true);
     {
         // the rows of the instances of k bits, then those of k - 1 bits
         let rows = v.rows_mut(0, profile.bit_offset(tau));
@@ -202,7 +191,7 @@ pub fn commit(profile: &Profile<L128>, r: &Seed, iv: &Iv, lhat_bytes: usize) -> 
             || run(tau1, rows1, us1),
         );
     }
-    let mut c = vec![0u8; (tau - 1) * l];
+    let mut c = Buf::zeroed((tau - 1) * l, true);
     let (u0, rest) = us.split_at(l);
     for (ci, ui) in c.chunks_mut(l).zip(rest.chunks(l)) {
         for ((dst, a), b) in ci.iter_mut().zip(ui).zip(u0) {
@@ -210,13 +199,9 @@ pub fn commit(profile: &Profile<L128>, r: &Seed, iv: &Iv, lhat_bytes: usize) -> 
         }
     }
     let u = Secret::new(u0.to_vec());
+    // wiped as they go back
     drop(us);
-    let mut seeds = seeds;
-    for s in &mut seeds {
-        if cfg!(feature = "zeroize") {
-            zeroize::Zeroize::zeroize(s);
-        }
-    }
+    drop(seeds);
     VoleCommitment {
         com,
         decom,
@@ -239,7 +224,7 @@ pub fn reconstruct(
 ) -> Option<([u8; 2 * LAMBDA_BYTES], Rows)> {
     let (com, seeds) = bavc::reconstruct(profile, coms, nodes, i_delta, iv)?;
     let (l, tau, tau1) = (lhat_bytes, profile.tau(), profile.tau1());
-    let mut q = Rows::zero(l);
+    let mut q = Rows::zero(l, false);
     {
         // the rows of the instances of k bits, then those of k - 1 bits
         let rows = q.rows_mut(0, profile.bit_offset(tau));
@@ -289,7 +274,7 @@ pub fn reconstruct(
 /// # Panics
 /// If `start` is not a multiple of 8 or the positions go beyond the rows.
 #[inline]
-pub fn transpose(rows: &Rows, start: usize, count: usize) -> Vec<Gf128> {
+pub fn transpose(rows: &Rows, start: usize, count: usize) -> Buf<Gf128> {
     transpose_as(par::Data::Secret, rows, start, count)
 }
 
@@ -299,11 +284,14 @@ pub fn transpose(rows: &Rows, start: usize, count: usize) -> Vec<Gf128> {
 /// # Panics
 /// As [`transpose`].
 #[inline(never)]
-pub(crate) fn transpose_as(kind: par::Data, rows: &Rows, start: usize, count: usize) -> Vec<Gf128> {
+pub(crate) fn transpose_as(kind: par::Data, rows: &Rows, start: usize, count: usize) -> Buf<Gf128> {
     assert!(start.is_multiple_of(8) && start / 8 + count.div_ceil(8) <= rows.lhat_bytes);
-    // whole groups, the last one's positions beyond `count` dropped (from the capacity, which the
-    // prover's wiping of the columns covers)
-    let mut out = vec![Gf128::ZERO; count.next_multiple_of(GROUP)];
+    // whole groups, the last one's positions beyond `count` dropped (from the length: the buffer
+    // goes back whole, wiped if the rows are the prover's), in a buffer that the process keeps
+    let mut out = Buf::zeroed(
+        count.next_multiple_of(GROUP),
+        matches!(kind, par::Data::Secret),
+    );
     // the groups in tasks of TASK_GROUPS, each task's scratch zeroed once rather than in each
     // group (a call of `memset`)
     par::for_each_chunk(kind, &mut out, TASK_GROUPS * GROUP, |t, groups| {
@@ -493,7 +481,7 @@ mod tests {
         // rows shorter than a group, a group and a part, several groups, and the length of a row
         // of a proof of degree 16
         for lhat_bytes in [7, 33, 100, 1098] {
-            let mut rows = Rows::zero(lhat_bytes);
+            let mut rows = Rows::zero(lhat_bytes, false);
             rng.fill(&mut rows.data[..LAMBDA * lhat_bytes]);
             let all = transpose(&rows, 0, 8 * lhat_bytes);
             for (c, value) in all.iter().enumerate() {
@@ -514,7 +502,7 @@ mod tests {
             ] {
                 if start / 8 + count.div_ceil(8) <= lhat_bytes {
                     let part = transpose(&rows, start, count);
-                    assert_eq!(part, all[start..start + count].to_vec(), "{start} {count}");
+                    assert_eq!(part[..], all[start..start + count], "{start} {count}");
                 }
             }
         }

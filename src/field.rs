@@ -139,6 +139,11 @@ pub trait Field:
     /// Hidden: not part of the API.
     #[doc(hidden)]
     const ALPHA: [Self; 7];
+
+    /// The vectors of elements that the process keeps for the next proof (`keep`). Hidden: not
+    /// part of the API.
+    #[doc(hidden)]
+    fn kept() -> &'static crate::keep::Slots<Self>;
 }
 
 /// An element of $`\mathrm{GF}(2^{128})`$, the field of [`L128`](crate::L128). Bit `i` of the
@@ -292,6 +297,11 @@ impl Field for Gf128 {
     #[inline]
     fn inv(self) -> Self {
         Self::inv(self)
+    }
+
+    fn kept() -> &'static crate::keep::Slots<Self> {
+        static KEPT: crate::keep::Slots<Gf128> = crate::keep::Slots::new();
+        &KEPT
     }
 }
 

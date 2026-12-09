@@ -66,6 +66,10 @@ pub trait Lanes: Sealed + Copy + Default + Send + Sync + 'static {
     /// without a branch.
     #[doc(hidden)]
     fn masked(self, mask: u128) -> Self;
+    /// The vectors of values of these lanes that the process keeps for the evaluators' pools
+    /// (`keep`).
+    #[doc(hidden)]
+    fn kept() -> &'static crate::keep::Slots<Val<Self>>;
 }
 
 impl Lanes for Gf128 {
@@ -94,6 +98,10 @@ impl Lanes for Gf128 {
     #[inline(always)]
     fn masked(self, mask: u128) -> Self {
         Gf128(self.0 & mask)
+    }
+    fn kept() -> &'static crate::keep::Slots<Val<Self>> {
+        static KEPT: crate::keep::Slots<Val<Gf128>> = crate::keep::Slots::new();
+        &KEPT
     }
 }
 
@@ -132,6 +140,10 @@ impl Lanes for L4 {
     #[inline(always)]
     fn masked(self, mask: u128) -> Self {
         Self(core::array::from_fn(|i| Gf128(self.0[i].0 & mask)))
+    }
+    fn kept() -> &'static crate::keep::Slots<Val<Self>> {
+        static KEPT: crate::keep::Slots<Val<L4>> = crate::keep::Slots::new();
+        &KEPT
     }
 }
 
@@ -711,10 +723,11 @@ impl Eval for VerifierEval<'_> {
 const POOL_SLOTS: usize = 16;
 
 /// The vectors of values that an evaluator hands out and takes back ([`Eval::take_vals`]),
-/// reused while the evaluation runs. The prover's are evaluations of the witness, wiped, spare
-/// capacity included, when the evaluation ends (with the feature `zeroize`), and a vector given
-/// back to a full pool is wiped at once. The slots are part of the evaluator, not a list on the
-/// heap, so that nothing the pool allocates goes back to the allocator with data in it. The
+/// reused while the evaluation runs, and taken from and given back to the vectors that the
+/// process keeps (`keep`) when the pool has none that fits, is full, or ends with the evaluation.
+/// The prover's are evaluations of the witness, wiped, spare capacity included, as they go back
+/// to the process (with the feature `zeroize`). The slots are part of the evaluator, not a list on
+/// the heap, so that nothing the pool allocates goes back to the allocator with data in it. The
 /// verifier's values are public, and its pool wipes nothing.
 struct Pool<L: Lanes> {
     slots: core::cell::RefCell<[Option<Vec<Val<L>>>; POOL_SLOTS]>,
@@ -739,12 +752,7 @@ impl<L: Lanes> Pool<L> {
         }
     }
 
-    /// Whether to wipe what leaves the pool.
-    fn wipes(&self) -> bool {
-        self.secret && cfg!(feature = "zeroize")
-    }
-
-    /// The smallest vector of the pool that holds `n` values, else a new one.
+    /// The smallest vector of the pool that holds `n` values, else one that the process keeps.
     fn take(&self, n: usize) -> Vals<L> {
         let mut slots = self.slots.borrow_mut();
         let best = slots
@@ -758,7 +766,7 @@ impl<L: Lanes> Pool<L> {
             .map(|(i, _)| i);
         match best {
             Some(i) => Vals::from_vec(slots[i].take().expect("a vector")),
-            None => Vals::with_capacity(n),
+            None => Vals::from_vec(crate::keep::take(n)),
         }
     }
 
@@ -772,21 +780,15 @@ impl<L: Lanes> Pool<L> {
             .find(|slot| slot.is_none())
         {
             Some(slot) => *slot = Some(v),
-            None => {
-                if self.wipes() {
-                    side_channel_toolkit::wipe::wipe_vec(&mut v);
-                }
-            }
+            None => crate::keep::give(v, self.secret),
         }
     }
 }
 
 impl<L: Lanes> Drop for Pool<L> {
     fn drop(&mut self) {
-        if self.wipes() {
-            for v in self.slots.get_mut().iter_mut().flatten() {
-                side_channel_toolkit::wipe::wipe_vec(v);
-            }
+        for v in self.slots.get_mut().iter_mut().filter_map(Option::take) {
+            crate::keep::give(v, self.secret);
         }
     }
 }

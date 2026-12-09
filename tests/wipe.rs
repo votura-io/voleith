@@ -1,16 +1,18 @@
 //! The wiping of a proof, checked by an allocator that inspects every block that comes back to it
-//! while a test watches, on the calling thread and on rayon's threads.
+//! while a test watches, on the calling thread and on rayon's threads, and by an inspection of
+//! the buffers that the process keeps for the next proof (`voleith::keep`), emptied before each
+//! watch, when it ends.
 //!
 //! A whole proof of each statement of `common` under each profile hands nothing back to the
-//! allocator with data in it with the feature `zeroize`, secret or public, but two buffers of
-//! public values that it does not wipe for speed, the statement's encoding and the leaf
-//! commitments, and does without it.
+//! allocator with data in it with the feature `zeroize`, secret or public, and keeps no buffer
+//! with data in it but the leaf commitments and the statement's encoding, two buffers of public
+//! values that it does not wipe for speed, and does without it.
 //! The statements of `common` keep their own allocations clean too: they reserve the length of
 //! their public encoding and wipe their prepared values. So does each evaluation of the prover
 //! ([`CheckEval`], [`ProverEval`] at four points and at one, and the plain check and the passes of
 //! `prove`), and a gadget's output that a statement drops rather than gives back, a `Vals`, is
-//! wiped too. The VOLE commitment frees nothing with data in it while it works, and its drop
-//! wipes `u`, the rows of `V` and the node keys.
+//! wiped too. The VOLE commitment frees and keeps nothing with data in it while it works, and its
+//! drop wipes `u`, the rows of `V` and the node keys.
 
 // The allocator that inspects freed blocks is unsafe code, which this test alone needs.
 #![allow(unsafe_code)]
@@ -37,7 +39,8 @@ use voleith::{
     vole,
 };
 
-/// What the inspection saw on this thread while it watched.
+/// What the inspection saw on this thread while it watched, and in the buffers kept when it
+/// ended.
 #[derive(Clone, Copy, Debug)]
 struct Freed {
     /// Blocks freed.
@@ -46,12 +49,21 @@ struct Freed {
     dirty: usize,
     /// The sizes of the first dirty blocks.
     dirty_sizes: [usize; 8],
+    /// Buffers kept for the next proof.
+    kept: usize,
+    /// Buffers kept with a byte that is not zero.
+    kept_dirty: usize,
+    /// The kind and the length in bytes of the allocation of the first of those.
+    kept_dirty_sizes: [(&'static str, usize); 4],
 }
 
 const NOTHING: Freed = Freed {
     blocks: 0,
     dirty: 0,
     dirty_sizes: [0; 8],
+    kept: 0,
+    kept_dirty: 0,
+    kept_dirty_sizes: [("", 0); 4],
 };
 
 /// What became of a block watched by its address.
@@ -141,9 +153,11 @@ unsafe impl GlobalAlloc for Inspect {
 #[global_allocator]
 static ALLOCATOR: Inspect = Inspect;
 
-/// Runs `f` with this thread's frees inspected.
+/// Runs `f` with this thread's frees inspected, the kept buffers emptied before and inspected
+/// after.
 fn watch(f: impl FnOnce()) -> Freed {
     let _turn = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+    voleith::release_buffers();
     // the pools of the tasks, started on every thread of theirs before the first inspection: their
     // threads free blocks of their own as they start
     #[cfg(feature = "parallel")]
@@ -176,15 +190,42 @@ fn watch(f: impl FnOnce()) -> Freed {
     }
     freed.blocks += OTHERS.load(Relaxed);
     freed.dirty += others;
+    voleith::keep::inspect(|kind, ptr, len| {
+        // SAFETY: the allocation of a kept vector, `len` bytes, which nothing writes or frees
+        // while the slots are locked. Its bytes are read as the allocator's are, spare capacity
+        // included.
+        let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
+        freed.kept += 1;
+        if bytes.iter().any(|&b| b != 0) {
+            if let Some(slot) = freed.kept_dirty_sizes.get_mut(freed.kept_dirty) {
+                *slot = (kind, len);
+            }
+            freed.kept_dirty += 1;
+        }
+    });
     freed
 }
 
 /// Runs `f` with this thread's frees inspected, and tells what became of the blocks at
-/// `addresses`.
+/// `addresses`: freed or kept for the next proof, with data in them or not.
 fn watch_blocks(addresses: [usize; 3], f: impl FnOnce()) -> [Block; 3] {
     TARGETS.set(addresses.map(|a| (a, Block::NotFreed)));
     watch(f);
-    TARGETS.get().map(|(_, block)| block)
+    let mut blocks = TARGETS.get();
+    voleith::keep::inspect(|_, ptr, len| {
+        for (address, block) in &mut blocks {
+            if *address == ptr as usize {
+                // SAFETY: as in `watch`.
+                let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
+                *block = if bytes.iter().any(|&b| b != 0) {
+                    Block::NotZero
+                } else {
+                    Block::Zero
+                };
+            }
+        }
+    });
+    blocks.map(|(_, block)| block)
 }
 
 /// Tags for the witness bits, none of them zero.
@@ -233,8 +274,8 @@ fn proof_passes<S: Statement>(st: &S, w: &[u8]) -> Freed {
     })
 }
 
-/// Every evaluation of the prover frees nothing with data in it with the feature `zeroize`, and
-/// something without it.
+/// Every evaluation of the prover frees and keeps nothing with data in it with the feature
+/// `zeroize`, and something without it.
 fn evaluations_of<S: Statement>(name: &str, st: &S, w: &[u8]) {
     let four = L4([Gf128(0), Gf128(1), Gf128(2), Gf128(3)]);
     for (what, freed) in [
@@ -243,11 +284,21 @@ fn evaluations_of<S: Statement>(name: &str, st: &S, w: &[u8]) {
         ("the prover at one point", prover_pass(st, w, Gf128(5))),
         ("the passes of prove", proof_passes(st, w)),
     ] {
-        assert!(freed.blocks > 0, "{name}, {what}: nothing freed");
+        assert!(
+            freed.blocks + freed.kept > 0,
+            "{name}, {what}: nothing freed or kept"
+        );
         if cfg!(feature = "zeroize") {
-            assert_eq!(freed.dirty, 0, "{name}, {what}: {freed:?}");
+            assert_eq!(
+                (freed.dirty, freed.kept_dirty),
+                (0, 0),
+                "{name}, {what}: {freed:?}"
+            );
         } else {
-            assert!(freed.dirty > 0, "{name}, {what}: {freed:?}");
+            assert!(
+                freed.dirty + freed.kept_dirty > 0,
+                "{name}, {what}: {freed:?}"
+            );
         }
     }
 }
@@ -322,15 +373,16 @@ fn a_dropped_gadget_output_is_wiped() {
     let four = L4([Gf128(0), Gf128(1), Gf128(2), Gf128(3)]);
     let freed = prover_pass(&st, &w, four);
     if cfg!(feature = "zeroize") {
-        assert_eq!(freed.dirty, 0, "{freed:?}");
+        assert_eq!((freed.dirty, freed.kept_dirty), (0, 0), "{freed:?}");
     } else {
-        assert!(freed.dirty > 1, "{freed:?}");
+        assert!(freed.dirty + freed.kept_dirty > 1, "{freed:?}");
     }
 }
 
-/// While it works, the VOLE commitment frees the seeds of the leaves, the partial sums and the
-/// `u_i`, all wiped, and the universal-hash keys of the leaf commitments, public but wiped too.
-/// Dropped, it wipes `u`, the rows of `V` and the node keys.
+/// While it works, the VOLE commitment gives back the seeds of the leaves, the partial sums and
+/// the `u_i`, all wiped, and frees the universal-hash keys of the leaf commitments, public but
+/// wiped too. Dropped, it wipes `u`, which it frees, and the rows of `V` and the node keys, which
+/// it keeps for the next proof.
 #[test]
 fn the_vole_commitment_frees_no_secret() {
     let zeroize = cfg!(feature = "zeroize");
@@ -342,9 +394,18 @@ fn the_vole_commitment_frees_no_secret() {
         });
         let vc = commitment.expect("a commitment");
         if zeroize {
-            assert_eq!(during.dirty, 0, "{}: {during:?}", profile.name());
+            assert_eq!(
+                (during.dirty, during.kept_dirty),
+                (0, 0),
+                "{}: {during:?}",
+                profile.name()
+            );
         } else {
-            assert!(during.dirty > 1, "{}: {during:?}", profile.name());
+            assert!(
+                during.dirty + during.kept_dirty > 1,
+                "{}: {during:?}",
+                profile.name()
+            );
         }
         let blocks = [
             vc.u.as_ptr() as usize,
@@ -357,37 +418,44 @@ fn the_vole_commitment_frees_no_secret() {
     }
 }
 
-/// One proof of `st` for `w` under each profile, watched: with the feature `zeroize`, of what
-/// `prove` frees on any thread, two blocks hold data, the buffers of public values that it does
-/// not wipe, the statement's encoding and the leaf commitments of the vector commitment (`L`
-/// commitments of 48 bytes), and without it more do. The proof, which it returns, is not freed.
+/// One proof of `st` for `w` under each profile, watched: with the feature `zeroize`, nothing
+/// that `prove` frees on any thread holds data, and of what it keeps for the next proof, two
+/// buffers do, the leaf commitments of the vector commitment (`L` commitments of 48 bytes) and the
+/// statement's encoding: the buffers of public values that it does not wipe. Without it more do.
+/// The proof, which it returns, is not freed.
 fn proofs_of<S: Statement>(name: &str, st: &S, w: &[u8]) {
-    // the encoding, made as `prove` makes it, in a vector of its own
+    // the encoding, for its length
     let mut encoding = Vec::new();
     st.write_public(&mut encoding);
     let mut rng = ShakeRng::new(name);
     for profile in Profile::<L128>::ALL {
-        let mut public = [encoding.capacity(), profile.leaves() * 48];
-        public.sort_unstable();
         let mut proof = None;
         let freed = watch(|| proof = Some(voleith::prove(&profile, st, w, b"wipe", &mut rng)));
         let proof = proof.expect("run").expect("a proof");
         assert!(
-            freed.blocks > 0,
-            "{name}, {}: nothing freed",
+            freed.blocks > 0 && freed.kept > 0,
+            "{name}, {}: nothing freed or kept",
             profile.name()
         );
         if cfg!(feature = "zeroize") {
-            let mut dirty = [freed.dirty_sizes[0], freed.dirty_sizes[1]];
-            dirty.sort_unstable();
+            let [coms, kept_encoding, ..] = freed.kept_dirty_sizes;
             assert_eq!(
-                (freed.dirty, dirty),
-                (2, public),
+                (freed.dirty, freed.kept_dirty, coms, kept_encoding.0),
+                (0, 2, ("[u8; 48]", profile.leaves() * 48), "encoding"),
+                "{name}, {}: {freed:?}",
+                profile.name()
+            );
+            assert!(
+                kept_encoding.1 >= encoding.len(),
                 "{name}, {}: {freed:?}",
                 profile.name()
             );
         } else {
-            assert!(freed.dirty > 2, "{name}, {}: {freed:?}", profile.name());
+            assert!(
+                freed.dirty + freed.kept_dirty > 2,
+                "{name}, {}: {freed:?}",
+                profile.name()
+            );
         }
         drop(proof);
     }

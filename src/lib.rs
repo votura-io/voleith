@@ -15,6 +15,8 @@
 //! * The prover keeps the witness out of its branches and memory addresses, and wipes its secrets
 //!   when they are dropped (feature `zeroize`).
 //! * With the feature `parallel`, proofs and verifications run on rayon's threads.
+//! * A proof keeps its large buffers for the next one, a few MB, wiped where they held secrets:
+//!   [`release_buffers`] frees them.
 //!
 //! Version 0.3, not audited. The design, a specification of the proofs, the tests, the
 //! side-channel checks and the measurements are described in the
@@ -84,6 +86,8 @@ pub mod bavc;
 pub mod cs;
 pub mod field;
 pub mod gadgets;
+#[doc(hidden)]
+pub mod keep;
 pub mod level;
 #[doc(hidden)]
 pub mod oracle;
@@ -101,6 +105,7 @@ pub mod vole;
 pub use crate::{
     cs::{Challenge, Eval, Lanes, Statement, Val, Vals},
     field::{Field, Gf128},
+    keep::release_buffers,
     level::{L128, Level},
     profile::Profile,
     proof::{Error, Shape, prove, verify},

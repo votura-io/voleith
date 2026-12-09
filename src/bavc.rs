@@ -7,6 +7,7 @@ use core::ops::Range;
 
 use crate::{
     aes::{self, Backend},
+    keep::Buf,
     level::L128,
     oracle::{Hasher, Oracle},
     par,
@@ -20,10 +21,13 @@ pub type Seed = [u8; SEED_BYTES];
 /// A leaf commitment ($`3\lambda`$ bits).
 pub type LeafCommitment = [u8; 3 * LAMBDA_BYTES];
 
-/// What the prover keeps to open: every node key and every leaf commitment.
+/// What the prover keeps to open: every node key and every leaf commitment, in buffers that the
+/// process keeps (`keep`). The keys are secret, wiped when they go back. The leaf commitments,
+/// public, a megabyte under the small profile, are not wiped: the verifier recomputes all of them
+/// but the hidden ones, which the proof carries.
 pub struct Decommitment {
-    keys: Vec<Seed>,
-    coms: Vec<LeafCommitment>,
+    keys: Buf<Seed>,
+    coms: Buf<LeafCommitment>,
 }
 
 impl Decommitment {
@@ -34,22 +38,6 @@ impl Decommitment {
     }
 }
 
-impl Drop for Decommitment {
-    /// Wipes the node keys, which are secret. The leaf commitments, public, a megabyte under the
-    /// small profile, are not: they are the one buffer of a proof's own that it frees with data in
-    /// it (`tests/wipe.rs`), as the verifier recomputes all of them but the hidden ones, which the
-    /// proof carries.
-    fn drop(&mut self) {
-        use zeroize::Zeroize;
-        if !cfg!(feature = "zeroize") {
-            return;
-        }
-        for key in &mut self.keys {
-            key.zeroize();
-        }
-    }
-}
-
 /// The result of a commitment: `com` ($`2\lambda`$ bits), the decommitment and the leaf seeds
 /// in the order of the instances.
 pub struct Commitment {
@@ -57,8 +45,8 @@ pub struct Commitment {
     pub com: [u8; 2 * LAMBDA_BYTES],
     /// What the opening needs.
     pub decom: Decommitment,
-    /// The seeds of the leaves, instance by instance.
-    pub seeds: Vec<Seed>,
+    /// The seeds of the leaves, instance by instance: secret, wiped when they go back.
+    pub seeds: Buf<Seed>,
 }
 
 /// An opening: the commitments of the hidden leaves and the revealed nodes, in the order of the
@@ -160,9 +148,9 @@ fn expand_nodes(
 
 /// The keys of the $`2L - 1`$ nodes: `keys[0] = r`, and node $`\alpha`$ expands with the tweak
 /// $`\alpha`$ into its children $`2\alpha + 1`$ and $`2\alpha + 2`$.
-fn construct_keys(profile: &Profile<L128>, r: &Seed, iv: &Iv) -> Vec<Seed> {
+fn construct_keys(profile: &Profile<L128>, r: &Seed, iv: &Iv) -> Buf<Seed> {
     let l = profile.leaves();
-    let mut keys = vec![[0u8; SEED_BYTES]; 2 * l - 1];
+    let mut keys = Buf::zeroed(2 * l - 1, true);
     keys[0] = *r;
     for level in levels(l) {
         expand_level(par::Data::Secret, &mut keys, iv, level, &|_| true);
@@ -197,8 +185,8 @@ pub fn commit(profile: &Profile<L128>, r: &Seed, iv: &Iv) -> Commitment {
     // vectors have their length, so that the secrets move nowhere else), and H1 of each
     // instance's commitments, on the stack, so that the commitment frees no other block
     // (`tests/wipe.rs`)
-    let mut seeds = vec![[0u8; SEED_BYTES]; l];
-    let mut coms = vec![[0u8; 3 * LAMBDA_BYTES]; l];
+    let mut seeds = Buf::zeroed(l, true);
+    let mut coms = Buf::zeroed(l, false);
     let mut hashes = [[0u8; 2 * LAMBDA_BYTES]; MAX_TAU];
     {
         // the instances of k bits, then those of k - 1 bits
@@ -350,10 +338,10 @@ pub fn open<'a>(
     i_delta: &[usize],
 ) -> Option<Opening<'a>> {
     let l = profile.leaves();
-    let mut marked = vec![false; 2 * l - 1];
+    // public, and wiped as cheaply when it goes back
+    let mut marked = Buf::zeroed(2 * l - 1, true);
     let n_h = mark(profile, &mut marked, i_delta);
     if n_h + 1 > 2 * profile.tau() + profile.t_open() {
-        crate::wipe_public(&mut marked);
         return None;
     }
     // an opening that fits reveals at most T_open nodes: room for them all at once, so that the
@@ -368,7 +356,6 @@ pub fn open<'a>(
         .enumerate()
         .map(|(i, &d)| &decom.coms[profile.leaf_offset(i) + d])
         .collect();
-    crate::wipe_public(&mut marked);
     Some(Opening { coms, nodes })
 }
 
@@ -381,18 +368,19 @@ pub fn reconstruct(
     nodes: &[Seed],
     i_delta: &[usize],
     iv: &Iv,
-) -> Option<([u8; 2 * LAMBDA_BYTES], Vec<Seed>)> {
+) -> Option<([u8; 2 * LAMBDA_BYTES], Buf<Seed>)> {
     let (l, tau, tau1) = (profile.leaves(), profile.tau(), profile.tau1());
     assert!(tau <= MAX_TAU);
     // one hidden leaf, and so one commitment, per instance
     if coms.len() != tau || i_delta.len() != tau {
         return None;
     }
-    let mut marked = vec![false; 2 * l - 1];
+    // the verifier's buffers, public, are not wiped
+    let mut marked = Buf::zeroed(2 * l - 1, false);
     for (i, &d) in i_delta.iter().enumerate() {
         marked[profile.pos_in_tree(i, d)] = true;
     }
-    let mut keys = vec![[0u8; SEED_BYTES]; 2 * l - 1];
+    let mut keys = Buf::zeroed(2 * l - 1, false);
     let mut next_node = nodes.iter();
     for i in (0..l - 1).rev() {
         let (left, right) = (marked[2 * i + 1], marked[2 * i + 2]);
@@ -413,7 +401,7 @@ pub fn reconstruct(
     let uhash = uhash_keys(profile, iv);
     // the seeds of the leaves of each instance but its hidden one, and H1 of each instance's
     // commitments
-    let mut seeds = vec![[0u8; SEED_BYTES]; l - tau];
+    let mut seeds = Buf::zeroed(l - tau, false);
     let mut hashes = [[0u8; 2 * LAMBDA_BYTES]; MAX_TAU];
     {
         let leaves = Known {
@@ -466,7 +454,12 @@ impl Known<'_> {
         // each instance's leaves in order, the first 16 bytes and the commitment of each, in
         // buffers of a group's four instances: made once for all the groups without the feature
         // `parallel`, as 0.2.1 did, and once per group, a task, with it
-        let buffers = || (vec![[0u8; 16]; 4 * n], vec![[0u8; 3 * LAMBDA_BYTES]; 4 * n]);
+        let buffers = || {
+            (
+                Buf::<[u8; 16]>::zeroed(4 * n, false),
+                Buf::<LeafCommitment>::zeroed(4 * n, false),
+            )
+        };
         par::for_each_chunk2_init(
             par::Data::Public,
             seeds,

@@ -15,6 +15,7 @@ use uov::PublicKey;
 use crate::{
     cs::{Eval, Kernel, Lanes, Val},
     field::Field,
+    keep::Buf,
 };
 
 /// $`P^* = \sum_e \gamma_e P_e`$ over the upper triangle, row by row (entry $`(j, k)`$,
@@ -22,34 +23,31 @@ use crate::{
 pub fn combine<F: Field>(pk: &PublicKey, gamma: &[F]) -> Vec<F> {
     let (n, m) = (pk.params().n(), pk.params().m());
     assert_eq!(gamma.len(), m, "one coefficient per equation");
-    // γ_e · emb(v) for every byte v: the products of the 8 basis elements, then subset sums
-    let mut tables: Vec<[F; 256]> = gamma
-        .iter()
-        .map(|&g| {
-            let mut basis = [g; 8];
-            for (b, alpha) in F::ALPHA.iter().enumerate() {
-                basis[b + 1] = g * *alpha;
-            }
-            let mut t = [F::ZERO; 256];
-            for v in 1..256usize {
-                let low = v.trailing_zeros() as usize;
-                t[v] = t[v & (v - 1)] + basis[low];
-            }
-            t
-        })
-        .collect();
+    // γ_e · emb(v) for every byte v: the products of the 8 basis elements, then subset sums. A
+    // table of 256 elements per equation, 180 KB at λ = 128 for UOV's parameters Ip, in a buffer
+    // that the process keeps (`keep`): public, as γ and the key are, and wiped all the same when it
+    // goes back (`tests/wipe.rs`)
+    let mut tables = Buf::<F>::zeroed(256 * m, true);
+    for (t, &g) in tables.as_chunks_mut::<256>().0.iter_mut().zip(gamma) {
+        let mut basis = [g; 8];
+        for (b, alpha) in F::ALPHA.iter().enumerate() {
+            basis[b + 1] = g * *alpha;
+        }
+        for v in 1..256usize {
+            let low = v.trailing_zeros() as usize;
+            t[v] = t[v & (v - 1)] + basis[low];
+        }
+    }
     let mut out = Vec::with_capacity(n * (n + 1) / 2);
     for j in 0..n {
         for entry in pk.row(j).chunks_exact(m) {
             let mut acc = F::ZERO;
-            for (table, &c) in tables.iter().zip(entry) {
+            for (table, &c) in tables.as_chunks::<256>().0.iter().zip(entry) {
                 acc += table[c as usize];
             }
             out.push(acc);
         }
     }
-    // public, as γ and the key are, and wiped all the same (`tests/wipe.rs`)
-    crate::wipe_public(&mut tables);
     out
 }
 
