@@ -3,7 +3,7 @@
 All notable changes to this crate are listed here. The crate follows [semantic
 versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
-## [Unreleased]
+## [0.2.2] - 2026-12-09
 
 Proofs are those of 0.2.1 and the versions before it byte for byte, with or without the new
 feature, pinned by `tests/pinned_proofs.rs`. The API of 0.2.1 holds, with additions.
