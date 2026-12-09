@@ -166,7 +166,7 @@ all. A buffer of secrets is wiped as it goes back, its whole allocation, and a b
 when a proof takes it again. A buffer that leaves them for the allocator, given up for a larger one
 or freed by `voleith::release_buffers()`, is wiped first, public values too.
 
-After a proof, `prove` overwrites 16 KiB of stack below its frame, 1.7 times what a proof of the
+After a proof, `prove` overwrites 16 KiB of stack below its frame, 1.6 times what a proof of the
 test statements uses. Round keys that the AES kernels make as they go may stay there otherwise.
 Your statement's constraint code runs inside the proof and counts toward that depth. With the
 feature `parallel`, each task of a proof does the same on the thread that ran it: it runs in a
@@ -198,8 +198,8 @@ How the wiping is checked:
   inspects the blocks that rayon's threads free as well, with the same result: the tasks of a
   proof are rayon's jobs on the stack, and a thread outside the pool waits on a latch that rayon
   keeps for it, so that they allocate nothing of their own.
-* `examples/stack_depth.rs` measures the stack that a proof uses: at most 9,784 bytes on x86-64
-  Linux, 8,920 on AArch64 Linux and 8,288 on AArch64 macOS (CI, 2026-12-09). With the feature
+* `examples/stack_depth.rs` measures the stack that a proof uses: at most 10,152 bytes on x86-64
+  Linux, 8,776 on AArch64 Linux and 8,328 on AArch64 macOS (CI, 2026-12-09). With the feature
   `parallel` the proof runs as a task on a thread of the pool, and the calling thread uses at most
   3,960 bytes (an Apple M4). It also checks that nothing is left in the 16 KiB that `prove`
   overwrites. CI runs it on x86-64 and arm64 Linux and on macOS. It does not measure the tasks on

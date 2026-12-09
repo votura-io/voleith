@@ -87,6 +87,9 @@ Proofs are those of 0.2.2 and the versions before it byte for byte, pinned by
 - The plain check and the verifier's passes reuse their vectors of values from a pool, as the
   prover's passes do. The plain check wiped each vector as it came back, and its pool wipes them
   once when it ends. The verifier's values are public, and its pool wipes nothing.
+- A proof uses at most 10,152 bytes of stack on x86-64 Linux (0.2.2: 9,576), 8,776 on AArch64 Linux
+  and 8,328 on AArch64 macOS (0.2.2: 8,064), in CI (`examples/stack_depth.rs`), within the 16 KiB
+  that `prove` overwrites after it.
 - Time, against 0.2.2 in the same runs, one thread (`docs/performance.md`): on an Apple M4, proofs
   take 0.97 to 1.02 times the time, verifications 0.93 to 1.01 (24 runs), and the statements with
   their own products 0.90 to 1.00 (16 runs). On an AMD EPYC (Zen 3) with glibc's allocator as it

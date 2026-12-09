@@ -684,9 +684,9 @@ pub(crate) fn prove_128<S: Statement, R: CryptoRng + ?Sized>(
 
 /// The bytes of stack that [`prove`] overwrites after the proof: the round keys that the AES
 /// kernels of the tree and of the leaves made as they went, and the other copies of secrets that
-/// the prover's frames held (`side_channel_toolkit::wipe::wipe_stack`). 1.7 times what a proof of
-/// the statements of the tests uses in an optimized build: at most 9,784 bytes on x86-64 Linux,
-/// 8,920 on AArch64 Linux and 8,288 on AArch64 macOS, measured on 2026-12-09 for 0.3.0 by
+/// the prover's frames held (`side_channel_toolkit::wipe::wipe_stack`). 1.6 times what a proof of
+/// the statements of the tests uses in an optimized build: at most 10,152 bytes on x86-64 Linux,
+/// 8,776 on AArch64 Linux and 8,328 on AArch64 macOS, measured on 2026-12-09 for 0.3.0 by
 /// `examples/stack_depth.rs` in CI, which also checks that no byte with data is left in the wiped
 /// area after a proof. The code of a statement's constraints runs inside the proof and counts
 /// toward it. A larger wipe would only cost stack, which a thread that proves then needs. With the
