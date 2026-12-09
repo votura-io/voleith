@@ -112,7 +112,7 @@ the building blocks and the method are in [docs/performance.md](docs/performance
 | `zeroize` | on | Wipes the secrets of a proof when they are dropped, and the stack after a proof. |
 | `constant-time` | off | Sets Arm's DIT (data-independent timing) around a proof, and turns on the timing measures of quadric-uov that cost time. voleith's own constant-time code needs no feature. |
 | `ctgrind` | off | Valgrind's client requests, for the constant-time test `tests/ctgrind.rs`. |
-| `parallel` | off | Proves and verifies on rayon's threads: the VOLE commitment, the VOLE check, the transposition and the prover's passes over the constraints run as tasks, beside the statement's own work. Each task wipes the stack it used, and with `constant-time` the threads keep DIT set. The proofs are the same. |
+| `parallel` | off | Proves and verifies on rayon's threads while the calling thread waits: the VOLE commitment, the VOLE check, the transposition and the prover's passes over the constraints run as tasks, beside the statement's own work. Each task wipes the stack it used, and with `constant-time` the threads keep DIT set. The proofs are the same. |
 
 `zeroize` and `constant-time` are passed on to quadric-uov.
 
@@ -126,8 +126,7 @@ the building blocks and the method are in [docs/performance.md](docs/performance
 The instructions are detected at run time, unless the target guarantees them, as Apple's targets
 do. `voleith::backends()` names the code in use, and `--cfg voleith_portable`
 selects the portable code everywhere. With the same randomness, every backend gives the same
-proof. voleith runs on the calling thread, or with the feature `parallel` on rayon's threads as
-well.
+proof. voleith runs on the calling thread, or with the feature `parallel` on rayon's threads.
 
 ## Security
 

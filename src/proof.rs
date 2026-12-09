@@ -640,10 +640,11 @@ fn interpolate(z: &[Gf128]) -> Vec<Gf128> {
 /// `voleith::rand_core`), such as `rand::rng()`, or the operating system's generator in
 /// `rand_core::UnwrapErr`. The same 32 bytes give the same proof.
 ///
-/// With the feature `parallel`, the VOLE commitment, the VOLE check, the transposition and the
-/// passes of the constraints run as tasks on rayon's threads, beside the statement's own work on
-/// the calling thread. Each task wipes the stack it used, and with `constant-time` they run on
-/// side-channel-toolkit's pool, whose threads keep DIT set. The proof is the same.
+/// With the feature `parallel`, the proof runs as a task on rayon's threads while the calling
+/// thread waits, and its parts as tasks within it: the VOLE commitment, the VOLE check, the
+/// transposition and the passes of the constraints, beside the statement's own work. Each task
+/// wipes the stack it used, and with `constant-time` they run on side-channel-toolkit's pool,
+/// whose threads keep DIT set, otherwise in the caller's pool. The proof is the same.
 ///
 /// # Errors
 /// [`Error::WitnessLength`], [`Error::UnsupportedStatement`],
@@ -716,23 +717,43 @@ fn prove_inner<S: Statement, R: CryptoRng + ?Sized, T: Passes<S>>(
     rng: &mut R,
     check: bool,
 ) -> Result<Vec<u8>, Error> {
-    // the whole proof runs on the witness: with DIT set where the processor has it
-    #[cfg(feature = "constant-time")]
-    let _dit = side_channel_toolkit::dit::DitGuard::new();
     let shape = Shape::new(*profile, statement.witness_bits(), statement.degree())?;
-    let (ell, d) = (shape.witness_bits, shape.degree);
+    let ell = shape.witness_bits;
     if witness.len() != ell / 8 {
         return Err(Error::WitnessLength {
             expected: ell / 8,
             actual: witness.len(),
         });
     }
+    // the randomness from the caller's generator, on the calling thread, then the proof, which
+    // with the feature `parallel` runs as one task of the pool, so that each of its parts enters
+    // the pool from a thread of the pool (`par::whole`)
+    let mut rho = Secret::new([0u8; 32]);
+    rng.fill_bytes(rho.as_mut());
+    par::whole(par::Data::Secret, || {
+        prove_body::<S, T>(profile, statement, witness, ctx, &shape, &rho, check)
+    })
+}
+
+/// The proof of [`prove_inner`] once its checks have passed and `rho` is drawn.
+#[inline(never)]
+fn prove_body<S: Statement, T: Passes<S>>(
+    profile: &Profile<L128>,
+    statement: &S,
+    witness: &[u8],
+    ctx: &[u8],
+    shape: &Shape<L128>,
+    rho: &Secret<[u8; 32]>,
+    check: bool,
+) -> Result<Vec<u8>, Error> {
+    // the whole proof runs on the witness: with DIT set where the processor has it
+    #[cfg(feature = "constant-time")]
+    let _dit = side_channel_toolkit::dit::DitGuard::new();
+    let (ell, d) = (shape.witness_bits, shape.degree);
     let mut trace = Trace::new("prove");
     let lhat = shape.lhat_bytes();
     let mut proof = vec![0u8; shape.proof_bytes()];
     let public = public_of(statement);
-    let mut rho = Secret::new([0u8; 32]);
-    rng.fill_bytes(rho.as_mut());
 
     // 1. µ, the root seed and the IV, and 2. the VOLE commitment, as a task beside the plain
     // evaluation, which refuses a witness that violates a constraint. It also finds whether the
@@ -741,7 +762,7 @@ fn prove_inner<S: Statement, R: CryptoRng + ?Sized, T: Passes<S>>(
     // first, and a witness that violates a constraint commits nothing.
     let mut committed = None;
     let mut commit = || {
-        let mu = hash_mu(&shape, &public, ctx);
+        let mu = hash_mu(shape, &public, ctx);
         let mut h3 = Hasher::new(Oracle::H3);
         h3.update(witness);
         h3.update(&mu);
@@ -1010,8 +1031,22 @@ pub fn verify<L: Level, S: Statement>(
     L::verify(profile, statement, ctx, proof)
 }
 
-/// [`verify`] at $`\lambda = 128`$ ([`Level::verify`]).
+/// [`verify`] at $`\lambda = 128`$ ([`Level::verify`]): with the feature `parallel`, as one task of
+/// the pool, so that each of its parts enters the pool from a thread of the pool (`par::whole`).
 pub(crate) fn verify_128<S: Statement>(
+    profile: &Profile<L128>,
+    statement: &S,
+    ctx: &[u8],
+    proof: &[u8],
+) -> Result<(), Error> {
+    par::whole(par::Data::Public, || {
+        verify_body(profile, statement, ctx, proof)
+    })
+}
+
+/// The verification of [`verify_128`].
+#[inline(never)]
+fn verify_body<S: Statement>(
     profile: &Profile<L128>,
     statement: &S,
     ctx: &[u8],

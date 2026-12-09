@@ -549,7 +549,8 @@ pub trait Statement: Sync {
     fn write_public(&self, out: &mut Vec<u8>);
 
     /// What the constraints need from `chall2`, which the prover receives after it has committed
-    /// to the witness.
+    /// to the witness. It must depend on the statement and `chall2` alone: the prover and the
+    /// verifier each call it, and must get the same values.
     fn prepare<L: Level>(&self, chall2: &Challenge<L>) -> Self::Prepared<L>;
 
     /// Emits the constraints. The vectors of values that it takes from `e` or receives from the

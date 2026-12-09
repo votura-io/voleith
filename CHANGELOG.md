@@ -63,9 +63,12 @@ Proofs are those of 0.2.2 and the versions before it byte for byte, pinned by
   tree, the decoded challenges of grinding, which it now decodes into one buffer, the masked
   coefficients, the basis polynomials of the interpolation, which it now builds in one buffer, and
   the tables of the UOV gadget's `combine`.
-- With the feature `parallel`, the tasks of a proof are rayon's jobs on the stack (`rayon::join`),
-  rather than a scope's jobs on the heap: a proof allocates nothing for its tasks, and the
-  statement's work runs on the pool's threads.
+- With the feature `parallel`, a proof and a verification run as one task of the pool while the
+  calling thread waits, so that each of their parts enters the pool from a thread of the pool
+  rather than wake one from outside, and their tasks are rayon's jobs on the stack (`rayon::join`)
+  rather than a scope's jobs on the heap: a proof allocates nothing for its tasks. In 0.2.2 the
+  calling thread worked beside the pool, the statement's work on it, so that a pool of one thread
+  ran two.
 - The plain check and the verifier's passes reuse their vectors of values from a pool, as the
   prover's passes do. The plain check wiped each vector as it came back, and its pool wipes them
   once when it ends. The verifier's values are public, and its pool wipes nothing.

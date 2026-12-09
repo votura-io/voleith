@@ -9,10 +9,13 @@
 //! thread. The verifier's tasks, on public data, do not ([`Data`]). A task writes its results in
 //! place rather than returning them, so that no secret passes through rayon's own frames.
 //!
-//! The statement's own work (the plain check, the preparation) runs as a task too, beside one of
-//! the proof's own ([`beside`]): a statement is `Sync`, and its prepared values `Send` and `Sync`.
-//! The tasks are rayon's jobs on the stack, and a thread outside the pool waits on the latch that
-//! rayon keeps for it, so that the tasks of a proof allocate nothing (`tests/wipe.rs`).
+//! A whole proof or verification runs as one task of the pool ([`whole`]), while the calling
+//! thread waits, so that each of its parts enters the pool from a thread of the pool rather than
+//! wake one from outside. The statement's own work (the plain check, the preparation) runs as a
+//! task too, beside one of the proof's own ([`beside`]): a statement is `Sync`, and its prepared
+//! values `Send` and `Sync`. The tasks are rayon's jobs on the stack, and a thread outside the
+//! pool waits on the latch that rayon keeps for it, so that the tasks of a proof allocate nothing
+//! (`tests/wipe.rs`).
 
 /// The bytes of stack that a task overwrites when it is done: those that a proof overwrites
 /// (`proof::PROVER_STACK_WIPE`), as a task is a part of a proof.
@@ -224,6 +227,29 @@ pub(crate) fn beside<R: Send>(
         let r = here();
         work();
         r
+    }
+}
+
+/// `f()` as one task of the proof's pool, which waits for it: a whole proof or verification, so
+/// that each of its parts enters the pool from a thread of the pool, rather than wake a thread of
+/// it from outside each time. From a thread outside the pool, rayon runs it on one of its own and
+/// the calling thread waits on the latch that rayon keeps for it. Without the feature `parallel`,
+/// `f()`.
+#[inline]
+pub(crate) fn whole<R: Send>(kind: Data, f: impl FnOnce() -> R + Send) -> R {
+    #[cfg(all(feature = "parallel", feature = "constant-time"))]
+    {
+        side_channel_toolkit::dit::pool().install(|| task(kind, f))
+    }
+    #[cfg(all(feature = "parallel", not(feature = "constant-time")))]
+    {
+        // a join with nothing beside it: in the caller's pool, the global one from outside
+        rayon::join(|| task(kind, f), || ()).0
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        let _ = kind;
+        f()
     }
 }
 

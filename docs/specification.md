@@ -495,9 +495,9 @@ coefficients.
 * A constraint of degree above d: the plain check of `prove` panics on it, and `verify` checks
   the degree only in debug builds. A statement must not emit one, and this page does not specify
   what verifying with such a statement gives.
-* The prover and the verifier must get the same values from `prepare` for the same chall2.
-  `Statement` does not state it, but the protocol needs `prepare` to be a function of the
-  statement and chall2 alone.
+* The prover and the verifier must get the same values from `prepare` for the same chall2:
+  `Statement::prepare` must be a function of the statement and chall2 alone, as its documentation
+  states. voleith cannot check it.
 * Beyond the six changes listed in [Differences from FAEST](#differences-from-faest), the code
   does not compare its transcript with FAEST field by field, such as the input of H3
   (w ‖ µ ‖ ρ, with 32 bytes of ρ) or the order of the fields of a proof, and neither does this

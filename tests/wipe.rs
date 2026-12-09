@@ -68,6 +68,8 @@ enum Block {
 static EVERY_THREAD: AtomicBool = AtomicBool::new(false);
 static OTHERS: AtomicUsize = AtomicUsize::new(0);
 static OTHERS_DIRTY: AtomicUsize = AtomicUsize::new(0);
+/// The sizes of the first dirty blocks that rayon's threads free.
+static OTHERS_SIZES: [AtomicUsize; 8] = [const { AtomicUsize::new(0) }; 8];
 static TURNS: Mutex<()> = Mutex::new(());
 
 thread_local! {
@@ -99,7 +101,10 @@ unsafe impl GlobalAlloc for Inspect {
             let bytes = unsafe { core::slice::from_raw_parts(ptr, layout.size()) };
             OTHERS.fetch_add(1, Relaxed);
             if bytes.iter().any(|&b| b != 0) {
-                OTHERS_DIRTY.fetch_add(1, Relaxed);
+                let i = OTHERS_DIRTY.fetch_add(1, Relaxed);
+                if let Some(size) = OTHERS_SIZES.get(i) {
+                    size.store(layout.size(), Relaxed);
+                }
             }
         }
         if this_thread {
@@ -152,6 +157,9 @@ fn watch(f: impl FnOnce()) -> Freed {
     let every = cfg!(feature = "parallel");
     OTHERS.store(0, Relaxed);
     OTHERS_DIRTY.store(0, Relaxed);
+    for size in &OTHERS_SIZES {
+        size.store(0, Relaxed);
+    }
     FREED.set(NOTHING);
     EVERY_THREAD.store(every, Relaxed);
     WATCHING.set(true);
@@ -159,8 +167,15 @@ fn watch(f: impl FnOnce()) -> Freed {
     WATCHING.set(false);
     EVERY_THREAD.store(false, Relaxed);
     let mut freed = FREED.get();
+    // the dirty blocks of rayon's threads after those of this one
+    let others = OTHERS_DIRTY.load(Relaxed);
+    for (k, size) in OTHERS_SIZES.iter().take(others).enumerate() {
+        if let Some(slot) = freed.dirty_sizes.get_mut(freed.dirty + k) {
+            *slot = size.load(Relaxed);
+        }
+    }
     freed.blocks += OTHERS.load(Relaxed);
-    freed.dirty += OTHERS_DIRTY.load(Relaxed);
+    freed.dirty += others;
     freed
 }
 
