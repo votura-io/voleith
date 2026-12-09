@@ -92,9 +92,9 @@ Proofs are those of 0.2.2 and the versions before it byte for byte, pinned by
   that `prove` overwrites after it.
 - Time, against 0.2.2 in the same runs, one thread (`docs/performance.md`): on an Apple M4, proofs
   take 0.97 to 1.02 times the time, verifications 0.93 to 1.01 (24 runs), and the statements with
-  their own products 0.90 to 1.00 (16 runs). On an AMD EPYC (Zen 3) with glibc's allocator as it
+  their own products 0.90 to 0.94 (16 runs). On an AMD EPYC (Zen 3) with glibc's allocator as it
   comes, proofs take 0.98 to 1.02 times the time, verifications 0.97 to 1.01, and the statements
-  with their own products 0.84 to 1.02. Without the kept buffers, in the same runs, proofs under the
+  with their own products 0.84 to 1.00. Without the kept buffers, in the same runs, proofs under the
   small profile took 1.09 to 1.13 times the time of 0.2.2 and the products of degree 16 1.14 and
   1.19: glibc gave the top of its heap back after a proof, and the next faulted its megabytes in
   again, which small blocks of 0.2.2's interpolation happened to prevent.
