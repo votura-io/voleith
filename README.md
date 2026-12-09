@@ -90,16 +90,16 @@ context string: the proof verifies only with the same context.
 The security level is a parameter of the profile: `L128`, the 128-bit level, in this version, with
 the VOLE parameters of FAEST-128s and FAEST-128f in its two profiles, `Profile::<L128>::SMALL` for
 shorter proofs and `Profile::<L128>::FAST` for faster ones. Measured on an Apple M4 with one
-thread, the median of 12 runs of voleith 0.2.2 (small / fast):
+thread, the median of 24 runs of voleith 0.3.0 (small / fast):
 
 | statement | proof | prove | verify |
 |---|---|---|---|
-| SHAKE256 preimage, degree 16 | 14.3 / 20.1 kB | 5.60 / 2.68 ms | 3.29 / 0.68 ms |
-| UOV signature on a secret message, degree 16 | 15.7 / 22.2 kB | 6.69 / 3.41 ms | 3.92 / 1.15 ms |
-| SHAKE256 preimage, degree 2 | 53.6 / 77.3 kB | 10.8 / 2.51 ms | 10.1 / 1.99 ms |
+| SHAKE256 preimage, degree 16 | 14.3 / 20.1 kB | 5.69 / 2.70 ms | 3.25 / 0.68 ms |
+| UOV signature on a secret message, degree 16 | 15.7 / 22.2 kB | 6.70 / 3.45 ms | 3.89 / 1.16 ms |
+| SHAKE256 preimage, degree 2 | 53.6 / 77.3 kB | 10.9 / 2.52 ms | 10.0 / 2.01 ms |
 
-With the feature `parallel` and 4 threads, the `prove_parallel` of 0.2.2, which `prove` is now,
-proves the first two in 2.35 / 0.92 ms and 2.91 / 1.36 ms.
+With the feature `parallel` and 4 threads, `prove` proves the first two in 2.2 to 2.5 / 0.9 to
+1.1 ms and 2.8 to 3.3 / 1.3 to 1.8 ms, the range of two runs on a desktop in use.
 
 At degree 16 the SHAKE256 gadget commits 4 intermediate states of the permutation, at degree 2
 all 23 of them, so degree 16 gives proofs about 3.8 times smaller. Results on an AMD EPYC server,

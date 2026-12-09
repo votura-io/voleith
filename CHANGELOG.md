@@ -72,6 +72,18 @@ Proofs are those of 0.2.2 and the versions before it byte for byte, pinned by
 - The plain check and the verifier's passes reuse their vectors of values from a pool, as the
   prover's passes do. The plain check wiped each vector as it came back, and its pool wipes them
   once when it ends. The verifier's values are public, and its pool wipes nothing.
+- Time, against 0.2.2 in the same runs, one thread: on an Apple M4, proofs take 0.99 to 1.01 times
+  the time and verifications 0.98 to 1.02 (24 runs). On an AMD EPYC (Zen 3) with glibc's allocator
+  as it comes, verifications take 1.00 to 1.01 times the time and proofs under the fast profile
+  1.01 to 1.02, but proofs under the small profile 1.09 to 1.12 and the statement of products of
+  degree 16 of the benchmarks 1.14 (prove) and 1.20 (verify): glibc gives the top of its heap back
+  after a proof, and the next faults its megabytes in again, which small blocks of 0.2.2's
+  interpolation happened to prevent. With the heap kept between proofs (`MALLOC_TRIM_THRESHOLD_`
+  and `MALLOC_TOP_PAD_`), proofs take 1.00 to 1.02 times the time of 0.2.2 and verifications 0.99
+  to 1.01 (`docs/performance.md`).
+- With the feature `parallel` on the M4, against 0.2.2's `prove_parallel`: 0.92 to 1.13 times the
+  time with 4 threads across two runs on the desktop in use, and up to 1.11 with 1 thread, where
+  0.2.2's calling thread worked beside a pool of one.
 
 ## [0.2.2] - 2026-12-09
 

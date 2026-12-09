@@ -684,13 +684,14 @@ pub(crate) fn prove_128<S: Statement, R: CryptoRng + ?Sized>(
 /// The bytes of stack that [`prove`] overwrites after the proof: the round keys that the AES
 /// kernels of the tree and of the leaves made as they went, and the other copies of secrets that
 /// the prover's frames held (`side_channel_toolkit::wipe::wipe_stack`). 1.7 times what a proof of
-/// the statements of the tests uses in an optimized build: at most 9,576 bytes on x86-64 Linux
-/// (rustc 1.100.0) and 8,064 on AArch64 macOS (rustc 1.100.1), and with the feature `parallel`
-/// 9,528 and 9,152 on the calling thread, measured on 2026-12-08 for 0.2.2 by
-/// `examples/stack_depth.rs`, which also checks that no byte with data is left in the wiped area
-/// after a proof. The code of a statement's constraints runs inside the proof and counts toward it.
-/// A larger wipe would only cost stack, which a thread that proves then needs. Each task of the
-/// feature `parallel`, a part of a proof, overwrites as many bytes after it (`par`).
+/// the statements of the tests uses in an optimized build: at most 9,784 bytes on x86-64 Linux,
+/// 8,920 on AArch64 Linux and 8,288 on AArch64 macOS, measured on 2026-12-09 for 0.3.0 by
+/// `examples/stack_depth.rs` in CI, which also checks that no byte with data is left in the wiped
+/// area after a proof. The code of a statement's constraints runs inside the proof and counts
+/// toward it. A larger wipe would only cost stack, which a thread that proves then needs. With the
+/// feature `parallel` the proof runs as a task on a thread of the pool, and each task, a proof or a
+/// part of one, overwrites as many bytes after it (`par`): the calling thread then uses at most
+/// 3,960 bytes (an Apple M4).
 pub(crate) const PROVER_STACK_WIPE: usize = 16 * 1024;
 
 /// [`prove`] without the checks of the witness: a cheating prover, for the tests that a proof of

@@ -161,7 +161,7 @@ test statements uses. Round keys that the AES kernels make as they go may stay t
 Your statement's constraint code runs inside the proof and counts toward that depth. With the
 feature `parallel`, each task of a proof does the same on the thread that ran it: it runs in a
 frame of its own below one that overwrites 16 KiB under it when the task is done, as a task is a
-part of a proof.
+proof, which runs on a thread of the pool, or a part of one.
 `Layout::write_witness` writes the witness of the SHAKE256 gadget without a copy on the heap, and
 overwrites the stack after it too.
 
@@ -186,11 +186,12 @@ How the wiping is checked:
   inspects the blocks that rayon's threads free as well, with the same result: the tasks of a
   proof are rayon's jobs on the stack, and a thread outside the pool waits on a latch that rayon
   keeps for it, so that they allocate nothing of their own.
-* `examples/stack_depth.rs` measures the stack that a proof uses: at most 9,576 bytes on x86-64
-  Linux and 8,064 on AArch64 macOS (rustc 1.100, 2026-12-08), and with the feature `parallel`
-  9,528 and 9,152 on the calling thread. It also checks that nothing is left in the 16 KiB that
-  `prove` overwrites. CI runs it on x86-64 and arm64 Linux and on macOS. It does not measure the
-  tasks on rayon's threads, each a part of a proof that overwrites as many bytes.
+* `examples/stack_depth.rs` measures the stack that a proof uses: at most 9,784 bytes on x86-64
+  Linux, 8,920 on AArch64 Linux and 8,288 on AArch64 macOS (CI, 2026-12-09). With the feature
+  `parallel` the proof runs as a task on a thread of the pool, and the calling thread uses at most
+  3,960 bytes (an Apple M4). It also checks that nothing is left in the 16 KiB that `prove`
+  overwrites. CI runs it on x86-64 and arm64 Linux and on macOS. It does not measure the tasks on
+  rayon's threads, each a proof or a part of one that overwrites as many bytes.
 
 ## Limits
 
