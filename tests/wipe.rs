@@ -400,6 +400,20 @@ fn a_proof_frees_no_secret() {
         groups: 7,
     };
     let w = st.witness(&mut ShakeRng::new("wipe products"));
+    // what a process does once, before the proofs that are watched: the detection of the
+    // instructions, the start of rayon's pools, and the reading of `VOLEITH_TRACE`, which allocates
+    // the variable's name on Windows. Inside `watch`, whose result is ignored, so that its frees on
+    // rayon's threads fall in no other test's watch
+    let _ = watch(|| {
+        let proof = voleith::prove(
+            &Profile::<L128>::FAST,
+            &st,
+            &w,
+            b"warm-up",
+            &mut ShakeRng::new("warm-up"),
+        );
+        assert!(proof.is_ok(), "a proof");
+    });
     proofs_of("products", &st, &w);
     let st = ByteProducts { n: 20 };
     let w = st.witness(&mut ShakeRng::new("wipe byte products"));
