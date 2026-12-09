@@ -35,6 +35,10 @@ impl Decommitment {
 }
 
 impl Drop for Decommitment {
+    /// Wipes the node keys, which are secret. The leaf commitments, public, a megabyte under the
+    /// small profile, are not: they are the one buffer of a proof's own that it frees with data in
+    /// it (`tests/wipe.rs`), as the verifier recomputes all of them but the hidden ones, which the
+    /// proof carries.
     fn drop(&mut self) {
         use zeroize::Zeroize;
         if !cfg!(feature = "zeroize") {
@@ -188,7 +192,7 @@ pub fn commit(profile: &Profile<L128>, r: &Seed, iv: &Iv) -> Commitment {
     let (l, tau, tau1) = (profile.leaves(), profile.tau(), profile.tau1());
     assert!(tau <= MAX_TAU);
     let keys = construct_keys(profile, r, iv);
-    let uhash = uhash_keys(profile, iv);
+    let mut uhash = uhash_keys(profile, iv);
     // the seeds and the commitments of the leaves, instance by instance, written in place (the
     // vectors have their length, so that the secrets move nowhere else), and H1 of each
     // instance's commitments, on the stack, so that the commitment frees no other block
@@ -211,6 +215,7 @@ pub fn commit(profile: &Profile<L128>, r: &Seed, iv: &Iv) -> Commitment {
             || run(tau1, seeds1, coms1, hashes1),
         );
     }
+    crate::wipe_public(&mut uhash);
     let mut com_hasher = Hasher::new(Oracle::H1);
     for h in &hashes[..tau] {
         com_hasher.update(h);
@@ -348,20 +353,22 @@ pub fn open<'a>(
     let mut marked = vec![false; 2 * l - 1];
     let n_h = mark(profile, &mut marked, i_delta);
     if n_h + 1 > 2 * profile.tau() + profile.t_open() {
+        crate::wipe_public(&mut marked);
         return None;
     }
-    let nodes = (0..l - 1)
-        .rev()
-        .filter_map(|i| {
-            let (left, right) = (marked[2 * i + 1], marked[2 * i + 2]);
-            (left ^ right).then(|| &decom.keys[2 * i + 1 + usize::from(left)])
-        })
-        .collect();
+    // an opening that fits reveals at most T_open nodes: room for them all at once, so that the
+    // vector does not move as it grows
+    let mut nodes = Vec::with_capacity(profile.t_open());
+    nodes.extend((0..l - 1).rev().filter_map(|i| {
+        let (left, right) = (marked[2 * i + 1], marked[2 * i + 2]);
+        (left ^ right).then(|| &decom.keys[2 * i + 1 + usize::from(left)])
+    }));
     let coms = i_delta
         .iter()
         .enumerate()
         .map(|(i, &d)| &decom.coms[profile.leaf_offset(i) + d])
         .collect();
+    crate::wipe_public(&mut marked);
     Some(Opening { coms, nodes })
 }
 

@@ -143,9 +143,18 @@ With the feature `zeroize`, the secrets of a proof are wiped when they are dropp
   wiped each round
 * the tags, the masks and the unmasked coefficients of the polynomial
 * the hashers of the evaluations
-* the vectors of values that the prover's evaluators and the plain check hand out and get back
+* the vectors of values that the prover's evaluators and the plain check hand out and get back,
+  `Vals`, which wipe the allocation they move out of when they grow and their whole allocation
+  when they are dropped, so that a statement that drops one rather than give it back leaves
+  nothing behind either
 * the sponges of the random oracles, those that hash several inputs at once among them, and the
   key schedules of AES
+
+The buffers of public values that a proof frees are wiped too, so that a proof hands no block back
+to the allocator with data in it, but two that can take a megabyte or so each: the leaf
+commitments of the vector commitment, 48 bytes for each of its 22,528 or 3,072 leaves, which the
+verifier recomputes but for the hidden ones that the proof carries, and the encoding of your
+statement, which `prove` hashes into µ.
 
 After a proof, `prove` overwrites 16 KiB of stack below its frame, 1.7 times what a proof of the
 test statements uses. Round keys that the AES kernels make as they go may stay there otherwise.
@@ -159,18 +168,24 @@ overwrites the stack after it too.
 Two things are up to you:
 
 * The witness that you pass to `prove` is yours to wipe.
-* A statement must give back with `Eval::give_vals` every vector of values that it takes from the
-  evaluator (`Eval::take_vals`) or gets from a gadget. A vector that it drops goes back to the
-  allocator with the prover's values in it.
+* What your statement's own code allocates is its own: a vector of values that it builds itself,
+  rather than takes from the evaluator (`Eval::take_vals`), goes back to the allocator with the
+  prover's values in it. Give back with `Eval::give_vals` every vector that it takes or gets from
+  a gadget, so that the evaluator reuses it.
 
 How the wiping is checked:
 
-* `tests/wipe.rs` installs an allocator that inspects every block freed while a test watches. The
-  prover's evaluations of each statement, the plain check and the passes that `prove` runs among
-  them, free nothing with data in it, a gadget output that a statement drops is seen, and the VOLE
-  commitment frees no secret and wipes `u`, the rows of `V` and the keys of the nodes when it is
-  dropped. With the feature `parallel` it inspects the blocks that rayon's threads free as well,
-  where the commitment's tasks free what they used: the same blocks as without the feature.
+* `tests/wipe.rs` installs an allocator that inspects every block freed while a test watches. A
+  whole proof of each statement of the tests, under both profiles, frees nothing with data in it
+  but the two buffers above, which the test recognizes by their lengths: the statements of the
+  tests reserve the length of their encoding and wipe their prepared values, so that what their
+  own code allocates leaves nothing either. The prover's evaluations, the plain check and the
+  passes that `prove` runs among them, free nothing with data in it, a gadget output that a
+  statement drops is wiped, and the VOLE commitment frees nothing with data in it and wipes `u`,
+  the rows of `V` and the keys of the nodes when it is dropped. With the feature `parallel` it
+  inspects the blocks that rayon's threads free as well, with the same result: the tasks of a
+  proof are rayon's jobs on the stack, and a thread outside the pool waits on a latch that rayon
+  keeps for it, so that they allocate nothing of their own.
 * `examples/stack_depth.rs` measures the stack that a proof uses: at most 9,576 bytes on x86-64
   Linux and 8,064 on AArch64 macOS (rustc 1.100, 2026-12-08), and with the feature `parallel`
   9,528 and 9,152 on the calling thread. It also checks that nothing is left in the 16 KiB that

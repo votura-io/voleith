@@ -24,7 +24,7 @@
 //! of byte `i / 8` of the sponge's byte string.
 
 use crate::{
-    cs::{Eval, Kernel, Lanes, Val},
+    cs::{Eval, Kernel, Lanes, Val, Vals},
     field::Field,
 };
 
@@ -314,7 +314,7 @@ static RHO_PI: [(u16, u8); STATE_BITS] = rho_pi_sources();
 
 /// A vector of `n` values from the evaluator, zero, for the layers to write by index.
 #[inline(always)]
-fn take_full<E: Eval>(e: &E, n: usize) -> Vec<Val<E::L>> {
+fn take_full<E: Eval>(e: &E, n: usize) -> Vals<E::L> {
     let mut v = e.take_vals(n);
     v.clear();
     v.resize(n, Val::default());
@@ -405,10 +405,10 @@ fn chi_inverse_into<E: Eval>(e: &E, b: &[Val<E::L>], out: &mut [Val<E::L>]) {
 pub fn constrain_permutation<E: Eval>(
     e: &mut E,
     layout: &Layout,
-    input: Vec<Val<E::L>>,
+    input: Vals<E::L>,
     offset: usize,
     output_bits: usize,
-) -> Vec<Val<E::L>> {
+) -> Vals<E::L> {
     e.run_kernel(Permutation {
         layout,
         input,
@@ -418,17 +418,17 @@ pub fn constrain_permutation<E: Eval>(
 }
 
 /// [`constrain_permutation`] as a kernel of the evaluator ([`Eval::run_kernel`]).
-struct Permutation<'a, L> {
+struct Permutation<'a, L: Lanes> {
     layout: &'a Layout,
-    input: Vec<Val<L>>,
+    input: Vals<L>,
     offset: usize,
     output_bits: usize,
 }
 
 impl<L: Lanes> Kernel<L> for Permutation<'_, L> {
-    type Output = Vec<Val<L>>;
+    type Output = Vals<L>;
     #[inline(always)]
-    fn run<E: Eval<F = L::F, L = L>>(self, e: &mut E) -> Vec<Val<L>> {
+    fn run<E: Eval<F = L::F, L = L>>(self, e: &mut E) -> Vals<L> {
         permutation(e, self.layout, self.input, self.offset, self.output_bits)
     }
 }
@@ -440,10 +440,10 @@ impl<L: Lanes> Kernel<L> for Permutation<'_, L> {
 fn permutation<E: Eval>(
     e: &mut E,
     layout: &Layout,
-    input: Vec<Val<E::L>>,
+    input: Vals<E::L>,
     offset: usize,
     output_bits: usize,
-) -> Vec<Val<E::L>> {
+) -> Vals<E::L> {
     debug_assert!(layout.is_valid());
     debug_assert_eq!(input.len(), STATE_BITS);
     let mut state = input;
@@ -524,7 +524,7 @@ pub enum Byte {
 /// and the capacity, every value lifted to degree 1 (the constants as `Eval::lifted_constant`
 /// makes them, without a product in the evaluators of `prove` and `verify`). The vector comes from
 /// the evaluator: [`constrain_permutation`] gives it back.
-pub fn shake256_input<E: Eval>(e: &E, input: &[Byte]) -> Vec<Val<E::L>> {
+pub fn shake256_input<E: Eval>(e: &E, input: &[Byte]) -> Vals<E::L> {
     assert!(
         input.len() < SHAKE256_RATE,
         "one block holds at most 135 bytes"

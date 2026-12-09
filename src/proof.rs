@@ -605,29 +605,32 @@ impl<S: Statement> WithProducts for VerifierPasses<'_, S> {
 /// (Lagrange interpolation).
 fn interpolate(z: &[Gf128]) -> Vec<Gf128> {
     let n = z.len();
-    let xs: Vec<Gf128> = (1..=n as u128).map(Gf128).collect();
+    // the points x_m = m + 1
+    let x = |m: usize| Gf128(m as u128 + 1);
     let mut coeffs = vec![Gf128::ZERO; n];
-    for j in 0..n {
+    // the numerator of each basis polynomial, built in place in one buffer: public, as it depends
+    // on the points only, and wiped after
+    let mut basis = Vec::with_capacity(n);
+    for (j, &zj) in z.iter().enumerate() {
         // the numerator Π_{m ≠ j} (X − x_m) as coefficients, and the denominator
-        let mut basis = vec![Gf128::ONE];
+        basis.clear();
+        basis.push(Gf128::ONE);
         let mut denom = Gf128::ONE;
-        for m in 0..n {
-            if m == j {
-                continue;
+        for m in (0..n).filter(|&m| m != j) {
+            // times X + x_m: coefficient k becomes b_{k−1} + b_k x_m, from the top down
+            basis.push(Gf128::ZERO);
+            for k in (1..basis.len()).rev() {
+                basis[k] = basis[k - 1] + basis[k] * x(m);
             }
-            let mut next = vec![Gf128::ZERO; basis.len() + 1];
-            for (k, &b) in basis.iter().enumerate() {
-                next[k + 1] += b;
-                next[k] += b * xs[m];
-            }
-            basis = next;
-            denom *= xs[j] + xs[m];
+            basis[0] *= x(m);
+            denom *= x(j) + x(m);
         }
-        let factor = z[j] * denom.inv();
+        let factor = zj * denom.inv();
         for (c, b) in coeffs.iter_mut().zip(&basis) {
             *c += *b * factor;
         }
     }
+    crate::wipe_public(&mut basis);
     coeffs
 }
 
@@ -811,7 +814,7 @@ fn prove_inner<S: Statement, R: CryptoRng + ?Sized, T: Passes<S>>(
     );
     trace.phase("VOLE check, chall2, prepare, transpose");
 
-    // 4. QuickSilver: the constraints at the points 0, …, d, interpolated, then masked
+    // 4. QuickSilver: the constraints at the points 1, …, d, interpolated, then masked
     let u_cols: Secret<Vec<Gf128>> = Secret::new(
         (0..d - 1)
             .map(|k| {
@@ -871,22 +874,31 @@ fn prove_inner<S: Statement, R: CryptoRng + ?Sized, T: Passes<S>>(
     // several hashed at once and tried in order, until the last w_grind bits are zero and the
     // opening keeps within T_open nodes
     trace.phase("interpolation, masks");
-    let a_bytes: Vec<u8> = a_tilde.iter().flat_map(|at| at.to_le_bytes()).collect();
+    let mut a_bytes = Vec::with_capacity(d * LAMBDA_BYTES);
+    for at in &a_tilde {
+        a_bytes.extend_from_slice(&at.to_le_bytes());
+    }
+    // public buffers, reused across the counters and wiped after, as every buffer of a proof
     let mut marked = vec![false; 2 * profile.leaves() - 1];
+    let mut i_delta = Vec::with_capacity(profile.tau());
     let found = crate::sponge::grind(&[&chall2, &a_bytes], Oracle::H2_3 as u8, |ctr, h| {
         // a Fiat–Shamir challenge, public (`ctgrind`)
         let chall3 = side_channel_toolkit::ctgrind::declassify(h);
         if !profile.challenge_is_ground(&chall3) {
             return None;
         }
-        let i_delta = profile.decode_challenge(&chall3);
+        profile.decode_challenge_into(&chall3, &mut i_delta);
         if !bavc::opening_fits(profile, &mut marked, &i_delta) {
             return None;
         }
         let opening = bavc::open(profile, &vc.decom, &i_delta).expect("the opening fits");
         Some((ctr, chall3, opening))
     });
-    let Some((ctr, chall3, opening)) = found else {
+    crate::wipe_public(&mut a_tilde);
+    crate::wipe_public(&mut a_bytes);
+    crate::wipe_public(&mut marked);
+    crate::wipe_public(&mut i_delta);
+    let Some((ctr, chall3, mut opening)) = found else {
         return Err(Error::GrindingFailed);
     };
     for (i, com) in opening.coms.iter().enumerate() {
@@ -895,6 +907,8 @@ fn prove_inner<S: Statement, R: CryptoRng + ?Sized, T: Passes<S>>(
     for (i, node) in opening.nodes.iter().enumerate() {
         proof[off_nodes + 16 * i..off_nodes + 16 * (i + 1)].copy_from_slice(&node[..]);
     }
+    crate::wipe_public(&mut opening.coms);
+    crate::wipe_public(&mut opening.nodes);
     proof[off_chall3..off_iv].copy_from_slice(&chall3);
     proof[off_ctr..].copy_from_slice(&ctr.to_le_bytes());
     trace.phase("grinding, opening");

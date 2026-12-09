@@ -185,15 +185,26 @@ impl<L: Level> Profile<L> {
     /// the `depth(i)` bits of instance `i` from bit `bit_offset(i)`, least significant first.
     #[doc(hidden)]
     pub fn decode_challenge(&self, chall3: &[u8]) -> Vec<usize> {
-        (0..self.params.tau)
-            .map(|i| {
-                let start = self.bit_offset(i);
-                (0..self.depth(i)).fold(0usize, |acc, b| {
-                    let bit = start + b;
-                    acc | ((((chall3[bit / 8] >> (bit % 8)) & 1) as usize) << b)
-                })
+        let mut out = Vec::with_capacity(self.params.tau);
+        self.decode_challenge_into(chall3, &mut out);
+        out
+    }
+
+    /// [`Self::decode_challenge`] into `out`, which it empties first.
+    pub(crate) fn decode_challenge_into(&self, chall3: &[u8], out: &mut Vec<usize>) {
+        out.clear();
+        out.extend(self.decode_challenge_iter(chall3));
+    }
+
+    /// The indices of [`Self::decode_challenge`], one by one.
+    fn decode_challenge_iter<'a>(&'a self, chall3: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
+        (0..self.params.tau).map(|i| {
+            let start = self.bit_offset(i);
+            (0..self.depth(i)).fold(0usize, |acc, b| {
+                let bit = start + b;
+                acc | ((((chall3[bit / 8] >> (bit % 8)) & 1) as usize) << b)
             })
-            .collect()
+        })
     }
 
     /// Whether the last `w_grind` bits of `chall3` are zero (`check_challenge_3`).

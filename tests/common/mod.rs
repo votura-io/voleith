@@ -62,6 +62,24 @@ impl rand_core::TryRng for ShakeRng {
 
 impl rand_core::TryCryptoRng for ShakeRng {}
 
+/// Public values that a statement prepares, wiped when they are dropped: a statement's own
+/// allocations are its own, and these statements leave nothing in what they free, so that
+/// `tests/wipe.rs` can ask the same of a whole proof.
+pub struct Wiped<T: Copy>(pub Vec<T>);
+
+impl<T: Copy> Drop for Wiped<T> {
+    fn drop(&mut self) {
+        side_channel_toolkit::wipe::wipe_vec(&mut self.0);
+    }
+}
+
+impl<T: Copy> core::ops::Deref for Wiped<T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        &self.0
+    }
+}
+
 /// The first `n` bytes of SHAKE256 of `input`.
 pub fn shake256(input: &[u8], n: usize) -> Vec<u8> {
     let mut h = Shake256::default();
@@ -120,6 +138,7 @@ impl Statement for Products {
     }
 
     fn write_public(&self, out: &mut Vec<u8>) {
+        out.reserve(13 + 16);
         out.extend_from_slice(b"test/products");
         out.extend_from_slice(&(self.degree as u64).to_le_bytes());
         out.extend_from_slice(&(self.groups as u64).to_le_bytes());
@@ -166,7 +185,7 @@ impl ByteProducts {
 }
 
 impl Statement for ByteProducts {
-    type Prepared<L: Level> = Vec<L::Field>;
+    type Prepared<L: Level> = Wiped<L::Field>;
 
     fn witness_bits(&self) -> usize {
         24 * self.n
@@ -177,15 +196,16 @@ impl Statement for ByteProducts {
     }
 
     fn write_public(&self, out: &mut Vec<u8>) {
+        out.reserve(18 + 8);
         out.extend_from_slice(b"test/byte-products");
         out.extend_from_slice(&(self.n as u64).to_le_bytes());
     }
 
-    fn prepare<L: Level>(&self, chall2: &Challenge<L>) -> Vec<L::Field> {
-        chall2.coefficients(b"test/byte-products", self.n)
+    fn prepare<L: Level>(&self, chall2: &Challenge<L>) -> Wiped<L::Field> {
+        Wiped(chall2.coefficients(b"test/byte-products", self.n))
     }
 
-    fn constraints<L: Level, E: Eval<F = L::Field>>(&self, gamma: &Vec<L::Field>, e: &mut E) {
+    fn constraints<L: Level, E: Eval<F = L::Field>>(&self, gamma: &Wiped<L::Field>, e: &mut E) {
         let mut acc = e.constant(L::Field::ZERO);
         for (i, &g) in gamma.iter().enumerate() {
             let (a, b, c) = (e.byte(24 * i), e.byte(24 * i + 8), e.byte(24 * i + 16));
@@ -236,6 +256,7 @@ impl Statement for Preimage {
     }
 
     fn write_public(&self, out: &mut Vec<u8>) {
+        out.reserve(22 + 1 + self.y.len());
         out.extend_from_slice(b"test/shake256-preimage");
         out.push(self.layout.degree() as u8);
         out.extend_from_slice(&self.y);
@@ -290,18 +311,28 @@ pub struct UovEquation<'a> {
     pub pk: &'a PublicKey,
     /// The target.
     pub t: Vec<u8>,
+    /// The encoding of the key, made once.
+    pk_bytes: Vec<u8>,
 }
 
 impl<'a> UovEquation<'a> {
     /// The statement of the fixture's signature and its witness, `s`.
     pub fn new(f: &'a UovFixture) -> (Self, Vec<u8>) {
         let t = uov::target(&Params::IP, &f.msg, f.sig.salt());
-        (Self { pk: &f.pk, t }, f.sig.s().to_vec())
+        let pk_bytes = f.pk.to_bytes();
+        (
+            Self {
+                pk: &f.pk,
+                t,
+                pk_bytes,
+            },
+            f.sig.s().to_vec(),
+        )
     }
 }
 
 impl Statement for UovEquation<'_> {
-    type Prepared<L: Level> = (Vec<L::Field>, Vec<L::Field>);
+    type Prepared<L: Level> = (Wiped<L::Field>, Wiped<L::Field>);
 
     fn witness_bits(&self) -> usize {
         8 * self.pk.params().n()
@@ -312,15 +343,16 @@ impl Statement for UovEquation<'_> {
     }
 
     fn write_public(&self, out: &mut Vec<u8>) {
+        out.reserve(17 + self.pk_bytes.len() + self.t.len());
         out.extend_from_slice(b"test/uov-preimage");
-        out.extend_from_slice(&self.pk.to_bytes());
+        out.extend_from_slice(&self.pk_bytes);
         out.extend_from_slice(&self.t);
     }
 
     fn prepare<L: Level>(&self, chall2: &Challenge<L>) -> Self::Prepared<L> {
         let gamma = chall2.coefficients(b"test/uov", self.pk.params().m());
         let combined = combine(self.pk, &gamma);
-        (gamma, combined)
+        (Wiped(gamma), Wiped(combined))
     }
 
     fn constraints<L: Level, E: Eval<F = L::Field>>(
@@ -342,6 +374,8 @@ pub struct UovCircuit<'a> {
     pub pk: &'a PublicKey,
     /// The layout of the committed states of SHAKE256.
     pub layout: Layout,
+    /// The encoding of the key, made once.
+    pk_bytes: Vec<u8>,
 }
 
 impl<'a> UovCircuit<'a> {
@@ -355,7 +389,11 @@ impl<'a> UovCircuit<'a> {
 
     /// The statement under `layout` and its witness for the fixture's signature.
     pub fn new(f: &'a UovFixture, layout: Layout) -> (Self, Vec<u8>) {
-        let st = Self { pk: &f.pk, layout };
+        let st = Self {
+            pk: &f.pk,
+            layout,
+            pk_bytes: f.pk.to_bytes(),
+        };
         let mut w = vec![0u8; st.witness_bits() / 8];
         let n = f.pk.params().n();
         w[..32].copy_from_slice(&f.msg);
@@ -370,7 +408,7 @@ impl<'a> UovCircuit<'a> {
 }
 
 impl Statement for UovCircuit<'_> {
-    type Prepared<L: Level> = (Vec<L::Field>, Vec<L::Field>);
+    type Prepared<L: Level> = (Wiped<L::Field>, Wiped<L::Field>);
 
     fn witness_bits(&self) -> usize {
         self.states() + self.layout.committed_bits()
@@ -381,15 +419,16 @@ impl Statement for UovCircuit<'_> {
     }
 
     fn write_public(&self, out: &mut Vec<u8>) {
+        out.reserve(21 + 1 + self.pk_bytes.len());
         out.extend_from_slice(b"test/uov-verification");
         out.push(self.layout.degree() as u8);
-        out.extend_from_slice(&self.pk.to_bytes());
+        out.extend_from_slice(&self.pk_bytes);
     }
 
     fn prepare<L: Level>(&self, chall2: &Challenge<L>) -> Self::Prepared<L> {
         let gamma = chall2.coefficients(b"test/uov", self.pk.params().m());
         let combined = combine(self.pk, &gamma);
-        (gamma, combined)
+        (Wiped(gamma), Wiped(combined))
     }
 
     fn constraints<L: Level, E: Eval<F = L::Field>>(

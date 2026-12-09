@@ -1,13 +1,16 @@
-//! The wiping of the prover's evaluators and of the VOLE commitment, checked by an allocator that
-//! inspects every block that comes back to it while a test watches.
+//! The wiping of a proof, checked by an allocator that inspects every block that comes back to it
+//! while a test watches, on the calling thread and on rayon's threads.
 //!
-//! An evaluation of the prover ([`CheckEval`], [`ProverEval`] at four points and at one, and the
-//! plain check and the passes of `prove` at every point, the evaluators of `cs` that `prove`
-//! runs) of each statement of `common`, which give back the vectors that they take and that the
-//! gadgets return, hands nothing back to the allocator with data in it with the feature
-//! `zeroize`, and does without it. A statement that drops a gadget's output instead shows that the inspection
-//! sees such a block. The VOLE commitment frees no secret while it works, and its drop wipes `u`,
-//! the rows of `V` and the node keys.
+//! A whole proof of each statement of `common` under each profile hands nothing back to the
+//! allocator with data in it with the feature `zeroize`, secret or public, but two buffers of
+//! public values that it does not wipe for speed, the statement's encoding and the leaf
+//! commitments, and does without it.
+//! The statements of `common` keep their own allocations clean too: they reserve the length of
+//! their public encoding and wipe their prepared values. So does each evaluation of the prover
+//! ([`CheckEval`], [`ProverEval`] at four points and at one, and the plain check and the passes of
+//! `prove`), and a gadget's output that a statement drops rather than gives back, a `Vals`, is
+//! wiped too. The VOLE commitment frees nothing with data in it while it works, and its drop
+//! wipes `u`, the rows of `V` and the node keys.
 
 // The allocator that inspects freed blocks is unsafe code, which this test alone needs.
 #![allow(unsafe_code)]
@@ -291,24 +294,27 @@ impl Statement for Careless {
     }
 }
 
-/// The control: a gadget's output that the statement drops goes back with the prover's values in
-/// it, and the inspection sees it, also with the feature `zeroize`.
+/// A gadget's output that the statement drops instead of giving it back is wiped all the same
+/// with the feature `zeroize`: it is a `Vals`. The control: a vector of bytes dropped with data
+/// in it, which the inspection sees, with the feature or without it.
 #[test]
-fn a_dropped_gadget_output_is_seen() {
+fn a_dropped_gadget_output_is_wiped() {
+    let control = watch(|| drop(std::hint::black_box(vec![0x5au8; 64])));
+    assert_eq!((control.blocks, control.dirty), (1, 1), "{control:?}");
     let x = ShakeRng::new("wipe careless").bytes::<X_BYTES>();
     let (st, w) = Preimage::new(Layout::DEGREE_16, &x);
     let st = Careless(st);
     let four = L4([Gf128(0), Gf128(1), Gf128(2), Gf128(3)]);
     let freed = prover_pass(&st, &w, four);
     if cfg!(feature = "zeroize") {
-        assert_eq!(freed.dirty, 1, "{freed:?}");
+        assert_eq!(freed.dirty, 0, "{freed:?}");
     } else {
         assert!(freed.dirty > 1, "{freed:?}");
     }
 }
 
 /// While it works, the VOLE commitment frees the seeds of the leaves, the partial sums and the
-/// `u_i`, all wiped, and the universal-hash keys of the leaf commitments, which are public.
+/// `u_i`, all wiped, and the universal-hash keys of the leaf commitments, public but wiped too.
 /// Dropped, it wipes `u`, the rows of `V` and the node keys.
 #[test]
 fn the_vole_commitment_frees_no_secret() {
@@ -321,12 +327,7 @@ fn the_vole_commitment_frees_no_secret() {
         });
         let vc = commitment.expect("a commitment");
         if zeroize {
-            assert_eq!(during.dirty, 1, "{}: {during:?}", profile.name());
-            assert_eq!(
-                during.dirty_sizes[0],
-                profile.tau() * 48,
-                "the keys of LeafHash"
-            );
+            assert_eq!(during.dirty, 0, "{}: {during:?}", profile.name());
         } else {
             assert!(during.dirty > 1, "{}: {during:?}", profile.name());
         }
@@ -338,5 +339,66 @@ fn the_vole_commitment_frees_no_secret() {
         let after = watch_blocks(blocks, || drop(vc));
         let expected = if zeroize { Block::Zero } else { Block::NotZero };
         assert_eq!(after, [expected; 3], "u, V, keys: {}", profile.name());
+    }
+}
+
+/// One proof of `st` for `w` under each profile, watched: with the feature `zeroize`, of what
+/// `prove` frees on any thread, two blocks hold data, the buffers of public values that it does
+/// not wipe, the statement's encoding and the leaf commitments of the vector commitment (`L`
+/// commitments of 48 bytes), and without it more do. The proof, which it returns, is not freed.
+fn proofs_of<S: Statement>(name: &str, st: &S, w: &[u8]) {
+    // the encoding, made as `prove` makes it, in a vector of its own
+    let mut encoding = Vec::new();
+    st.write_public(&mut encoding);
+    let mut rng = ShakeRng::new(name);
+    for profile in Profile::<L128>::ALL {
+        let mut public = [encoding.capacity(), profile.leaves() * 48];
+        public.sort_unstable();
+        let mut proof = None;
+        let freed = watch(|| proof = Some(voleith::prove(&profile, st, w, b"wipe", &mut rng)));
+        let proof = proof.expect("run").expect("a proof");
+        assert!(
+            freed.blocks > 0,
+            "{name}, {}: nothing freed",
+            profile.name()
+        );
+        if cfg!(feature = "zeroize") {
+            let mut dirty = [freed.dirty_sizes[0], freed.dirty_sizes[1]];
+            dirty.sort_unstable();
+            assert_eq!(
+                (freed.dirty, dirty),
+                (2, public),
+                "{name}, {}: {freed:?}",
+                profile.name()
+            );
+        } else {
+            assert!(freed.dirty > 2, "{name}, {}: {freed:?}", profile.name());
+        }
+        drop(proof);
+    }
+}
+
+#[test]
+fn a_proof_frees_no_secret() {
+    let st = Products {
+        degree: 16,
+        groups: 7,
+    };
+    let w = st.witness(&mut ShakeRng::new("wipe products"));
+    proofs_of("products", &st, &w);
+    let st = ByteProducts { n: 20 };
+    let w = st.witness(&mut ShakeRng::new("wipe byte products"));
+    proofs_of("byte products", &st, &w);
+    let x = ShakeRng::new("wipe preimage").bytes::<X_BYTES>();
+    for layout in [Layout::DEGREE_2, Layout::DEGREE_16] {
+        let (st, w) = Preimage::new(layout, &x);
+        proofs_of("shake256 preimage", &st, &w);
+    }
+    let f = UovFixture::new("wipe uov");
+    let (st, w) = UovEquation::new(&f);
+    proofs_of("uov equation", &st, &w);
+    for layout in [Layout::DEGREE_2, Layout::DEGREE_16] {
+        let (st, w) = UovCircuit::new(&f, layout);
+        proofs_of("uov circuit", &st, &w);
     }
 }

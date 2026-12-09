@@ -21,9 +21,16 @@ Proofs are those of 0.2.2 and the versions before it byte for byte, pinned by
   `E: Eval<F = L::Field>`. A statement proves at every level that voleith has, those of later
   versions too. `Challenge::coefficients` replaces `cs::challenge_coefficients` and gives the same
   elements, and `Challenge::as_bytes` the bytes.
-- `Statement` requires `Sync`, and its prepared values too, so that `prove` runs the passes over
-  the constraints as tasks with the feature `parallel`, as `prove_parallel` did in 0.2.2.
-  `prove_parallel` goes.
+- `Statement` requires `Sync`, and its prepared values `Send` and `Sync`, so that with the feature
+  `parallel` `prove` runs the passes over the constraints as tasks, as `prove_parallel` did in
+  0.2.2, and the statement's own work, the plain check and `prepare`, runs as a task beside the
+  proof's own rather than on the calling thread. `prove_parallel` goes.
+- The vectors of values that `Eval::take_vals` gives and `Eval::give_vals` takes back, and those
+  that the gadgets return (`shake256_input`, `constrain_permutation`), are `Vals` instead of
+  `Vec`: a vector that wipes the allocation it moves out of when it grows and its whole
+  allocation when it is dropped, with the feature `zeroize`, and derefs to a slice. A vector that
+  a statement drops rather than gives back no longer goes back to the allocator with the prover's
+  values in it.
 - `Field`, sealed: what a statement's code needs of the field of a level, `ZERO`, `ONE`,
   `from_bit`, `embed` (of GF(2⁸)), `square`, `inv` and the operations. `Gf128` implements it.
   `Eval` has the field as `type F`, which its constants and `scale` take. `Eval` and `Lanes` are
@@ -39,6 +46,25 @@ Proofs are those of 0.2.2 and the versions before it byte for byte, pinned by
 
 - `backends()`: the code that the build runs on the processor, the products, Keccak and AES, in
   place of `field::backend`, `oracle::backend` and `prg::backend`.
+- `Vals`, the vector of values above.
+- `tests/wipe.rs` checks whole proofs of every statement of the tests under both profiles, on
+  every thread: a proof frees nothing with data in it but two buffers of public values, the leaf
+  commitments and the statement's encoding, which it recognizes by their lengths.
+
+### Changed
+
+- A proof wipes the buffers of public values that it frees, as it wipes its secrets, but the leaf
+  commitments of the vector commitment and the statement's encoding, which can take a megabyte or
+  so each. Among them: the keys of LeafHash, the corrections `c`, the opening, the marks of its
+  tree, the decoded challenges of grinding, which it now decodes into one buffer, the masked
+  coefficients, the basis polynomials of the interpolation, which it now builds in one buffer, and
+  the tables of the UOV gadget's `combine`.
+- With the feature `parallel`, the tasks of a proof are rayon's jobs on the stack (`rayon::join`),
+  rather than a scope's jobs on the heap: a proof allocates nothing for its tasks, and the
+  statement's work runs on the pool's threads.
+- The plain check and the verifier's passes reuse their vectors of values from a pool, as the
+  prover's passes do. The plain check wiped each vector as it came back, and its pool wipes them
+  once when it ends. The verifier's values are public, and its pool wipes nothing.
 
 ## [0.2.2] - 2026-12-09
 

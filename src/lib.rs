@@ -99,12 +99,21 @@ pub mod uhash;
 pub mod vole;
 
 pub use crate::{
-    cs::{Challenge, Eval, Lanes, Statement, Val},
+    cs::{Challenge, Eval, Lanes, Statement, Val, Vals},
     field::{Field, Gf128},
     level::{L128, Level},
     profile::Profile,
     proof::{Error, Shape, prove, verify},
 };
+
+/// Wipes `v`, public values too, with the feature `zeroize`, so that a proof hands no block back
+/// to the allocator with data in it (`tests/wipe.rs`).
+#[inline]
+pub(crate) fn wipe_public<T: Copy>(v: &mut Vec<T>) {
+    if cfg!(feature = "zeroize") {
+        side_channel_toolkit::wipe::wipe_vec(v);
+    }
+}
 
 /// The traits that voleith alone implements ([`Level`], [`Field`], [`Eval`], [`Lanes`]), sealed
 /// so that a minor version can add to them.

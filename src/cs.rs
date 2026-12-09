@@ -17,7 +17,7 @@
 //! [`Eval::add`] lifts the lower degree. Three evaluators run the same code:
 //!
 //! * the verifier at $`X = \Delta`$ with $`q_i`$ ([`VerifierEval`]),
-//! * the prover at the $`d`$ points $`x_j = j`$, $`j < d`$, with $`v_i + w_i x_j`$
+//! * the prover at the $`d`$ points $`x_j = j`$, $`1 \le j \le d`$, with $`v_i + w_i x_j`$
 //!   ([`ProverEval`], four points per pass), followed by interpolation of the polynomial of
 //!   degree at most $`d - 1`$ (its $`X^d`$ coefficient is zero for a satisfying witness):
 //!   evaluating is cheaper than multiplying polynomials above degree 4, and both sides share the
@@ -197,21 +197,20 @@ pub trait Eval: Sealed {
     /// An empty vector with room for `n` values, which an evaluator may take from a pool of the
     /// vectors given back to it ([`Eval::give_vals`]). By default, a new vector.
     ///
-    /// The prover's values are secret: they are evaluations of the witness. Its evaluators wipe
-    /// the vectors given back, [`ProverEval`] when the evaluation ends, from a pool in which it
-    /// reuses them, and [`CheckEval`] as each comes back. Give back with [`Eval::give_vals`] every
-    /// vector taken here, and every
-    /// vector that a gadget returns, such as the output bits of
-    /// [`constrain_permutation`](crate::gadgets::keccak::constrain_permutation), once done with it.
-    /// A vector dropped instead goes back to the allocator with the values still in it.
+    /// The prover's values are secret: they are evaluations of the witness. A [`Vals`] wipes what
+    /// it leaves behind, and the prover's evaluators reuse the vectors given back, from a pool
+    /// that they wipe when the evaluation ends. Give back with [`Eval::give_vals`] every vector
+    /// taken here, and every vector that a gadget returns, such as the output bits of
+    /// [`constrain_permutation`](crate::gadgets::keccak::constrain_permutation), once done with
+    /// it: a vector dropped instead is wiped, but not reused.
     #[inline]
-    fn take_vals(&self, n: usize) -> Vec<Val<Self::L>> {
-        Vec::with_capacity(n)
+    fn take_vals(&self, n: usize) -> Vals<Self::L> {
+        Vals::with_capacity(n)
     }
 
-    /// Gives a vector of values back ([`Eval::take_vals`]). By default, drops it.
+    /// Gives a vector of values back ([`Eval::take_vals`]). By default, drops it, which wipes it.
     #[inline]
-    fn give_vals(&self, v: Vec<Val<Self::L>>) {
+    fn give_vals(&self, v: Vals<Self::L>) {
         drop(v);
     }
 
@@ -356,9 +355,149 @@ impl<L> KernelOutput<L> for () {
     }
 }
 
-impl<L> KernelOutput<L> for Vec<Val<L>> {
+impl<L: Lanes> KernelOutput<L> for Vals<L> {
     fn values_mut(&mut self) -> &mut [Val<L>] {
         self
+    }
+}
+
+/// A vector of values that wipes the memory it leaves behind, with the feature `zeroize`: when it
+/// grows, the allocation it moves out of, and when it is dropped, its whole allocation, spare
+/// capacity included. The values of the prover are secret, evaluations of the witness: the
+/// vectors that [`Eval::take_vals`] gives and that the gadgets return are of this type, so that a
+/// vector dropped rather than given back ([`Eval::give_vals`]) leaves nothing behind either. It
+/// derefs to a slice of values.
+pub struct Vals<L: Lanes>(Vec<Val<L>>);
+
+impl<L: Lanes> Vals<L> {
+    /// An empty vector with room for `n` values.
+    pub fn with_capacity(n: usize) -> Self {
+        Self(Vec::with_capacity(n))
+    }
+
+    /// How many values it holds without moving.
+    pub fn capacity(&self) -> usize {
+        self.0.capacity()
+    }
+
+    /// Makes room for `additional` more values: if the allocation is too small, moves to one of at
+    /// least twice the capacity and wipes the old one.
+    pub fn reserve(&mut self, additional: usize) {
+        let needed = self
+            .0
+            .len()
+            .checked_add(additional)
+            .expect("capacity overflow");
+        if needed > self.0.capacity() {
+            self.grow(needed);
+        }
+    }
+
+    #[cold]
+    fn grow(&mut self, needed: usize) {
+        let capacity = needed.max(2 * self.0.capacity()).max(4);
+        let mut grown = Vec::with_capacity(capacity);
+        grown.extend_from_slice(&self.0);
+        let mut old = core::mem::replace(&mut self.0, grown);
+        if cfg!(feature = "zeroize") {
+            side_channel_toolkit::wipe::wipe_vec(&mut old);
+        }
+    }
+
+    /// Appends `v`.
+    #[inline]
+    pub fn push(&mut self, v: Val<L>) {
+        self.reserve(1);
+        self.0.push(v);
+    }
+
+    /// Appends `values`.
+    pub fn extend_from_slice(&mut self, values: &[Val<L>]) {
+        self.reserve(values.len());
+        self.0.extend_from_slice(values);
+    }
+
+    /// Makes it `len` values long, with copies of `v` at the end, or by [`Self::truncate`].
+    pub fn resize(&mut self, len: usize, v: Val<L>) {
+        self.reserve(len.saturating_sub(self.0.len()));
+        self.0.resize(len, v);
+    }
+
+    /// Keeps the first `len` values. The others stay in its allocation, which is wiped when it is
+    /// dropped and overwritten when it is reused.
+    pub fn truncate(&mut self, len: usize) {
+        self.0.truncate(len);
+    }
+
+    /// Removes every value, as [`Self::truncate`] does.
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// The vector, to be reused in an evaluator's pool, which wipes it in the end.
+    pub(crate) fn into_vec(mut self) -> Vec<Val<L>> {
+        core::mem::take(&mut self.0)
+    }
+
+    /// `v`, from an evaluator's pool.
+    pub(crate) fn from_vec(v: Vec<Val<L>>) -> Self {
+        Self(v)
+    }
+}
+
+impl<L: Lanes> Drop for Vals<L> {
+    fn drop(&mut self) {
+        if cfg!(feature = "zeroize") {
+            side_channel_toolkit::wipe::wipe_vec(&mut self.0);
+        }
+    }
+}
+
+impl<L: Lanes> core::ops::Deref for Vals<L> {
+    type Target = [Val<L>];
+    #[inline(always)]
+    fn deref(&self) -> &[Val<L>] {
+        &self.0
+    }
+}
+
+impl<L: Lanes> core::ops::DerefMut for Vals<L> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut [Val<L>] {
+        &mut self.0
+    }
+}
+
+impl<'a, L: Lanes> IntoIterator for &'a Vals<L> {
+    type Item = &'a Val<L>;
+    type IntoIter = core::slice::Iter<'a, Val<L>>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl<'a, L: Lanes> IntoIterator for &'a mut Vals<L> {
+    type Item = &'a mut Val<L>;
+    type IntoIter = core::slice::IterMut<'a, Val<L>>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter_mut()
+    }
+}
+
+impl<L: Lanes> Extend<Val<L>> for Vals<L> {
+    fn extend<I: IntoIterator<Item = Val<L>>>(&mut self, iter: I) {
+        let iter = iter.into_iter();
+        self.reserve(iter.size_hint().0);
+        for v in iter {
+            self.push(v);
+        }
+    }
+}
+
+impl<L: Lanes> core::fmt::Debug for Vals<L> {
+    /// The length only: the values are secret.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Vals").field("len", &self.0.len()).finish()
     }
 }
 
@@ -391,13 +530,13 @@ pub fn fold_failure(failed: Mask, leading: usize, value: u128) -> (Mask, usize) 
 /// `L::Field` through what [`Field`] and [`Eval`] offer. A statement proves at every level that
 /// voleith has, those of later versions too.
 ///
-/// `Sync`, with its prepared values, so that the prover's passes over the constraints can run as
-/// tasks on several threads (the feature `parallel`).
+/// `Sync`, and its prepared values `Send` and `Sync`, so that its work and the prover's passes over
+/// the constraints can run as tasks on several threads (the feature `parallel`).
 pub trait Statement: Sync {
     /// What the constraints need from the challenge `chall2` at the level `L` (for instance
     /// random coefficients that combine many constraints into one), computed once per proof or
     /// verification.
-    type Prepared<L: Level>: Sync;
+    type Prepared<L: Level>: Send + Sync;
 
     /// The number of committed bits, a multiple of 8.
     fn witness_bits(&self) -> usize;
@@ -570,21 +709,43 @@ impl Eval for VerifierEval<'_> {
 /// The vectors that a [`Pool`] keeps. The gadgets hold at most eight at a time.
 const POOL_SLOTS: usize = 16;
 
-/// The vectors of values that the prover's evaluator hands out and takes back
-/// ([`Eval::take_vals`]): evaluations of the witness, reused while the evaluation runs and wiped,
-/// spare capacity included, when it ends (with the feature `zeroize`). The slots are part of the
-/// evaluator, not a list on the heap, so that nothing the pool allocates goes back to the
-/// allocator with data in it. A vector given back to a full pool is wiped at once.
-struct Pool<L: Lanes>(core::cell::RefCell<[Option<Vec<Val<L>>>; POOL_SLOTS]>);
+/// The vectors of values that an evaluator hands out and takes back ([`Eval::take_vals`]),
+/// reused while the evaluation runs. The prover's are evaluations of the witness, wiped, spare
+/// capacity included, when the evaluation ends (with the feature `zeroize`), and a vector given
+/// back to a full pool is wiped at once. The slots are part of the evaluator, not a list on the
+/// heap, so that nothing the pool allocates goes back to the allocator with data in it. The
+/// verifier's values are public, and its pool wipes nothing.
+struct Pool<L: Lanes> {
+    slots: core::cell::RefCell<[Option<Vec<Val<L>>>; POOL_SLOTS]>,
+    /// Whether the values are secret, to be wiped.
+    secret: bool,
+}
 
 impl<L: Lanes> Pool<L> {
+    /// The pool of the prover's secret values.
     fn new() -> Self {
-        Self(core::cell::RefCell::new(core::array::from_fn(|_| None)))
+        Self {
+            slots: core::cell::RefCell::new(core::array::from_fn(|_| None)),
+            secret: true,
+        }
+    }
+
+    /// The pool of the verifier's public values, which wipes nothing.
+    fn public() -> Self {
+        Self {
+            slots: core::cell::RefCell::new(core::array::from_fn(|_| None)),
+            secret: false,
+        }
+    }
+
+    /// Whether to wipe what leaves the pool.
+    fn wipes(&self) -> bool {
+        self.secret && cfg!(feature = "zeroize")
     }
 
     /// The smallest vector of the pool that holds `n` values, else a new one.
-    fn take(&self, n: usize) -> Vec<Val<L>> {
-        let mut slots = self.0.borrow_mut();
+    fn take(&self, n: usize) -> Vals<L> {
+        let mut slots = self.slots.borrow_mut();
         let best = slots
             .iter()
             .enumerate()
@@ -595,17 +756,23 @@ impl<L: Lanes> Pool<L> {
             .min_by_key(|&(_, capacity)| capacity)
             .map(|(i, _)| i);
         match best {
-            Some(i) => slots[i].take().expect("a vector"),
-            None => Vec::with_capacity(n),
+            Some(i) => Vals::from_vec(slots[i].take().expect("a vector")),
+            None => Vals::with_capacity(n),
         }
     }
 
-    fn give(&self, mut v: Vec<Val<L>>) {
+    fn give(&self, v: Vals<L>) {
+        let mut v = v.into_vec();
         v.clear();
-        match self.0.borrow_mut().iter_mut().find(|slot| slot.is_none()) {
+        match self
+            .slots
+            .borrow_mut()
+            .iter_mut()
+            .find(|slot| slot.is_none())
+        {
             Some(slot) => *slot = Some(v),
             None => {
-                if cfg!(feature = "zeroize") {
+                if self.wipes() {
                     side_channel_toolkit::wipe::wipe_vec(&mut v);
                 }
             }
@@ -615,8 +782,8 @@ impl<L: Lanes> Pool<L> {
 
 impl<L: Lanes> Drop for Pool<L> {
     fn drop(&mut self) {
-        if cfg!(feature = "zeroize") {
-            for v in self.0.get_mut().iter_mut().flatten() {
+        if self.wipes() {
+            for v in self.slots.get_mut().iter_mut().flatten() {
                 side_channel_toolkit::wipe::wipe_vec(v);
             }
         }
@@ -710,11 +877,11 @@ impl<L: Lanes<F = Gf128>> Eval for ProverEval<'_, L> {
     }
 
     /// The smallest vector of the pool that holds `n` values, else a new one.
-    fn take_vals(&self, n: usize) -> Vec<Val<L>> {
+    fn take_vals(&self, n: usize) -> Vals<L> {
         self.pool.take(n)
     }
 
-    fn give_vals(&self, v: Vec<Val<L>>) {
+    fn give_vals(&self, v: Vals<L>) {
         self.pool.give(v);
     }
 }
@@ -725,9 +892,9 @@ impl<L: Lanes<F = Gf128>> Eval for ProverEval<'_, L> {
 /// constraint is evaluated, whether an earlier one failed or not, so that the time of the check
 /// does not depend on where a false witness fails.
 ///
-/// Its values are the witness's bits and what the constraints compute from them: it wipes every
-/// vector of values given back to it ([`Eval::take_vals`]). It keeps no pool, which would make it
-/// lose `Sync`, so each vector is wiped when it comes back.
+/// Its values are the witness's bits and what the constraints compute from them: it reuses the
+/// vectors of values given back to it from a pool, which it wipes when it is dropped
+/// ([`Eval::take_vals`]).
 ///
 /// Hidden: not part of the API, for the tests and the benchmarks.
 #[doc(hidden)]
@@ -740,6 +907,8 @@ pub struct CheckEval<'a> {
     failed: Mask,
     /// The constraints before the first that is not zero.
     leading: usize,
+    /// The vectors of values given back, reused and wiped on drop ([`Eval::take_vals`]).
+    pool: Pool<Gf128>,
 }
 
 impl<'a> CheckEval<'a> {
@@ -752,6 +921,7 @@ impl<'a> CheckEval<'a> {
             count: 0,
             failed: Mask::FALSE,
             leading: 0,
+            pool: Pool::new(),
         }
     }
 
@@ -804,11 +974,14 @@ impl Eval for CheckEval<'_> {
         self.count += 1;
     }
 
-    /// Wipes the vector, values of the witness, before it goes back to the allocator.
-    fn give_vals(&self, mut v: Vec<Val<Gf128>>) {
-        if cfg!(feature = "zeroize") {
-            side_channel_toolkit::wipe::wipe_vec(&mut v);
-        }
+    /// The smallest vector of the pool that holds `n` values, else a new one.
+    fn take_vals(&self, n: usize) -> Vals<Gf128> {
+        self.pool.take(n)
+    }
+
+    /// Back to the pool, which wipes the vectors, values of the witness, when the check ends.
+    fn give_vals(&self, v: Vals<Gf128>) {
+        self.pool.give(v);
     }
 
     /// $`a + b`$: at $`X = 1`$ a lift multiplies by one, so none is made.
@@ -1368,6 +1541,8 @@ pub(crate) struct CheckPass<'a, P: Products> {
     /// Whether a kernel ran ([`Eval::run_kernel`]).
     kernels: bool,
     p: P,
+    /// The vectors of values given back, reused and wiped on drop ([`Eval::take_vals`]).
+    pool: Pool<Gf128>,
 }
 
 impl<'a, P: Products> CheckPass<'a, P> {
@@ -1382,6 +1557,7 @@ impl<'a, P: Products> CheckPass<'a, P> {
             leading: 0,
             kernels: false,
             p,
+            pool: Pool::new(),
         }
     }
 
@@ -1442,10 +1618,12 @@ impl<P: Products> Eval for CheckPass<'_, P> {
         self.count += 1;
     }
 
-    fn give_vals(&self, mut v: Vec<Val<Gf128>>) {
-        if cfg!(feature = "zeroize") {
-            side_channel_toolkit::wipe::wipe_vec(&mut v);
-        }
+    fn take_vals(&self, n: usize) -> Vals<Gf128> {
+        self.pool.take(n)
+    }
+
+    fn give_vals(&self, v: Vals<Gf128>) {
+        self.pool.give(v);
     }
 
     #[inline(always)]
@@ -1654,11 +1832,11 @@ impl<L: LanesWith, P: Products, const FORMS: bool> Eval for ProverPass<'_, L, P,
         }
     }
 
-    fn take_vals(&self, n: usize) -> Vec<Val<L>> {
+    fn take_vals(&self, n: usize) -> Vals<L> {
         self.pool.take(n)
     }
 
-    fn give_vals(&self, v: Vec<Val<L>>) {
+    fn give_vals(&self, v: Vals<L>) {
         self.pool.give(v);
     }
 
@@ -1769,11 +1947,11 @@ impl<L: LanesWith, P: Products> Eval for ProverKernel<'_, L, P> {
         }
     }
 
-    fn take_vals(&self, n: usize) -> Vec<Val<L>> {
+    fn take_vals(&self, n: usize) -> Vals<L> {
         self.pool.take(n)
     }
 
-    fn give_vals(&self, v: Vec<Val<L>>) {
+    fn give_vals(&self, v: Vals<L>) {
         self.pool.give(v);
     }
 
@@ -1819,6 +1997,9 @@ pub(crate) struct VerifierPass<'a, P: Products> {
     ones: Vec<Gf128>,
     hasher: ZkHasher,
     p: P,
+    /// The vectors of values given back, reused ([`Eval::take_vals`]): public values, which the
+    /// pool spares an allocation each, and does not wipe.
+    pool: Pool<Gf128>,
 }
 
 impl<'a, P: Products> VerifierPass<'a, P> {
@@ -1841,6 +2022,7 @@ impl<'a, P: Products> VerifierPass<'a, P> {
                 ones: vec![Gf128::ONE; degree as usize + 1],
                 hasher,
                 p,
+                pool: Pool::public(),
             }
         })
     }
@@ -1856,6 +2038,14 @@ impl<P: Products> Sealed for VerifierPass<'_, P> {}
 impl<P: Products> Eval for VerifierPass<'_, P> {
     type F = Gf128;
     type L = Gf128;
+
+    fn take_vals(&self, n: usize) -> Vals<Gf128> {
+        self.pool.take(n)
+    }
+
+    fn give_vals(&self, v: Vals<Gf128>) {
+        self.pool.give(v);
+    }
 
     #[inline(always)]
     fn bit(&self, i: usize) -> Val<Gf128> {
@@ -1908,6 +2098,7 @@ impl<P: Products> Eval for VerifierPass<'_, P> {
             degree: self.degree,
             hasher: &mut self.hasher,
             p,
+            pool: &self.pool,
         };
         let out = p.run_kernel(k, &mut kernel);
         self.hasher.scale_with(self.x_pows[d], p);
@@ -1927,6 +2118,7 @@ pub(crate) struct VerifierKernel<'s, P: Products> {
     degree: u32,
     hasher: &'s mut ZkHasher,
     p: P,
+    pool: &'s Pool<Gf128>,
 }
 
 impl<P: Products> Sealed for VerifierKernel<'_, P> {}
@@ -1934,6 +2126,14 @@ impl<P: Products> Sealed for VerifierKernel<'_, P> {}
 impl<P: Products> Eval for VerifierKernel<'_, P> {
     type F = Gf128;
     type L = Gf128;
+
+    fn take_vals(&self, n: usize) -> Vals<Gf128> {
+        self.pool.take(n)
+    }
+
+    fn give_vals(&self, v: Vals<Gf128>) {
+        self.pool.give(v);
+    }
 
     #[inline(always)]
     fn bit(&self, i: usize) -> Val<Gf128> {
@@ -2132,8 +2332,8 @@ mod tests {
     }
 
     impl<L: Lanes> Kernel<L> for Mix<'_, L> {
-        type Output = Vec<Val<L>>;
-        fn run<E: Eval<F = L::F, L = L>>(self, e: &mut E) -> Vec<Val<L>> {
+        type Output = Vals<L>;
+        fn run<E: Eval<F = L::F, L = L>>(self, e: &mut E) -> Vals<L> {
             let inputs: Vec<Val<L>> = self.inputs.iter().map(|&v| e.kernel_input(v)).collect();
             let (a, b) = (e.bit(4), e.byte(8));
             let mut out = e.take_vals(8);

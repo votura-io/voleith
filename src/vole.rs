@@ -162,8 +162,15 @@ pub struct VoleCommitment {
     pub u: Secret<Vec<u8>>,
     /// The rows of $`V`$.
     pub v: Rows,
-    /// The corrections $`c_1, \dots, c_{\tau-1}`$, $`\hat\ell`$ bits each.
+    /// The corrections $`c_1, \dots, c_{\tau-1}`$, $`\hat\ell`$ bits each, public, wiped on
+    /// drop too.
     pub c: Vec<u8>,
+}
+
+impl Drop for VoleCommitment {
+    fn drop(&mut self) {
+        crate::wipe_public(&mut self.c);
+    }
 }
 
 /// $`\mathrm{VOLECommit}(r, \mathit{iv}, \hat\ell)`$.

@@ -9,8 +9,10 @@
 //! thread. The verifier's tasks, on public data, do not ([`Data`]). A task writes its results in
 //! place rather than returning them, so that no secret passes through rayon's own frames.
 //!
-//! A statement need not be `Sync`, so that the feature changes no signature: its work stays on the
-//! calling thread, and [`beside`] runs a task of the proof's own next to it.
+//! The statement's own work (the plain check, the preparation) runs as a task too, beside one of
+//! the proof's own ([`beside`]): a statement is `Sync`, and its prepared values `Send` and `Sync`.
+//! The tasks are rayon's jobs on the stack, and a thread outside the pool waits on the latch that
+//! rayon keeps for it, so that the tasks of a proof allocate nothing (`tests/wipe.rs`).
 
 /// The bytes of stack that a task overwrites when it is done: those that a proof overwrites
 /// (`proof::PROVER_STACK_WIPE`), as a task is a part of a proof.
@@ -203,24 +205,18 @@ pub(crate) fn for_each_chunk3<A: Send, B: Send, C: Send>(
     }
 }
 
-/// `work()` as a task of the proof's pool while the calling thread runs `here()`, which need not
-/// be `Send`: the statement's work beside the proof's own. Both are done when it returns. Without
+/// `here()`, the statement's work, and `work()`, the proof's own, as two tasks of the proof's pool
+/// at once (`rayon::join`, whose jobs live on the stack). Both are done when it returns. Without
 /// the feature `parallel`, `here()` and then `work()`.
 #[inline]
-pub(crate) fn beside<R>(kind: Data, work: impl FnOnce() + Send, here: impl FnOnce() -> R) -> R {
-    #[cfg(all(feature = "parallel", feature = "constant-time"))]
+pub(crate) fn beside<R: Send>(
+    kind: Data,
+    work: impl FnOnce() + Send,
+    here: impl FnOnce() -> R + Send,
+) -> R {
+    #[cfg(feature = "parallel")]
     {
-        side_channel_toolkit::dit::pool().in_place_scope(|s| {
-            s.spawn(|_| task(kind, work));
-            here()
-        })
-    }
-    #[cfg(all(feature = "parallel", not(feature = "constant-time")))]
-    {
-        rayon::in_place_scope(|s| {
-            s.spawn(|_| task(kind, work));
-            here()
-        })
+        install(|| rayon::join(|| task(kind, here), || task(kind, work)).0)
     }
     #[cfg(not(feature = "parallel"))]
     {

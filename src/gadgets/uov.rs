@@ -23,7 +23,7 @@ pub fn combine<F: Field>(pk: &PublicKey, gamma: &[F]) -> Vec<F> {
     let (n, m) = (pk.params().n(), pk.params().m());
     assert_eq!(gamma.len(), m, "one coefficient per equation");
     // γ_e · emb(v) for every byte v: the products of the 8 basis elements, then subset sums
-    let tables: Vec<[F; 256]> = gamma
+    let mut tables: Vec<[F; 256]> = gamma
         .iter()
         .map(|&g| {
             let mut basis = [g; 8];
@@ -48,6 +48,8 @@ pub fn combine<F: Field>(pk: &PublicKey, gamma: &[F]) -> Vec<F> {
             out.push(acc);
         }
     }
+    // public, as γ and the key are, and wiped all the same (`tests/wipe.rs`)
+    crate::wipe_public(&mut tables);
     out
 }
 
