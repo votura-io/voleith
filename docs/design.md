@@ -16,17 +16,17 @@ A proof has three steps:
    the verifier its side of the VOLE, with which it checks the combination.
 
 The Fiat–Shamir transform derives the challenges from hashes of what came before, so a proof is a
-single message. voleith differs from FAEST version 2 in four ways:
+single message. voleith differs from FAEST version 2 in three ways, which
+[the specification](specification.md) lists byte for byte:
 
 * **Your statement instead of AES.** Constraints may have any degree d ≥ 2, and are masked with
-  d − 1 VOLE masks.
+  d − 1 VOLE masks. The length of a proof follows from the profile, the number of witness bits
+  and the degree (`Shape::proof_bytes`), as that of a FAEST signature follows from its parameters.
 * **A context string.** It is hashed into the Fiat–Shamir transform, so a proof made for one
   context does not verify in another.
 * **Two hardening changes of FAEST version 3** (§1.1 of its specification). `iv = H4(iv_pre ‖ µ)`
   instead of `H4(iv_pre)`, against a multi-target attack on the leaf commitments. And `iv_pre`
   is hashed into `chall1`, against malleability through collisions of the 128-bit IV.
-* **Fixed-length proofs.** `Shape::proof_bytes` gives the length from the profile, the number of
-  witness bits and the degree.
 
 The security level is a type, a parameter of the profile and of `prove` and `verify`:
 `Profile::<L128>::SMALL` and `Profile::<L128>::FAST` have the VOLE parameters of FAEST-128s and

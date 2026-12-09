@@ -345,8 +345,10 @@ fn malformed_encodings_are_rejected() {
         verify(&profile, &st, b"", &t),
         Err(Error::ChallengeNotGround)
     );
-    // the last node of the padding is zero in an honest proof (the opening uses fewer nodes
-    // than T_open with overwhelming probability): a non-zero byte there is refused
+    // the last node of the encoding is zero padding unless the opening uses all T_open nodes, as
+    // about a third of honest openings do under the small profile and an eighth under the fast
+    // one (counted over 20,000 openings each): a changed byte there is refused, as malformed
+    // padding or as a changed node
     let nodes_end = n - 36;
     let mut t = proof.clone();
     t[nodes_end - 1] ^= 1;

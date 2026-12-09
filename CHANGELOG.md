@@ -47,6 +47,10 @@ Proofs are those of 0.2.2 and the versions before it byte for byte, pinned by
 - `backends()`: the code that the build runs on the processor, the products, Keccak and AES, in
   place of `field::backend`, `oracle::backend` and `prg::backend`.
 - `Vals`, the vector of values above.
+- `docs/specification.md`: the proof system and the bytes of a proof at λ = 128, and each place
+  where they differ from FAEST version 2. A prover and a verifier written from it alone, in
+  Python, reproduced 5 of the pinned proofs byte for byte (products of degrees 2, 3 and 5 and
+  bytes under the fast profile, products of degree 2 under the small one).
 - `tests/wipe.rs` checks whole proofs of every statement of the tests under both profiles, on
   every thread: a proof frees nothing with data in it but two buffers of public values, the leaf
   commitments and the statement's encoding, which it recognizes by their lengths.

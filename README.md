@@ -152,6 +152,8 @@ How each of these is checked, the results and the limits are in
 * [API documentation](https://docs.rs/voleith) on docs.rs
 * [How it works](docs/design.md): the proof system, constraint systems, gadgets and instruction
   sets
+* [Specification](docs/specification.md): the proof system and the bytes of a proof, and where
+  they differ from FAEST
 * [What is tested](docs/testing.md), and what is not
 * [Side channels and wiping](docs/side-channels.md)
 * [Performance](docs/performance.md)

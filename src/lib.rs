@@ -16,9 +16,9 @@
 //!   when they are dropped (feature `zeroize`).
 //! * With the feature `parallel`, proofs and verifications run on rayon's threads.
 //!
-//! Version 0.3, not audited. The design, the tests, the side-channel checks and the measurements
-//! are described in the [`docs/` folder](https://github.com/votura-io/voleith/tree/main/docs) of
-//! the repository.
+//! Version 0.3, not audited. The design, a specification of the proofs, the tests, the
+//! side-channel checks and the measurements are described in the
+//! [`docs/` folder](https://github.com/votura-io/voleith/tree/main/docs) of the repository.
 //!
 //! # Example
 //!
