@@ -84,8 +84,10 @@ and arm64 Linux and on macOS, which Memcheck cannot check.
 kernels, AES among them, and on the prover's passes and the plain check that `prove` runs. Each
 test times a fixed secret against random ones and flags beyond |t| = 4.5. Each target has a
 control, which gives both classes the same input and must pass, and a power by square and
-multiply is a leak that must show. A test that flags is repeated once with another seed, and
-fails only if the repeat flags too.
+multiply is a leak that must show. A test that flags is repeated once with another seed, in a new
+process, and fails only if the repeat flags too. Since 0.3.1 the repeat runs in a new process,
+because on AMD EPYC processors a flag can hold in every repeat within one process and not in the
+next process (below).
 
 On 2026-12-08, for voleith 0.2.1 with side-channel-toolkit 0.1.8, with 100,000 measurements per
 test, every one of the 34 tests behaved as expected and none needed a repeat (the targets of
@@ -117,7 +119,8 @@ slowest measurements: the means of the two classes differed by 0.003 ticks of ab
 inside the interval of the test, and the control passed (2.51). The run again on another runner
 passed (2.30), and in the same run Memcheck found no branch or address that depends on the bit.
 The term has not changed since 0.1.1. We count it a false alarm of that runner, and the screen
-keeps the target.
+keeps the target. Its repeat ran in the same process, as the screen's repeats did up to 0.3.0,
+which does not tell a flag of the process from one of the code (below).
 
 On GitHub's x86-64 runner, on 2026-12-08, the clean test of the transposition
 (`vole::transpose_group`), in the form that 0.2.1 releases and 0.2.2 keeps, flagged in one run and
@@ -138,8 +141,67 @@ this writing:
 
 The first run on a 7763 had its largest |t| in the test that flagged, the first-order test of the
 fastest 29.3 %, and the other two in second-order tests. Memcheck and the assembly checker find no
-branch or address that depends on the rows. We have not found the cause, nor seen the flag again,
-and the screen keeps the target.
+branch or address that depends on the rows. With ten times the measurements the flag came back on
+AMD processors, and operations that have no branch or address that depends on their data flag in
+the same way (below).
+
+### Flags that hold within one process, on AMD processors
+
+With a million measurements a test, on 2026-12-10, the clean test of the transposition of 128 rows
+failed, flag and repeat, on GitHub's AMD EPYC 7763 (|t| 4.59 and 7.49) and 9V45 (7.79 and 4.87),
+its control passing. Of 5 more runs on AMD runners (7763, 9V45 and 9V74), one flagged and passed
+its repeat (5.46, then 4.34) and the others passed (at most 4.44). On Intel Xeon runners it passed
+3 runs (at most 2.48), and in a fourth, on a Platinum 8573C, the control failed too (7.17 and
+6.60), so that run says nothing. The transposition of 192 rows, new in 0.3.1, passed on five AMD
+runners (at most 4.35) and one Intel runner. On the AMD EPYC (Zen 3) of `docs/performance.md`, a
+screen of every target with a million measurements failed the transposition of 192 rows (18.99 and
+14.01) and the control of `LeafHash` of 16 leaves (5.39 and 6.10), where both classes get the same
+input, and passed the other tests. On 2026-12-11, CI's screen at 100,000 measurements failed the
+eight nodes of AES-192 on an AMD EPYC 9V74 (14.51 and 14.08), a target that then passed six runs on
+GitHub's runners (7763, 9V45, 9V74 and Intel Xeon 6975P-C, at most 2.22, two of them with a
+million measurements) and six on the EPYC of `docs/performance.md`, one after a repeat.
+
+To see what flags, we copied side-channel-toolkit 0.1.8's loop of measurements into a program of
+our own and ran on that EPYC, with a million measurements each, the transposition on other fixed
+inputs, and two operations that have no branch and no address that depends on their data: a store
+of 64 bytes to the same place in every call, and a load of 64 bytes XORed into one word.
+
+| what is timed | fixed input | runs | flagged |
+|---|---|---|---|
+| the transposition of 192 rows | 0x6d in every byte (the screen's), zero, other constant bytes, 0x6d with one random byte in each row, a random row repeated | 65 | 8, \|t\| 7.6 to 23.1 |
+| | one random array | 10 | 0 |
+| the transposition of 128 rows | 0x6d in every byte, zero, 0xff, a random row repeated | 24 | 1, \|t\| 5.4 |
+| | one random array | 9 | 0 |
+| a copy, and an XOR of the rows into one, of the same bytes | 0x6d in every byte | 24 | 0 |
+| a store of 64 bytes | zero, 0x6d, 0xff or one random array | 52 | 8, \|t\| 4.5 to 36.8 |
+| a load of 64 bytes, XORed into one word | zero or 0x6d | 24 | 4, \|t\| 5.4 to 21.2 |
+| controls of the above | | 13 | 0 |
+
+A load or a store of 64 bytes flags about as often as the transposition, with either class the
+faster. The same test, with the same seed and so the same classes and data, flagged at 36.75 in one
+process, passed four times over in a second, and flagged at 7.69 with the other sign in a third.
+Within a process a result held, and between processes it changed: it follows something that each
+process sets anew, most likely where its memory lies, and a repeat within the process does not
+tell it from a leak. So CI's screen repeats a test that flags in a new process. That clears most
+of these flags, not all: in 4 runs of the transposition of 192 rows with a million measurements
+and the new repeat, two clean tests flagged and passed in the new process, and a control failed in
+both processes (9.21 and 6.06). The rate of the flags varied from one batch of runs to the next:
+21 of the 229 runs of the table flagged, at a load average of the machine near 120 from other
+programs, then 1 of 40 runs of the store, the load, the transposition and its control at a load
+near 56, and at that load 3 of the 8 first attempts of the screen's own runs above. The random
+input never flagged the transposition (19 runs) against 9 flags in 89 runs of the others, but at
+these rates the difference could be chance, and the prover transposes pseudorandom rows.
+
+A control's classes differ only in which of the two inputs that the toolkit draws for each
+measurement it keeps, read from its place. Keeping it by a blend of the bytes of both instead, so
+that no memory access depends on the class, gave no flag in 40 runs, against 1 in 40 the
+toolkit's way, interleaved with them: too few flags either way to tell.
+
+We do not know the mechanism. These runs show that on these processors a flag at this scale, also
+one that holds in a repeat within its process, does not show that an operation's time depends on
+its secret through its code. For the transposition, Memcheck and the assembly checker, which find
+no branch or address that depends on the rows, remain the evidence. The screen keeps the target
+and its input.
 
 ### A false alarm on Apple silicon, fixed in side-channel-toolkit 0.1.7
 

@@ -11,9 +11,12 @@
 //! Each line is the report of one test (`timing::Report`): the measurements, the means per call
 //! of the two classes, their difference with its 95 % interval, and the smallest difference that
 //! the run would have found. A test whose verdict is not the expected one runs once more with
-//! another seed, and fails only if the repeat agrees, since a statistic lands beyond the threshold
-//! now and then without a leak (side-channel-toolkit's README). The exit status is 0 when every
-//! test behaves as expected.
+//! another seed, in a new process of this program, and fails only if the repeat agrees, since a
+//! statistic lands beyond the threshold now and then without a leak (side-channel-toolkit's
+//! README). The new process matters: on AMD EPYC processors, a test of operations that have no
+//! branch or address that depends on their data, a load or a store of 64 bytes among them, can
+//! flag in one process and in every repeat within it, and pass in the next process
+//! (docs/side-channels.md). The exit status is 0 when every test behaves as expected.
 //!
 //! A secret that fits in a register enters in two random shares that the operation recombines,
 //! so that what the operation loads is random in both classes: on the Apple M4 a loaded value
@@ -642,10 +645,63 @@ fn usage() -> ExitCode {
     ExitCode::from(2)
 }
 
+/// Runs test `control` of the target at `index` with the seed of a repeat and prints its line:
+/// the second attempt of a test that did not behave as expected, which `main` runs in a process of
+/// its own (`--repeat INDEX clean|control`). Whether it behaved as expected, `None` if there is no
+/// such target.
+fn repeat(index: usize, control: bool, clock: Clock, measurements: Option<usize>) -> Option<bool> {
+    let target = TARGETS.get(index)?;
+    let expected = !control && target.kind == Kind::Leaky;
+    let label = match (control, target.kind) {
+        (true, _) => "control",
+        (false, Kind::Clean) => "clean",
+        (false, Kind::Leaky) => "leaky",
+    };
+    let name = format!("{} (repeat)", target.name);
+    let mut test = Test::new(name.as_str()).clock(clock);
+    if let Some(n) = measurements {
+        test = test.measurements(n);
+    }
+    let report = (target.run)(test, control);
+    let ok = report.leak() == expected;
+    println!("{:<5} {label:<8} {report}", if ok { "ok" } else { "FAIL" });
+    Some(ok)
+}
+
+/// The repeat of test `control` of the target at `index` in a new process of this program, with
+/// the options of this one: whether it behaved as expected, `None` if the process did not run.
+fn repeat_in_new_process(
+    index: usize,
+    control: bool,
+    measurements: Option<usize>,
+    use_dit: bool,
+) -> Option<bool> {
+    let mut cmd = std::process::Command::new(std::env::current_exe().ok()?);
+    if let Some(n) = measurements {
+        cmd.arg("--measurements").arg(n.to_string());
+    }
+    if !use_dit {
+        cmd.arg("--no-dit");
+    }
+    cmd.arg("--repeat")
+        .arg(index.to_string())
+        .arg(if control { "control" } else { "clean" });
+    let out = cmd.output().ok()?;
+    print!("{}", String::from_utf8_lossy(&out.stdout));
+    eprint!("{}", String::from_utf8_lossy(&out.stderr));
+    match out.status.code() {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    }
+}
+
 fn main() -> ExitCode {
     let mut measurements = None;
     let mut use_dit = true;
     let mut filter = String::new();
+    // the repeat of one test, which this program runs in a new process of itself
+    let mut repeat_of = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -654,12 +710,31 @@ fn main() -> ExitCode {
                 None => return usage(),
             },
             "--no-dit" => use_dit = false,
+            "--repeat" => {
+                let index = args.next().and_then(|i| i.parse::<usize>().ok());
+                let control = match args.next().as_deref() {
+                    Some("clean") => false,
+                    Some("control") => true,
+                    _ => return usage(),
+                };
+                match index {
+                    Some(i) => repeat_of = Some((i, control)),
+                    None => return usage(),
+                }
+            }
             _ if arg.starts_with('-') => return usage(),
             _ => filter = arg,
         }
     }
     let clock = Clock::best();
     let _dit = use_dit.then(dit::DitGuard::new);
+    if let Some((index, control)) = repeat_of {
+        return match repeat(index, control, clock, measurements) {
+            Some(true) => ExitCode::SUCCESS,
+            Some(false) => ExitCode::FAILURE,
+            None => usage(),
+        };
+    }
     println!(
         "timing_screen: clock {clock}, DIT {}, carry-less multiplication {}, Keccak {}",
         if dit::is_enabled() {
@@ -673,7 +748,8 @@ fn main() -> ExitCode {
         oracle::backend(),
     );
     let (mut checked, mut failed, mut repeated) = (0, 0, 0);
-    for target in TARGETS.iter().filter(|t| t.name.contains(&filter)) {
+    let targets = TARGETS.iter().enumerate();
+    for (index, target) in targets.filter(|(_, t)| t.name.contains(&filter)) {
         for control in [false, true] {
             let expected = !control && target.kind == Kind::Leaky;
             let label = match (control, target.kind) {
@@ -681,23 +757,24 @@ fn main() -> ExitCode {
                 (false, Kind::Clean) => "clean",
                 (false, Kind::Leaky) => "leaky",
             };
-            // a verdict that is not the expected one is tested again, with another seed
-            let mut name = target.name.to_string();
-            let ok = loop {
-                let mut test = Test::new(name.as_str()).clock(clock);
-                if let Some(n) = measurements {
-                    test = test.measurements(n);
-                }
-                let report = (target.run)(test, control);
-                let ok = report.leak() == expected;
-                if ok || name != target.name {
-                    println!("{:<5} {label:<8} {report}", if ok { "ok" } else { "FAIL" });
-                    break ok;
-                }
+            let mut test = Test::new(target.name).clock(clock);
+            if let Some(n) = measurements {
+                test = test.measurements(n);
+            }
+            let report = (target.run)(test, control);
+            let mut ok = report.leak() == expected;
+            if ok {
+                println!("{:<5} {label:<8} {report}", "ok");
+            } else {
+                // a verdict that is not the expected one is tested again, with another seed, in a
+                // new process (the module's docs), or in this one if the program cannot run itself
                 println!("{:<5} {label:<8} {report}", "again");
-                name.push_str(" (repeat)");
                 repeated += 1;
-            };
+                ok = match repeat_in_new_process(index, control, measurements, use_dit) {
+                    Some(ok) => ok,
+                    None => repeat(index, control, clock, measurements) == Some(true),
+                };
+            }
             checked += 1;
             if !ok {
                 failed += 1;

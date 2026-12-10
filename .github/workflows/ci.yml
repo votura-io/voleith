@@ -223,7 +223,9 @@ jobs:
 
   # A timing screen of the prover's work on secrets with dudect's test (examples/timing_screen.rs).
   # Shared runners are noisy, which hides small leaks. A target that flags runs again with another
-  # seed and fails only if the repeat flags too. Before side-channel-toolkit 0.1.7, the product in
+  # seed, in a new process, and fails only if the repeat flags too: on the AMD EPYC runners a flag
+  # can hold in every repeat within one process and not in the next process, also for a plain load
+  # or store of 64 bytes (docs/side-channels.md). Before side-channel-toolkit 0.1.7, the product in
   # GF(2^128) flagged on the macOS runner in most runs, its control too, from the toolkit's
   # preparation of the inputs (docs/side-channels.md), and the job did not fail the run. With 0.1.7
   # it passed five runs in a row, one of them after a repeat, so it fails the run again.

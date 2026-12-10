@@ -43,6 +43,16 @@ proves at every level as it is. Proofs at λ = 128 are those of 0.3.0 byte for b
   methods of `Field`, `field::Products` and `PlainProducts` over any field, `L4` over any field,
   `uhash::ZkHasher` over any field and `uhash::wide`, `vole::commit_in_pool`,
   `vole::transpose_group_wide`, and `prg::stream_192` and `prg::stream_256`.
+- The timing screen (`examples/timing_screen.rs`) repeats a test that flags in a new process of
+  itself rather than in the same one. On AMD EPYC processors a test can flag in one process and in
+  every repeat within it, and pass in the next, also for a plain load or store of 64 bytes
+  (`docs/side-channels.md`). CI's screen failed in this way on 2026-12-11 on an AMD EPYC 9V74, in
+  the eight nodes of AES-192, which passed 12 runs after it on GitHub's runners and an AMD EPYC.
+- Dependencies: the lockfile has `keccak` 0.2.3, whose permutation of one state runs with AVX2 or
+  AVX-512VL on x86-64 where the processor has them. voleith still requires 0.2. Against 0.2.2,
+  under the same code and in 6 rounds alternated, proofs and verifications take 0.957 to 1.003
+  times the time on an AMD EPYC (Zen 3), the verification of UOV up to 4 % less, and 0.979 to 1.011
+  times on an Apple M4, within the spread of its runs.
 
 ### Performance
 
