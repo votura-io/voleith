@@ -939,7 +939,7 @@ fn absorb_plain<F: Field, P: Products<F>>(p: P, h: F, xs: &[F], pw: &[F]) -> F {
 /// `verify` compiled with them (`run_kernel`), so that the products inline there as those of
 /// $`\mathrm{GF}(2^{128})`$ do. One product at a time: no batched kernel of four.
 macro_rules! large_products {
-    ($field:ident, $portable:expr, $($backend:ident => $mul:expr),* $(,)?) => {
+    ($field:ident, $portable:expr $(, $backend:ident => $mul:expr)* $(,)?) => {
         impl Products<$field> for PortableProducts {
             #[inline(always)]
             fn run_kernel<E: Eval, K: Kernel<E::L>>(self, k: K, e: &mut E) -> K::Output {

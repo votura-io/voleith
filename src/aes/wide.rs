@@ -42,12 +42,26 @@ impl WideRoundKeys {
 /// A key of AES-192 or AES-256.
 pub(crate) trait WideKey: Copy + Send + Sync + 'static {
     /// The rounds, $`N_r`$: 12 for AES-192, 14 for AES-256.
+    #[cfg_attr(
+        not(any(
+            all(target_arch = "aarch64", target_endian = "little"),
+            target_arch = "x86_64"
+        )),
+        allow(dead_code, reason = "only the backends of the instructions use it")
+    )]
     const NR: usize;
     /// The `aes` crate's cipher for this key size, which wipes its schedule when dropped.
     type Soft: BlockCipherEncrypt<BlockSize = U16> + Send + Sync;
     /// The `aes` crate's cipher under this key.
     fn soft(&self) -> Self::Soft;
     /// The key as two blocks: its first 16 bytes, then the others, zero padded.
+    #[cfg_attr(
+        not(any(
+            all(target_arch = "aarch64", target_endian = "little"),
+            target_arch = "x86_64"
+        )),
+        allow(dead_code, reason = "only the backends of the instructions use it")
+    )]
     fn halves(&self) -> [Block; 2];
 }
 
@@ -97,7 +111,10 @@ fn schedules<K: WideKey, const N: usize>(
         #[cfg(target_arch = "x86_64")]
         // SAFETY: both are detected only where the processor has AES-NI and SSSE3.
         Backend::AesNi | Backend::Vaes => unsafe { aesni::schedules(keys, out) },
-        Backend::Crate => {}
+        // the `aes` crate makes its own schedules
+        Backend::Crate => {
+            let _ = (keys, out);
+        }
     }
 }
 
@@ -180,6 +197,8 @@ pub(crate) fn blocks<K: WideKey, const N: usize, const B: usize>(
         // points to the `N B` blocks of `out`.
         Backend::AesNi | Backend::Vaes => unsafe { aesni::blocks::<K, N, B>(keys, bases, first) },
         _ => {
+            // for the backends of the instructions only
+            let _ = first;
             let mut soft = [[[0u8; 16]; B]; N];
             for ((o, key), base) in soft.iter_mut().zip(keys).zip(bases) {
                 for (b, x) in o.iter_mut().enumerate() {
