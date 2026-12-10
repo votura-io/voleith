@@ -1,14 +1,16 @@
 # Specification
 
-This page specifies the proofs of voleith 0.3 at the security level λ = 128, the one level of this
-version: the proof system, the bytes of a proof, and each place where they differ from FAEST,
-version 2 of its specification, and the two changes of its version 3 that voleith adopts. It aims
+This page specifies the proofs of voleith 0.3 at its security levels λ = 128, 192 and 256 (`L128`,
+and `L192` and `L256` since 0.3.1): the proof system, the bytes of a proof, and each place where
+they differ from FAEST, version 2 of its specification, and the two changes of its version 3 that
+voleith adopts. The levels run the same steps over their own fields and with their own sizes,
+which each section gives in terms of λ, with the values at λ = 128 where they help. It aims
 to be precise enough to write a verifier that accepts the proofs that voleith accepts and rejects
 the others, or a prover whose proofs voleith accepts. The code is the reference, and each section
 names the functions that it describes. [How voleith works](design.md) gives the overview.
 
-Proofs are the same byte for byte as those of 0.1.0. `tests/pinned_proofs.rs` pins the length and
-the SHA-256 of 20 of them ([Known answers](#known-answers)).
+Proofs at λ = 128 are the same byte for byte as those of 0.1.0. `tests/pinned_proofs.rs` pins the
+length and the SHA-256 of 20 of them at each level ([Known answers](#known-answers)).
 
 ## Conventions
 
@@ -22,23 +24,27 @@ the SHA-256 of 20 of them ([Known answers](#known-answers)).
 
 ### Fields
 
-| field | modulus | bytes of an element |
-|---|---|---|
-| GF(2¹²⁸) | x¹²⁸ + x⁷ + x² + x + 1 | 16 |
-| GF(2⁶⁴) | x⁶⁴ + x⁴ + x³ + x + 1 | 8 |
-| GF(2³⁸⁴) | x³⁸⁴ + x¹² + x³ + x² + 1 | 48 |
-| GF(2⁸) | x⁸ + x⁴ + x³ + x + 1 | 1 |
+| field | modulus | bytes of an element | use |
+|---|---|---|---|
+| GF(2¹²⁸) | x¹²⁸ + x⁷ + x² + x + 1 | 16 | the field of λ = 128 |
+| GF(2¹⁹²) | x¹⁹² + x⁷ + x² + x + 1 | 24 | the field of λ = 192 |
+| GF(2²⁵⁶) | x²⁵⁶ + x¹⁰ + x⁵ + x² + 1 | 32 | the field of λ = 256 |
+| GF(2⁶⁴) | x⁶⁴ + x⁴ + x³ + x + 1 | 8 | VOLEHash |
+| GF(2³⁸⁴) | x³⁸⁴ + x¹² + x³ + x² + 1 | 48 | LeafHash at λ = 128 |
+| GF(2⁵⁷⁶) | x⁵⁷⁶ + x¹³ + x⁴ + x³ + 1 | 72 | LeafHash at λ = 192 |
+| GF(2⁷⁶⁸) | x⁷⁶⁸ + x¹⁹ + x¹⁷ + x⁴ + 1 | 96 | LeafHash at λ = 256 |
+| GF(2⁸) | x⁸ + x⁴ + x³ + x + 1 | 1 | the field of UOV, embedded |
 
-An element is a polynomial in x over GF(2). ToField reads a byte string as one,
-ToField(s) = ∑ᵢ bitᵢ(s)·xⁱ, so that the bytes are the little-endian encoding of the integer whose
-bit i is the coefficient of xⁱ. ToBits is its inverse, in the bytes of the field. Addition is XOR.
-An integer n taken as an element of GF(2¹²⁸) is the element of that integer: 3 is x + 1, for
-instance (`field::Gf128`, `Gf128::from_le_bytes`, `Gf128::to_le_bytes`). GF(2⁶⁴) serves VOLEHash
-only, and GF(2³⁸⁴) LeafHash only.
+GF(2^λ) is the field of the level, and GF(2^{3λ}) that of its LeafHash. An element is a polynomial
+in x over GF(2). ToField reads a byte string as one, ToField(s) = ∑ᵢ bitᵢ(s)·xⁱ, so that the bytes
+are the little-endian encoding of the integer whose bit i is the coefficient of xⁱ. ToBits is its
+inverse, in the bytes of the field. Addition is XOR. An integer n taken as an element of GF(2^λ) is
+the element of that integer: 3 is x + 1, for instance (`field::Gf128`, `Gf192` and `Gf256`, their
+`from_le_bytes` and `to_le_bytes`).
 
-GF(2⁸) is embedded into GF(2¹²⁸) as FAEST embeds it, as a field homomorphism:
-embed(b) = ∑ᵢ bitᵢ(b)·βⁱ over i < 8, with β⁰ = 1 and β¹ to β⁷ the elements of `field::ALPHA`, here
-as integers in hexadecimal:
+GF(2⁸) is embedded into GF(2^λ) as FAEST embeds it, as a field homomorphism:
+embed(b) = ∑ᵢ bitᵢ(b)·βⁱ over i < 8, with β⁰ = 1 and β¹ to β⁷ these elements (`Field::ALPHA`), as
+integers in hexadecimal. At λ = 128:
 
 | power | element |
 |---|---|
@@ -50,35 +56,63 @@ as integers in hexadecimal:
 | β⁶ | 0xd681a5686c0c1f75c72bf2ef2521ff22 |
 | β⁷ | 0x0950311a4fb78fe07a7a8e94e136f9bc |
 
-β¹ is a root of x⁸ + x⁴ + x³ + x + 1, and the others are its powers (a test of `field`).
-sum_poly(v₀, …, v₁₂₇) = ∑ᵢ vᵢ·xⁱ combines 128 elements of GF(2¹²⁸) into one
-(`Gf128::sum_poly`).
+At λ = 192:
+
+| power | element |
+|---|---|
+| β¹ | 0x310bc8140e6b3662e665d76c966ebdeaccc8a3d56f389763 |
+| β² | 0xda933726d491db347bf61f19d5633f26b233619e7cf450bb |
+| β³ | 0x0c3b0d703c754ef68232e37706328d199c6d2c13f5398a0d |
+| β⁴ | 0x45ec519c94bc12517a5542ab0058d22edd20747cbd2bf75d |
+| β⁵ | 0xd67d146a4ba6704508168cb767debe84d8d50ce28ace2bf8 |
+| β⁶ | 0x29a6bd5f696cea43f3eaf7ae5fd72048970f9c76eed5e1ba |
+| β⁷ | 0xc77c56540f87c4b06019fd623906e9d3f5945dc265068571 |
+
+At λ = 256:
+
+| power | element |
+|---|---|
+| β¹ | 0x04c9a8cf20c95833df229845f8f1e16abed68d38a0474e67969788420bdefee7 |
+| β² | 0x064e4d699c5b4af1d14a0d376c00b0ea2ba5c48d2c42072fa95af52ad52289c1 |
+| β³ | 0x6195e3db7011f68dfb96573fad3fac101771831e533b0f5755dab3833f809d1d |
+| β⁴ | 0x56c24fd64f7688382a0778b6489ea03f752758911a30e3f6de010519b01bcdd5 |
+| β⁵ | 0x22270b6d71574ffc2fbe09947d49a9811bc4dbd440f1848298c2f529e98a30b6 |
+| β⁶ | 0xc03d372fd1fa29f3f001253ff2991f7eaced66c666f1afbc9e75afb9de44670b |
+| β⁷ | 0x133eea09d26b7bb82f652b2af4e815455237c4d625b86f0dba43b698b332e88b |
+
+At each level β¹ is a root of x⁸ + x⁴ + x³ + x + 1 and the others are its powers, so that the
+embedding is a homomorphism (the tests of `field`): of the eight roots in GF(2^λ), the one whose
+embedding gives faest-rs's vectors, found with SageMath, which also gives the constants of
+λ = 128.
+sum_poly(v₀, …, v_{λ−1}) = ∑ᵢ vᵢ·xⁱ combines λ elements of GF(2^λ) into one (`Field::sum_poly`).
 
 ## Parameters
 
-λ = 128 and B = 16 (`uhash::B_BITS`). A statement fixes ℓ, its number of witness bits, a multiple
-of 8, and d ≥ 2, the degree of its constraints. The vector u and every row of the VOLE
-correlations have
+λ is 128, 192 or 256, the level's `Level::LAMBDA`, and B = 16 (`uhash::B_BITS`). A statement fixes
+ℓ, its number of witness bits, a multiple of 8, and d ≥ 2, the degree of its constraints. The
+vector u and every row of the VOLE correlations have
 
-ℓ̂ = ℓ + (d − 1)λ + λ + B bits, that is ℓ̂/8 = ℓ/8 + 16d + 2 bytes (`Shape::lhat_bytes`).
+ℓ̂ = ℓ + (d − 1)λ + λ + B bits, that is ℓ̂/8 = ℓ/8 + (λ/8)·d + 2 bytes (`Shape::lhat_bytes`): 16d,
+24d or 32d bytes besides the witness and the 2.
 
 Their bit positions form three parts: the positions below ℓ mask the witness, the d − 1 blocks of
 λ positions from ℓ + kλ, for k = 0, …, d − 2, are the masks of QuickSilver, and the last λ + B
 positions are the part x₁ that VOLEHash adds to its output.
 
-The two profiles have the VOLE parameters of FAEST-128s and FAEST-128f, version 2 (`profile`):
+The two profiles of each level have the VOLE parameters of FAEST-λs and FAEST-λf, version 2
+(`profile`, `Profile::SMALL` and `Profile::FAST`):
 
-| | `Profile::SMALL` | `Profile::FAST` |
-|---|---|---|
-| name | "faest-v2-128s" | "faest-v2-128f" |
-| instances τ | 11 | 16 |
-| k | 12 | 8 |
-| τ₁, the instances of k bits | 0 | 8 |
-| τ − τ₁, the instances of k − 1 bits | 11 | 8 |
-| leaves L | 22,528 | 3,072 |
-| w_grind | 7 | 8 |
-| bits of chall3 that the instances cover, λ − w_grind | 121 | 120 |
-| T_open | 102 | 110 |
+| | 128s | 128f | 192s | 192f | 256s | 256f |
+|---|---|---|---|---|---|---|
+| name | "faest-v2-128s" | "faest-v2-128f" | "faest-v2-192s" | "faest-v2-192f" | "faest-v2-256s" | "faest-v2-256f" |
+| instances τ | 11 | 16 | 16 | 24 | 22 | 32 |
+| k | 12 | 8 | 12 | 8 | 12 | 8 |
+| τ₁, the instances of k bits | 0 | 8 | 4 | 16 | 8 | 24 |
+| τ − τ₁, the instances of k − 1 bits | 11 | 8 | 12 | 8 | 14 | 8 |
+| leaves L | 22,528 | 3,072 | 40,960 | 5,120 | 61,440 | 7,168 |
+| w_grind | 7 | 8 | 12 | 8 | 6 | 8 |
+| bits of chall3 that the instances cover, λ − w_grind | 121 | 120 | 180 | 184 | 250 | 248 |
+| T_open | 102 | 110 | 162 | 163 | 245 | 246 |
 
 For an instance i < τ and a leaf j of it (`Profile::depth` and the functions after it):
 
@@ -92,103 +126,109 @@ For an instance i < τ and a leaf j of it (`Profile::depth` and the functions af
   node of the tree that holds the leaf. The instances interleave their leaves over the nodes
   L − 1 to 2L − 2.
 
-**chall3.** chall3 has 16 bytes. It is ground if its bits λ − w_grind to λ − 1 are zero
-(`Profile::challenge_is_ground`): byte 15 ANDed with 0xfe is zero under the small profile, and
-byte 15 is zero under the fast one. Its lower bits name the leaf of each instance that the opening
-leaves closed (`Profile::decode_challenge`): Δᵢ is the integer whose bit b is bit
-bit_offset(i) + b of chall3, for b < depth(i). All 128 bits give Δ = ToField(chall3), and Δ[b]
-stands for bit b of chall3, the coefficient of xᵇ in Δ.
+**chall3.** chall3 has λ/8 bytes. It is ground if its bits λ − w_grind to λ − 1 are zero
+(`Profile::challenge_is_ground`): at λ = 128, byte 15 ANDed with 0xfe is zero under the small
+profile, and byte 15 is zero under the fast one. Its lower bits name the leaf of each instance that
+the opening leaves closed (`Profile::decode_challenge`): Δᵢ is the integer whose bit b is bit
+bit_offset(i) + b of chall3, for b < depth(i). All λ bits give Δ = ToField(chall3) in GF(2^λ), and
+Δ[b] stands for bit b of chall3, the coefficient of xᵇ in Δ.
 
 ## Random oracles
 
-Every oracle is SHAKE128 (FIPS 202) of its input followed by one separator byte,
-H(s) = SHAKE128(s ‖ separator), of which the first bytes are taken (`oracle`). The separators are
-those of faest-rs at λ = 128 (`random_oracles::RandomOracleShake128`).
+Every oracle is an extendable-output function of FIPS 202 of its input followed by one separator
+byte, H(s) = XOF(s ‖ separator), of which the first bytes are taken (`oracle`): SHAKE128 at
+λ = 128 and SHAKE256 at 192 and 256 (`Level::Xof`). The separators are those of faest-rs at every
+level (`random_oracles::RandomOracleShake128` and `RandomOracleShake256`).
 
-| oracle | separator | input | output |
-|---|---|---|---|
-| H0 | 0x00 | iv | 48τ bytes, the keys of LeafHash |
-| H1 | 0x01 | the leaf commitments of an instance, or the hashes of the τ instances | 32 bytes |
-| H2⁰ | 0x08 | E, the encoding of the statement | 32 bytes, µ |
-| H2¹ | 0x09 | µ ‖ com ‖ c ‖ iv_pre | 88 bytes, chall1 |
-| H2² | 0x0a | chall1 ‖ ũ ‖ the 128 hashes of the rows ‖ w̃ | 56 bytes, chall2 |
-| H2³ | 0x0b | chall2 ‖ ã₀ ‖ … ‖ ã_{d−1} ‖ le32(ctr) | 16 bytes, chall3 |
-| H3 | 0x03 | w ‖ µ ‖ ρ | 32 bytes, r ‖ iv_pre |
-| H4 | 0x04 | iv_pre ‖ µ | 16 bytes, iv |
+| oracle | separator | input | output | at λ = 128, 192, 256 |
+|---|---|---|---|---|
+| H0 | 0x00 | iv | (3λ/8)·τ bytes, the keys of LeafHash | 48τ, 72τ, 96τ |
+| H1 | 0x01 | the leaf commitments of an instance, or the hashes of the τ instances | 2λ/8 bytes | 32, 48, 64 |
+| H2⁰ | 0x08 | E, the encoding of the statement | 2λ/8 bytes, µ | 32, 48, 64 |
+| H2¹ | 0x09 | µ ‖ com ‖ c ‖ iv_pre | 5λ/8 + 8 bytes, chall1 | 88, 128, 168 |
+| H2² | 0x0a | chall1 ‖ ũ ‖ the λ hashes of the rows ‖ w̃ | 3λ/8 + 8 bytes, chall2 | 56, 80, 104 |
+| H2³ | 0x0b | chall2 ‖ ã₀ ‖ … ‖ ã_{d−1} ‖ le32(ctr) | λ/8 bytes, chall3 | 16, 24, 32 |
+| H3 | 0x03 | w ‖ µ ‖ ρ | λ/8 + 16 bytes, r ‖ iv_pre | 32, 40, 48 |
+| H4 | 0x04 | iv_pre ‖ µ | 16 bytes, iv | 16 at every level |
 
 H2⁰ to H2³ are `H2^0` to `H2^3` in the code. chall1, 5λ + 64 bits, is the key of VOLEHash, and
 chall2, 3λ + 64 bits, the key of ZKHash. The sections below give each input in full.
 
 A statement may also derive field elements from chall2 (`Challenge::coefficients`). The n
-elements for a label are ToField of the 16-byte pieces of
+elements for a label are ToField of the (λ/8)-byte pieces of
 
-SHAKE128("voleith/challenge-coefficients" ‖ le64(|label|) ‖ label ‖ chall2 ‖ 0x20),
+XOF("voleith/challenge-coefficients" ‖ le64(|label|) ‖ label ‖ chall2 ‖ 0x20),
 
-element i from byte 16i. The domain string has 30 bytes and no length before it, and the separator
-0x20 is one that no oracle of FAEST uses (`cs::challenge_coefficients`).
+element i from byte (λ/8)·i, with the level's XOF (SHAKE128 at λ = 128, SHAKE256 at 192 and 256).
+The domain string has 30 bytes and no length before it, and the separator 0x20 is one that no
+oracle of FAEST uses (`cs::challenge_coefficients`).
 
 ## The PRG
 
-PRG(key, iv, tweak), for a 16-byte key, a 16-byte iv and a 32-bit tweak, is AES-128 under the key
-in counter mode, as faest-rs `prg::PRG128` (`prg`, `aes::counter_block`):
+PRG(key, iv, tweak), for a (λ/8)-byte key, a 16-byte iv and a 32-bit tweak, is AES-λ under the
+key in counter mode (AES-128, AES-192 or AES-256), as faest-rs `prg::PRG128`, `PRG192` and
+`PRG256` (`prg`, `aes`, `aes::wide`, `aes::counter_block`):
 
 * the base block is iv with its last 4 bytes, the le32 encoding of some n, replaced by
   le32((n + tweak) mod 2³²),
 * counter block j is the base block with its first 4 bytes, the le32 encoding of some m, replaced
   by le32((m + j) mod 2³²),
-* the output is AES-128 of the counter blocks 0, 1, 2, … one after the other, cut to the length
-  needed.
+* the output is AES-λ of the counter blocks 0, 1, 2, … one after the other, 16 bytes each, cut to
+  the length needed.
 
 The protocol uses it three ways:
 
-| use | key | tweak | bytes |
-|---|---|---|---|
-| node α of the tree | K[α] | α | 32 |
-| leaf j of instance i | K[pos_in_tree(i, j)] | i + L − 1 | 64 |
-| the expansion of a leaf of instance i | its seed sdᵢ,ⱼ | i + 2³¹ | ℓ̂/8 |
+| use | key | tweak | bytes | at λ = 128, 192, 256 |
+|---|---|---|---|---|
+| node α of the tree | K[α] | α | 2λ/8 | 32, 48, 64 |
+| leaf j of instance i | K[pos_in_tree(i, j)] | i + L − 1 | 4λ/8 | 64, 96, 128 |
+| the expansion of a leaf of instance i | its seed sdᵢ,ⱼ | i + 2³¹ | ℓ̂/8 | |
 
 ## Universal hashes
 
-These are the universal hashes of FAEST v2 at λ = 128 (`uhash`, and the kernels of `field` that it
-calls).
+These are the universal hashes of FAEST v2 at each level (`uhash`, `uhash::wide`, and the kernels
+of `field` that they call). With n′ = λ/8, the bytes of an element of GF(2^λ):
 
-**VOLEHash(sd, x)**, for an 88-byte key sd and a byte string x of more than 18 bytes:
+**VOLEHash(sd, x)**, for a key sd of 5n′ + 8 bytes and a byte string x of more than n′ + 2 bytes:
 
-1. r₀, r₁, r₂, r₃ = ToField(sd[16j..16j + 16)) for j = 0, 1, 2, 3, and s = ToField(sd[64..80)),
-   in GF(2¹²⁸). t = ToField(sd[80..88)) in GF(2⁶⁴).
-2. x₀ = x[0..|x| − 18) and x₁ = x[|x| − 18..|x|).
-3. x₀ is padded with zero bytes to a multiple of 16 bytes, n blocks. yⱼ = ToField of block j in
-   GF(2¹²⁸) for j < n, and zⱼ = ToField of the 8 bytes from byte 8j in GF(2⁶⁴) for j < 2n.
-4. h₀ = ∑ⱼ yⱼ·sⁿ⁻¹⁻ʲ in GF(2¹²⁸), and h₁ = ∑ⱼ zⱼ·t²ⁿ⁻¹⁻ʲ in GF(2⁶⁴), over every word of the
-   padded x₀, those of the padding too.
-5. With h₁ taken as the element of GF(2¹²⁸) of the same integer, h₂ = r₀·h₀ + r₁·h₁ and
+1. r₀, r₁, r₂, r₃ = ToField(sd[n′j..n′j + n′)) for j = 0, 1, 2, 3, and s = ToField(sd[4n′..5n′)),
+   in GF(2^λ). t = ToField(sd[5n′..5n′ + 8)) in GF(2⁶⁴).
+2. x₀ = x[0..|x| − n′ − 2) and x₁ = x[|x| − n′ − 2..|x|).
+3. x₀ is padded with zero bytes to a multiple of n′ bytes, n blocks. yⱼ = ToField of block j in
+   GF(2^λ) for j < n, and zⱼ = ToField of the 8 bytes from byte 8j in GF(2⁶⁴) for
+   j < m = n·n′/8.
+4. h₀ = ∑ⱼ yⱼ·sⁿ⁻¹⁻ʲ in GF(2^λ), and h₁ = ∑ⱼ zⱼ·tᵐ⁻¹⁻ʲ in GF(2⁶⁴), over every word of the padded
+   x₀, those of the padding too.
+5. With h₁ taken as the element of GF(2^λ) of the same integer, h₂ = r₀·h₀ + r₁·h₁ and
    h₃ = r₂·h₀ + r₃·h₁.
-6. The output is (ToBits(h₂) ‖ ToBits(h₃)[0..2)) ⊕ x₁: 18 bytes, λ + B bits.
+6. The output is (ToBits(h₂) ‖ ToBits(h₃)[0..2)) ⊕ x₁: n′ + 2 bytes, λ + B bits (18, 26 or 34).
 
-**ZKHash(sd, C₀, …, Cₙ₋₁)**, for a 56-byte key sd and elements Cⱼ of GF(2¹²⁸):
-r₀ = ToField(sd[0..16)), r₁ = ToField(sd[16..32)) and s = ToField(sd[32..48)) in GF(2¹²⁸), and
-t = ToField(sd[48..56)), of degree below 64 but taken in GF(2¹²⁸). The hash is
+**ZKHash(sd, C₀, …, Cₙ₋₁)**, for a key sd of 3n′ + 8 bytes and elements Cⱼ of GF(2^λ):
+r₀ = ToField(sd[0..n′)), r₁ = ToField(sd[n′..2n′)) and s = ToField(sd[2n′..3n′)) in GF(2^λ), and
+t = ToField(sd[3n′..3n′ + 8)), of degree below 64 but taken in GF(2^λ). The hash is
 r₀·∑ⱼ Cⱼ·sⁿ⁻¹⁻ʲ + r₁·∑ⱼ Cⱼ·tⁿ⁻¹⁻ʲ. FAEST's ZKHash adds a last input x₁ to this, which a proof of
 voleith does not use: the masks enter through the polynomial M of QuickSilver instead
 (`ZkHasher::linear`).
 
-**LeafHash(uhash, x)**, for a 48-byte key and a 64-byte x: u = ToField(uhash) and
-x₁ = ToField(x[16..64)) in GF(2³⁸⁴), x₀ = ToField(x[0..16)), and the hash is ToBits(u·x₀ + x₁),
-48 bytes.
+**LeafHash(uhash, x)**, for a key of 3n′ bytes and an x of 4n′ bytes: u = ToField(uhash) and
+x₁ = ToField(x[n′..4n′)) in GF(2^{3λ}), x₀ = ToField(x[0..n′)), and the hash is
+ToBits(u·x₀ + x₁), 3n′ bytes: 48, 72 or 96.
 
 ## The vector commitment
 
 The batch all-but-one vector commitment of FAEST v2 (`bavc`): one tree of 2L − 1 nodes, whose L
 leaves are interleaved over the τ instances. K[α] is the key of node α.
 
-**BAVC.Commit(r, iv)**, for the 16-byte root seed r (`bavc::commit`):
+**BAVC.Commit(r, iv)**, for the root seed r of λ/8 bytes (`bavc::commit`):
 
-1. K[0] = r, and for α = 0, …, L − 2, K[2α + 1] ‖ K[2α + 2] = PRG(K[α], iv, α).
-2. The keys of LeafHash: uhashᵢ = H0(iv)[48i..48i + 48) for i < τ.
-3. Each leaf j of each instance i: x = PRG(K[pos_in_tree(i, j)], iv, i + L − 1), 64 bytes. The
-   seed of the leaf is sdᵢ,ⱼ = x[0..16), and its commitment comᵢ,ⱼ = LeafHash(uhashᵢ, x).
-4. hᵢ = H1(comᵢ,₀ ‖ comᵢ,₁ ‖ …), over the Nᵢ commitments of instance i in order, 32 bytes.
-5. com = H1(h₀ ‖ h₁ ‖ …), over the τ hashes in order, 32 bytes.
+1. K[0] = r, and for α = 0, …, L − 2, K[2α + 1] ‖ K[2α + 2] = PRG(K[α], iv, α), each key λ/8
+   bytes.
+2. The keys of LeafHash: uhashᵢ = H0(iv)[(3λ/8)·i..(3λ/8)·(i + 1)) for i < τ.
+3. Each leaf j of each instance i: x = PRG(K[pos_in_tree(i, j)], iv, i + L − 1), 4λ/8 bytes. The
+   seed of the leaf is sdᵢ,ⱼ = x[0..λ/8), and its commitment comᵢ,ⱼ = LeafHash(uhashᵢ, x), 3λ/8
+   bytes.
+4. hᵢ = H1(comᵢ,₀ ‖ comᵢ,₁ ‖ …), over the Nᵢ commitments of instance i in order, 2λ/8 bytes.
+5. com = H1(h₀ ‖ h₁ ‖ …), over the τ hashes in order, 2λ/8 bytes.
 
 The prover keeps every node key and every leaf commitment for the opening.
 
@@ -203,8 +243,8 @@ The prover keeps every node key and every leaf commitment for the opening.
    n_h − 2τ + 1 ≤ T_open nodes.
 4. The commitments: com_{i,Δᵢ} for i = 0, …, τ − 1.
 
-The opening is encoded as the τ commitments, 48 bytes each, then the nodes, 16 bytes each, then
-zero bytes up to T_open nodes: 16·(3τ + T_open) bytes (`Profile::decommitment_bytes`).
+The opening is encoded as the τ commitments, 3λ/8 bytes each, then the nodes, λ/8 bytes each, then
+zero bytes up to T_open nodes: (λ/8)·(3τ + T_open) bytes (`Profile::decommitment_bytes`).
 
 **BAVC.Reconstruct**, from the τ commitments and the T_open nodes of a proof
 (`bavc::reconstruct`):
@@ -228,8 +268,8 @@ zero bytes up to T_open nodes: 16·(3τ + T_open) bytes (`Profile::decommitment_
 1. (com, the node keys and leaf commitments, the seeds sdᵢ,ⱼ) = BAVC.Commit(r, iv).
 2. Each leaf seed is expanded: rᵢ,ⱼ = PRG(sdᵢ,ⱼ, iv, i + 2³¹), ℓ̂/8 bytes.
 3. For each instance i, uᵢ = ⊕ rᵢ,ⱼ over its Nᵢ leaves, and for b < depth(i), row
-   bit_offset(i) + b of V is ⊕ rᵢ,ⱼ over the leaves j whose bit b is 1. V has λ = 128 rows of
-   ℓ̂/8 bytes, V[0] to V[127], and its last w_grind rows are zero.
+   bit_offset(i) + b of V is ⊕ rᵢ,ⱼ over the leaves j whose bit b is 1. V has λ rows of ℓ̂/8
+   bytes, V[0] to V[λ − 1], and its last w_grind rows are zero.
 4. u = u₀, and the corrections are cᵢ = uᵢ ⊕ u₀ for i = 1, …, τ − 1, sent as
    c = c₁ ‖ … ‖ c_{τ−1}, (τ − 1)·ℓ̂/8 bytes.
 
@@ -243,8 +283,8 @@ zero bytes up to T_open nodes: 16·(3τ + T_open) bytes (`Profile::decommitment_
 For a ground chall3, Q[b] = V[b] ⊕ Δ[b]·u for every row b, where Δ[b]·u is u if Δ[b] = 1 and
 zero bytes otherwise (`tests/faest_vectors.rs` checks it row by row).
 
-**Columns.** The transposition turns the 128 rows into one element per bit position p
-(`vole::transpose`): v(p) is the sum over b < 128 of bitₚ(V[b])·xᵇ, and q(p) the same from Q.
+**Columns.** The transposition turns the λ rows into one element of GF(2^λ) per bit position p
+(`Level::transpose`): v(p) is the sum over b < λ of bitₚ(V[b])·xᵇ, and q(p) the same from Q.
 Then q(p) = v(p) + bitₚ(u)·Δ, the VOLE correlation of position p. The protocol uses the positions
 p < ℓ + (d − 1)λ.
 
@@ -255,7 +295,7 @@ relation and its public inputs (`write_public`, which must determine the constra
 which computes from chall2 what the constraints need, and `constraints`, a program that emits the
 constraints through an evaluator (`cs::Eval`). The prover and the verifier run the same program.
 
-**Values.** A value is a pair (a, e) of an element of GF(2¹²⁸) and a degree. At a point X, with
+**Values.** A value is a pair (a, e) of an element of GF(2^λ) and a degree. At a point X, with
 the values bᵢ of the witness bits, the operations of `Eval` give these values, each lower degree
 lifted by a power of X so that every term is homogeneous:
 
@@ -283,7 +323,7 @@ Three evaluations run the program:
 
 | evaluation | X | bᵢ | `prepare` of |
 |---|---|---|---|
-| the plain check of the prover | 1 | wᵢ | 56 zero bytes |
+| the plain check of the prover | 1 | wᵢ | 3λ/8 + 8 zero bytes |
 | the prover | a variable | wᵢ·X + v(i) | chall2 |
 | the verifier | Δ | q(i) + w̃ᵢ·Δ | chall2 |
 
@@ -298,12 +338,12 @@ r₁·∑ⱼ fⱼ(w)·tⁿ⁻¹⁻ʲ, zero for a witness that satisfies every co
 
 ## The statement hash µ
 
-`proof::hash_mu`. µ = H2⁰(E), 32 bytes, where E is six items, each after its length in le64:
+`proof::hash_mu`. µ = H2⁰(E), 2λ/8 bytes, where E is six items, each after its length in le64:
 
 | item | length | bytes |
 |---|---|---|
 | the tag | 10 | "voleith-v1" |
-| the profile | 13 | "faest-v2-128s" or "faest-v2-128f" |
+| the profile | 13 | its name, such as "faest-v2-128s" ([Parameters](#parameters)) |
 | ℓ | 8 | le64(ℓ) |
 | d | 8 | le64(d) |
 | the statement | any | public, what `write_public` writes |
@@ -315,7 +355,7 @@ encoding injective.
 
 ## Proving
 
-`proof::prove` (`prove_inner` at λ = 128). The inputs are the profile, the statement, the witness
+`proof::prove` (`prove_inner`). The inputs are the profile, the statement, the witness
 w of ℓ/8 bytes, the context ctx, and ρ, 32 bytes that the caller's random number generator gives
 in one request before anything is hashed. The same ρ gives the same proof, with the feature
 `parallel` or without it.
@@ -325,19 +365,20 @@ in one request before anything is hashed. The same ρ gives the same proof, with
    `WitnessDoesNotSatisfy` with the index of the first that is not. Without the feature `parallel`
    the plain check runs before anything is committed, and with it beside the commitment, which is
    then dropped.
-1. **µ and the seeds.** µ = H2⁰(E). r ‖ iv_pre = H3(w ‖ µ ‖ ρ): the root seed r is its first 16
+1. **µ and the seeds.** µ = H2⁰(E). r ‖ iv_pre = H3(w ‖ µ ‖ ρ): the root seed r is its first λ/8
    bytes and iv_pre the other 16. iv = H4(iv_pre ‖ µ).
 2. **The VOLE commitment.** VOLECommit(r, iv, ℓ̂) gives com, the node keys and leaf commitments,
    u, the rows of V and c.
 3. **The VOLE check.** chall1 = H2¹(µ ‖ com ‖ c ‖ iv_pre). ũ = VOLEHash(chall1, u).
    w̃ = w ⊕ u[0..ℓ/8). chall2 = H2²(chall1 ‖ ũ ‖ VOLEHash(chall1, V[0]) ‖ … ‖
-   VOLEHash(chall1, V[127]) ‖ w̃), with the hashes of all 128 rows, the zero rows too. The
+   VOLEHash(chall1, V[λ − 1]) ‖ w̃), with the hashes of all λ rows, the zero rows too. The
    statement's `prepare` runs on chall2.
 4. **QuickSilver.** With bᵢ = wᵢ·X + v(i), the constraint hash is Z(X), the sum of Aₖ·Xᵏ for
    k < d, its coefficient of Xᵈ being zero for a witness that satisfies every constraint. For
    k = 0, …, d − 2 the masks are
-   * u*ₖ = ToField(u[ℓ/8 + 16k..ℓ/8 + 16k + 16)), the λ bits of u from position ℓ + kλ,
-   * v*ₖ = sum_poly(v(ℓ + kλ), v(ℓ + kλ + 1), …, v(ℓ + kλ + 127)),
+   * u*ₖ = ToField(u[ℓ/8 + (λ/8)·k..ℓ/8 + (λ/8)·(k + 1))), the λ bits of u from position
+     ℓ + kλ,
+   * v*ₖ = sum_poly(v(ℓ + kλ), v(ℓ + kλ + 1), …, v(ℓ + kλ + λ − 1)),
 
    and M(X) is the sum of (u*ₖ·X + v*ₖ)·Xᵏ over the same k. Its coefficients are M₀ = v*₀,
    Mₖ = u*ₖ₋₁ + v*ₖ for 0 < k < d − 1, and M_{d−1} = u*_{d−2}. The prover's coefficients are
@@ -357,7 +398,7 @@ satisfies every constraint, Z has degree at most d − 1, so these coefficients 
 `sponge::grind`, `Profile::challenge_is_ground`, `bavc::opening_fits`. The counter ctr is an
 integer of 32 bits. For ctr = 0, 1, 2, … in this order:
 
-1. chall3 = H2³(chall2 ‖ ToBits(ã₀) ‖ … ‖ ToBits(ã_{d−1}) ‖ le32(ctr)), 16 bytes.
+1. chall3 = H2³(chall2 ‖ ToBits(ã₀) ‖ … ‖ ToBits(ã_{d−1}) ‖ le32(ctr)), λ/8 bytes.
 2. chall3 must be ground.
 3. The opening for the hidden leaves Δᵢ of chall3 must fit: n_h < 2τ + T_open (BAVC.Open).
 
@@ -374,19 +415,28 @@ header:
 | field | content | bytes |
 |---|---|---|
 | c | the corrections c₁ ‖ … ‖ c_{τ−1} | (τ − 1)·ℓ̂/8 |
-| ũ | VOLEHash(chall1, u) | 18 |
+| ũ | VOLEHash(chall1, u) | λ/8 + 2 |
 | w̃ | w ⊕ u[0..ℓ/8), `d` in the code and in FAEST | ℓ/8 |
-| ã | ToBits(ã₁) ‖ … ‖ ToBits(ã_{d−1}) | 16·(d − 1) |
-| coms | com_{i,Δᵢ} for i = 0, …, τ − 1 | 48τ |
-| nodes | the nodes of BAVC.Open in order, then zero bytes | 16·T_open |
-| chall3 | | 16 |
+| ã | ToBits(ã₁) ‖ … ‖ ToBits(ã_{d−1}) | (λ/8)·(d − 1) |
+| coms | com_{i,Δᵢ} for i = 0, …, τ − 1 | (3λ/8)·τ |
+| nodes | the nodes of BAVC.Open in order, then zero bytes | (λ/8)·T_open |
+| chall3 | | λ/8 |
 | iv_pre | | 16 |
 | ctr | le32(ctr) | 4 |
 
-Its length is τ·(ℓ/8 + 16d + 50) + 16·T_open + 36 bytes, which depends only on the profile, ℓ
-and d: 11ℓ/8 + 176d + 2,218 under the small profile and 2ℓ + 256d + 2,596 under the fast one.
+Its length is τ·(ℓ/8 + (λ/8)·d + 2 + 3λ/8) + (λ/8)·(T_open + 1) + 20 bytes, which depends only on
+the profile, ℓ and d:
 
-For ℓ = 32 and d = 2, the statement of products of degree 2 in the tests:
+| profile | bytes |
+|---|---|
+| 128s | 11ℓ/8 + 176d + 2,218 |
+| 128f | 2ℓ + 256d + 2,596 |
+| 192s | 2ℓ + 384d + 5,116 |
+| 192f | 3ℓ + 576d + 5,732 |
+| 256s | 11ℓ/4 + 704d + 10,048 |
+| 256f | 4ℓ + 1,024d + 11,060 |
+
+For ℓ = 32 and d = 2, the statement of products of degree 2 in the tests, at λ = 128:
 
 | field | small: offset | small: bytes | fast: offset | fast: bytes |
 |---|---|---|---|---|
@@ -401,17 +451,19 @@ For ℓ = 32 and d = 2, the statement of products of degree 2 in the tests:
 | ctr | 2,610 | 4 | 3,168 | 4 |
 | total | | 2,614 | | 3,172 |
 
-Other statements of the tests, whose lengths `tests/pinned_proofs.rs` pins:
+Other statements of the tests, whose lengths `tests/pinned_proofs.rs` pins, which the formula
+above gives:
 
-| statement | ℓ | d | small | fast |
-|---|---|---|---|---|
-| products of degree 16 | 128 | 16 | 5,210 | 6,948 |
-| SHAKE256 preimage, degree 2 | 37,120 | 2 | 53,610 | 77,348 |
-| SHAKE256 preimage, degree 16 | 6,720 | 16 | 14,274 | 20,132 |
+| statement | ℓ | d | 128s | 128f | 192s | 192f | 256s | 256f |
+|---|---|---|---|---|---|---|---|---|
+| products of degree 2 | 32 | 2 | 2,614 | 3,172 | 5,948 | 6,980 | 11,544 | 13,236 |
+| products of degree 16 | 128 | 16 | 5,210 | 6,948 | 11,516 | 15,332 | 21,664 | 27,956 |
+| SHAKE256 preimage, degree 2 | 37,120 | 2 | 53,610 | 77,348 | 80,124 | 118,244 | 113,536 | 161,588 |
+| SHAKE256 preimage, degree 16 | 6,720 | 16 | 14,274 | 20,132 | 24,700 | 35,108 | 39,792 | 54,324 |
 
 ## Verification
 
-`proof::verify` (`verify_128`). The inputs are the profile, the statement, the context ctx and the
+`proof::verify` (`verify_body`). The inputs are the profile, the statement, the context ctx and the
 proof. The verifier runs these steps in order, and each check that fails ends it with the error
 named:
 
@@ -423,13 +475,13 @@ named:
    Δᵢ of chall3.
 6. BAVC.Reconstruct from the fields coms and nodes. If the opening needs more nodes than T_open,
    or a node after those that it needs has a byte that is not zero, `MalformedOpening`.
-   VOLEReconstruct then gives com and the rows Q[0] to Q[127].
+   VOLEReconstruct then gives com and the rows Q[0] to Q[λ − 1].
 7. Δ = ToField(chall3). The columns q(p) for p < ℓ + (d − 1)λ, and bᵢ = q(i) + w̃ᵢ·Δ for i < ℓ.
 8. chall1 = H2¹(µ ‖ com ‖ c ‖ iv_pre). For each row b, Q̃[b] = VOLEHash(chall1, Q[b]) ⊕ Δ[b]·ũ.
-   chall2 = H2²(chall1 ‖ ũ ‖ Q̃[0] ‖ … ‖ Q̃[127] ‖ w̃). The statement's `prepare` runs on chall2.
+   chall2 = H2²(chall1 ‖ ũ ‖ Q̃[0] ‖ … ‖ Q̃[λ − 1] ‖ w̃). The statement's `prepare` runs on chall2.
 9. The constraint hash Z(Δ) at X = Δ with these bᵢ, and for k = 0, …, d − 2
-   q*ₖ = sum_poly(q(ℓ + kλ), …, q(ℓ + kλ + 127)), from the columns without w̃. ãₖ, for k ≥ 1,
-   is ToField of the k-th 16 bytes of the field ã. Then ã₀ = Z(Δ) + S₁ + S₂, with S₁ the sum of
+   q*ₖ = sum_poly(q(ℓ + kλ), …, q(ℓ + kλ + λ − 1)), from the columns without w̃. ãₖ, for k ≥ 1,
+   is ToField of the k-th λ/8 bytes of the field ã. Then ã₀ = Z(Δ) + S₁ + S₂, with S₁ the sum of
    q*ₖ·Δᵏ over k = 0, …, d − 2 and S₂ the sum of ãₖ·Δᵏ over k = 1, …, d − 1.
 10. chall3′ = H2³(chall2 ‖ ToBits(ã₀) ‖ ã ‖ ctr), with the fields ã and ctr as the proof has
     them. The proof is accepted if chall3′ = chall3, else `Rejected`.
@@ -452,8 +504,9 @@ these changes (the documentation of `proof`, and [How voleith works](design.md))
    ℓ̂ = ℓ + (d − 1)λ + λ + B. The mask polynomial M has d − 1 terms, the proof carries the d − 1
    coefficients ã₁ to ã_{d−1}, and H2³ hashes all d. The length of a proof follows from the
    profile, ℓ and d (`Shape::proof_bytes`). `tests/faest_vectors.rs` reproduces the VOLE vectors
-   of faest-rs with rows of 210 bytes, which its comment gives as ℓ̂ = ℓ + 3λ + B of FAEST-128 v2
-   with ℓ = 1280, a figure that this page takes from that comment and does not check.
+   of faest-rs with rows of 210, 386 and 486 bytes at λ = 128, 192 and 256, ℓ̂ = ℓ + 3λ + B with
+   ℓ of 160, 312 and 388 bytes, the witnesses of FAEST v2 at those levels by the comment of
+   faest-rs's test, a figure that this page takes from that comment and does not check.
 3. **The statement hash µ** hashes the tag "voleith-v1", the profile's name, ℓ, d, the statement's
    public encoding and a context string, each after its length
    ([The statement hash µ](#the-statement-hash-µ)). A proof made under one context is rejected
@@ -463,27 +516,30 @@ these changes (the documentation of `proof`, and [How voleith works](design.md))
 5. **chall1 = H2¹(µ ‖ com ‖ c ‖ iv_pre)**: iv_pre is hashed into chall1, the second change of FAEST
    version 3, against malleability through collisions of the 128-bit IV.
 6. **Coefficients from chall2.** A statement may derive field elements from chall2 with
-   `Challenge::coefficients`, SHAKE128 with the separator 0x20, which no oracle of FAEST uses.
+   `Challenge::coefficients`, the level's XOF with the separator 0x20, which no oracle of FAEST
+   uses.
 
 The building blocks are FAEST v2's, and `tests/faest_vectors.rs` reproduces the test vectors of
-faest-rs for them byte for byte at λ = 128 under both profiles: the fields and the embedding of
-GF(2⁸), the PRG and the leaf commitments, LeafHash, VOLEHash and ZKHash, the commitment, opening
-and reconstruction of the vector commitment, and VOLECommit and VOLEReconstruct. The separators
-of the oracles, the parameters of the profiles, the decoding of chall3 and its grinding check are
-those of faest-rs (`random_oracles::RandomOracleShake128`, `Tau128Small`, `Tau128Fast`, `WGRIND`,
-`decode_all_chall_3`, `check_challenge_3`). voleith finds the coefficients Aₖ by evaluating the
-constraints at d points and interpolating ([How voleith works](design.md)), which gives the same
-coefficients.
+faest-rs for them byte for byte at every level under both profiles: the fields and the embedding
+of GF(2⁸), the PRG and the leaf commitments, LeafHash, VOLEHash and ZKHash, the commitment,
+opening and reconstruction of the vector commitment, and VOLECommit and VOLEReconstruct. The
+separators of the oracles, the parameters of the profiles, the decoding of chall3 and its grinding
+check are those of faest-rs (`random_oracles::RandomOracleShake128` and `RandomOracleShake256`,
+`Tau128Small` to `Tau256Fast`, `WGRIND`, `decode_all_chall_3`, `check_challenge_3`). voleith
+finds the coefficients Aₖ by evaluating the constraints at d points and interpolating
+([How voleith works](design.md)), which gives the same coefficients.
 
 ## Known answers
 
 * `tests/faest_vectors.rs`: the test vectors of faest-rs, its version 0.3.0 at the commit
   `0109819d2115e87fd57a34c80dccaa6a7a5a9996`, as `tests/data/faest/README.md` lists them.
-* The unit test of `oracle`: H0 and H1 against the known answers of faest-rs.
-* `tests/pinned_proofs.rs`: the length and the SHA-256 of 20 proofs, of the statements of
-  `tests/common/mod.rs` under both profiles, with the context "pinned". The 32 bytes of ρ are the
-  first 32 bytes of the generator of the tests for the label "prove " followed by the name of the
-  case, such as "prove products, degree 2, faest-v2-128s". That generator is
+* The unit tests of `oracle`: H0 and H1 against the known answers of faest-rs over SHAKE128, and
+  H1 over SHAKE256.
+* `tests/pinned_proofs.rs`: the length and the SHA-256 of 20 proofs at each level, of the
+  statements of `tests/common/mod.rs` under both profiles, with the context "pinned" and the UOV
+  parameters of the level (uov-Ip at λ = 128, uov-III at 192, uov-V at 256). The 32 bytes of ρ
+  are the first 32 bytes of the generator of the tests for the label "prove " followed by the name
+  of the case, such as "prove products, degree 2, faest-v2-128s". That generator is
   SHAKE128("voleith/tests/rng" ‖ le64(|label|) ‖ label), and it also makes the witnesses. This
   case has 2,614 bytes and the SHA-256
   085c5c82ca207f47d776be3a3ef71e3b4be2bde21cff3540669c19d6aa83857e.
