@@ -140,6 +140,20 @@ pub trait Field:
     #[doc(hidden)]
     const ALPHA: [Self; 7];
 
+    /// The basis $`1, \beta, \dots, \beta^7`$ of the embedding of $`\mathrm{GF}(2^8)`$:
+    /// [`Self::ONE`] and [`Self::ALPHA`]. Hidden: not part of the API.
+    #[doc(hidden)]
+    const BETA: [Self; 8] = [
+        Self::ONE,
+        Self::ALPHA[0],
+        Self::ALPHA[1],
+        Self::ALPHA[2],
+        Self::ALPHA[3],
+        Self::ALPHA[4],
+        Self::ALPHA[5],
+        Self::ALPHA[6],
+    ];
+
     /// The vectors of elements that the process keeps for the next proof (`keep`). Hidden: not
     /// part of the API.
     #[doc(hidden)]
@@ -169,6 +183,48 @@ pub trait Field:
     /// Hidden: not part of the API.
     #[doc(hidden)]
     fn from_u64(x: u64) -> Self;
+
+    /// Runs `w` with the products of this field, their backend chosen once (`with_products`
+    /// for $`\mathrm{GF}(2^{128})`$, [`PlainProducts`] for the others). Hidden: not part of the
+    /// API.
+    #[doc(hidden)]
+    fn with_products<W: WithProducts<Self>>(w: W) -> W::Output;
+
+    /// The element ANDed with `mask`, all ones or zero: kept or dropped without a branch. Hidden:
+    /// not part of the API.
+    #[doc(hidden)]
+    fn masked(self, mask: u128) -> Self;
+
+    /// A word that is zero exactly when the element is: its limbs ORed together, without a
+    /// branch. Hidden: not part of the API.
+    #[doc(hidden)]
+    fn or_limbs(self) -> u128;
+
+    /// `ZKHash`'s absorption ([`zk_absorb`] in $`\mathrm{GF}(2^{128})`$, its backend detected at
+    /// each call), for the hashers that are not given products. Hidden: not part of the API.
+    #[doc(hidden)]
+    #[inline]
+    fn zk_absorb(h: [Self; 2], xs: &[Self], pows: [&[Self]; 2]) -> [Self; 2] {
+        Products::<Self>::zk_absorb(PlainProducts, h, xs, pows)
+    }
+
+    /// The four products $`a_i b_i`$: in one call of the batched kernels for
+    /// $`\mathrm{GF}(2^{128})`$, one by one for the others. Hidden: not part of the API.
+    #[doc(hidden)]
+    #[inline(always)]
+    fn mul4(a: &[Self; 4], b: &[Self; 4]) -> [Self; 4] {
+        core::array::from_fn(|i| a[i] * b[i])
+    }
+
+    /// The vectors of values of one point over this field that the process keeps (`keep`).
+    /// Hidden: not part of the API.
+    #[doc(hidden)]
+    fn val_kept() -> &'static crate::keep::Slots<crate::cs::Val<Self>>;
+
+    /// The vectors of values of four points over this field that the process keeps (`keep`).
+    /// Hidden: not part of the API.
+    #[doc(hidden)]
+    fn l4_kept() -> &'static crate::keep::Slots<crate::cs::Val<crate::cs::L4<Self>>>;
 }
 
 mod large;
@@ -349,6 +405,42 @@ impl Field for Gf128 {
     #[inline(always)]
     fn from_u64(x: u64) -> Self {
         Self(u128::from(x))
+    }
+
+    #[inline]
+    fn with_products<W: WithProducts<Self>>(w: W) -> W::Output {
+        with_products(w)
+    }
+
+    #[inline(always)]
+    fn masked(self, mask: u128) -> Self {
+        Self(self.0 & mask)
+    }
+
+    #[inline(always)]
+    fn or_limbs(self) -> u128 {
+        self.0
+    }
+
+    #[inline]
+    fn zk_absorb(h: [Self; 2], xs: &[Self], pows: [&[Self]; 2]) -> [Self; 2] {
+        zk_absorb(h, xs, pows)
+    }
+
+    #[inline(always)]
+    fn mul4(a: &[Self; 4], b: &[Self; 4]) -> [Self; 4] {
+        mul4(a, b)
+    }
+
+    fn val_kept() -> &'static crate::keep::Slots<crate::cs::Val<Self>> {
+        static KEPT: crate::keep::Slots<crate::cs::Val<Gf128>> = crate::keep::Slots::new();
+        &KEPT
+    }
+
+    fn l4_kept() -> &'static crate::keep::Slots<crate::cs::Val<crate::cs::L4<Self>>> {
+        static KEPT: crate::keep::Slots<crate::cs::Val<crate::cs::L4<Gf128>>> =
+            crate::keep::Slots::new();
+        &KEPT
     }
 }
 
@@ -765,16 +857,20 @@ pub fn mul4_batched(a: &[Gf128; 4], b: &[Gf128; 4]) -> [Gf128; 4] {
 /// The products of one backend, chosen once per proof by [`with_products`], so that the products
 /// of a statement's constraints and the absorptions of `ZKHash` go to it without a detection each.
 /// Each implementation holds the token that shows the processor has its instructions.
-pub(crate) trait Products: Copy + Send + Sync {
+///
+/// Over the field `F`, $`\mathrm{GF}(2^{128})`$ by default. The other fields have one
+/// implementation, [`PlainProducts`]. Hidden: not part of the API.
+#[doc(hidden)]
+pub trait Products<F: Field = Gf128>: Copy + Send + Sync {
     /// $`a \cdot b`$.
-    fn mul(self, a: Gf128, b: Gf128) -> Gf128;
+    fn mul(self, a: F, b: F) -> F;
     /// The four products $`a_i b_i`$ ([`mul4`]).
-    fn mul4(self, a: &[Gf128; 4], b: &[Gf128; 4]) -> [Gf128; 4];
+    fn mul4(self, a: &[F; 4], b: &[F; 4]) -> [F; 4];
     /// The four products $`a_i c`$. Where the products inline, four of them on the scalar, so
     /// that no array of four copies of `c` is made in memory (which LLVM made with a call of
     /// `memset_pattern16` on macOS).
     #[inline(always)]
-    fn scale4(self, a: &[Gf128; 4], c: Gf128) -> [Gf128; 4] {
+    fn scale4(self, a: &[F; 4], c: F) -> [F; 4] {
         if COMPILED_IN {
             return [
                 self.mul(a[0], c),
@@ -786,11 +882,46 @@ pub(crate) trait Products: Copy + Send + Sync {
         self.mul4(a, &[c; 4])
     }
     /// `ZKHash`'s absorption ([`zk_absorb`]).
-    fn zk_absorb(self, h: [Gf128; 2], xs: &[Gf128], pows: [&[Gf128]; 2]) -> [Gf128; 2];
+    fn zk_absorb(self, h: [F; 2], xs: &[F], pows: [&[F]; 2]) -> [F; 2];
     /// Runs `k` with `e` compiled with this backend's instructions where they are detected at run
     /// time, so that the products of `k` inline (`cs::Eval::run_kernel`). A plain call where the
     /// target has them, and for the portable products.
     fn run_kernel<E: Eval, K: Kernel<E::L>>(self, k: K, e: &mut E) -> K::Output;
+}
+
+/// The products of any field through its own multiplication, which detects the instructions at
+/// each call: those of $`\mathrm{GF}(2^{192})`$ and $`\mathrm{GF}(2^{256})`$. Hidden: not part
+/// of the API.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct PlainProducts;
+
+impl<F: Field> Products<F> for PlainProducts {
+    #[inline(always)]
+    fn mul(self, a: F, b: F) -> F {
+        a * b
+    }
+    #[inline(always)]
+    fn mul4(self, a: &[F; 4], b: &[F; 4]) -> [F; 4] {
+        core::array::from_fn(|i| a[i] * b[i])
+    }
+    #[inline(always)]
+    fn scale4(self, a: &[F; 4], c: F) -> [F; 4] {
+        a.map(|x| x * c)
+    }
+    fn zk_absorb(self, h: [F; 2], xs: &[F], pows: [&[F]; 2]) -> [F; 2] {
+        let r = xs.len();
+        core::array::from_fn(|k| {
+            let p = pows[k];
+            xs.iter()
+                .zip(p[..r].iter().rev())
+                .fold(h[k] * p[r], |acc, (&x, &pw)| acc + x * pw)
+        })
+    }
+    #[inline(always)]
+    fn run_kernel<E: Eval, K: Kernel<E::L>>(self, k: K, e: &mut E) -> K::Output {
+        k.run(e)
+    }
 }
 
 /// The portable carry-less multiplication.
@@ -917,11 +1048,12 @@ impl Products for VpclmulProducts {
 
 /// A computation over the products of a backend, which [`with_products`] runs with those of this
 /// processor: a closure cannot be generic over the backend, a trait method can.
-pub(crate) trait WithProducts {
+#[doc(hidden)]
+pub trait WithProducts<F: Field = Gf128> {
     /// What the computation gives.
     type Output;
     /// Runs it with the products `p`.
-    fn run<P: Products>(self, p: P) -> Self::Output;
+    fn run<P: Products<F>>(self, p: P) -> Self::Output;
 }
 
 /// Runs `w` with the products of this processor, detected once ([`Backend::detect`]).

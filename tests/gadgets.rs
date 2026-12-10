@@ -93,7 +93,7 @@ fn shake256_preimage_under_both_layouts() {
         let y: [u8; 32] = shake256(&x, 32).try_into().unwrap();
         let st = Preimage { layout, y };
         let w = preimage_witness(&layout, &x);
-        let mut check = CheckEval::new(&w, st.degree() as u32);
+        let mut check = CheckEval::<Gf128>::new(&w, st.degree() as u32);
         st.constraints::<L128, _>(&(), &mut check);
         assert_eq!(check.first_failure(), None);
         assert_eq!(check.count(), layout.committed_bits() + 256);
@@ -123,7 +123,7 @@ fn shake256_preimage_under_both_layouts() {
         // a committed intermediate state off by one bit: refused by the plain check
         let mut bad = w.clone();
         bad[X_BYTES + 100] ^= 1;
-        let mut check = CheckEval::new(&bad, st.degree() as u32);
+        let mut check = CheckEval::<Gf128>::new(&bad, st.degree() as u32);
         st.constraints::<L128, _>(&(), &mut check);
         assert!(check.first_failure().is_some());
     }
@@ -290,7 +290,7 @@ fn uov_verification_circuit_over_one_witness() {
         for (k, s) in committed.iter().enumerate() {
             write_state(&mut w, st.states() + 1600 * k, s);
         }
-        let mut check = CheckEval::new(&w, st.degree() as u32);
+        let mut check = CheckEval::<Gf128>::new(&w, st.degree() as u32);
         st.constraints::<L128, _>(
             &st.prepare(&Challenge::<L128>::from_slice(&[1; 56]).expect("a challenge")),
             &mut check,

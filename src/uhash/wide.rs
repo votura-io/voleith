@@ -85,66 +85,8 @@ impl<F: Field> VoleHasher<F> {
     }
 }
 
-/// The key of `ZKHash(sd, ·)` over `F`, as the parent module's at $`\lambda = 128`$:
-/// $`h_0 = \sum s^{n-1-i} x_i`$, $`h_1 = \sum t^{n-1-i} x_i`$ with $`t`$ of degree below 64, and the
-/// output $`r_0 h_0 + r_1 h_1 + x_1`$.
-#[derive(Clone, Copy, Debug)]
-pub struct ZkHashKey<F: Field> {
-    r0: F,
-    r1: F,
-    s: F,
-    t: F,
-}
-
-impl<F: Field> ZkHashKey<F> {
-    /// The key of the seed `sd` (`chall2`).
-    ///
-    /// # Panics
-    /// If `sd` does not have [`zk_hash_seed_bytes`] bytes.
-    pub fn new(sd: &[u8]) -> Self {
-        assert_eq!(sd.len(), zk_hash_seed_bytes::<F>(), "the seed of ZKHash");
-        let n = F::BYTES;
-        Self {
-            r0: F::from_le_slice(sd),
-            r1: F::from_le_slice(&sd[n..]),
-            s: F::from_le_slice(&sd[2 * n..]),
-            t: F::from_u64(u64::from_le_bytes(
-                sd[3 * n..3 * n + 8].try_into().expect("8 bytes"),
-            )),
-        }
-    }
-
-    /// A hash being fed.
-    pub fn start(&self) -> ZkHasher<F> {
-        ZkHasher {
-            key: *self,
-            h0: F::ZERO,
-            h1: F::ZERO,
-        }
-    }
-}
-
-/// A `ZKHash` being fed with the inputs $`x_0, x_1, \dots`$ in order.
-#[derive(Clone, Copy, Debug)]
-pub struct ZkHasher<F: Field> {
-    key: ZkHashKey<F>,
-    h0: F,
-    h1: F,
-}
-
-impl<F: Field> ZkHasher<F> {
-    /// Absorbs the next input.
-    #[inline]
-    pub fn update(&mut self, x: F) {
-        self.h0 = self.h0 * self.key.s + x;
-        self.h1 = self.h1 * self.key.t + x;
-    }
-
-    /// The hash, with $`x_1`$ added.
-    pub fn finalize(&self, x1: F) -> F {
-        self.key.r0 * self.h0 + self.key.r1 * self.h1 + x1
-    }
-}
+/// `ZKHash` over the field of any level: the parent module's, generic over the field.
+pub use super::{ZkHashKey, ZkHasher};
 
 /// `LeafHash(uhash, x)` at $`\lambda = 192`$: `uhash` of $`3\lambda`$ bits, `x` of $`4\lambda`$, the
 /// hash of $`3\lambda`$ (`field::large`).

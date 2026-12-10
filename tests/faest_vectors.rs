@@ -228,7 +228,7 @@ fn leaf_hash_192_and_256() {
 fn zk_hash_128() {
     for entry in data("zkhash_128.json").as_array().unwrap() {
         let sd: [u8; 56] = bytes(&entry["sd"]).try_into().unwrap();
-        let key = ZkHashKey::new(&sd);
+        let key = ZkHashKey::<Gf128>::new(&sd);
         let mut h = key.start();
         for x in entry["x0"].as_array().unwrap() {
             h.update(Gf128::from_slice(&bytes(x)));

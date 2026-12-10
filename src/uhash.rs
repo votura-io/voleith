@@ -3,7 +3,7 @@
 //! for the random linear combination of the constraints, and `LeafHash` for the leaf
 //! commitments of the vector commitment.
 
-use crate::field::{Gf64, Gf128, Products, VolePowers};
+use crate::field::{Field, Gf64, Gf128, Products, VolePowers};
 
 pub mod wide;
 
@@ -56,42 +56,54 @@ impl VoleHasher {
     }
 }
 
-/// The key of `ZKHash(sd, ·)`: $`h_0 = \sum s^{n-1-i} x_i`$, $`h_1 = \sum t^{n-1-i} x_i`$ with
-/// $`t`$ of degree below 64, and the output $`r_0 h_0 + r_1 h_1 + x_1`$.
+/// The key of `ZKHash(sd, ·)` over the field `F` of a level, $`\mathrm{GF}(2^{128})`$ by default:
+/// $`h_0 = \sum s^{n-1-i} x_i`$, $`h_1 = \sum t^{n-1-i} x_i`$ with $`t`$ of degree below 64, and the
+/// output $`r_0 h_0 + r_1 h_1 + x_1`$.
 #[derive(Clone, Copy, Debug)]
-pub struct ZkHashKey {
-    r0: Gf128,
-    r1: Gf128,
-    s: Gf128,
-    t: Gf128,
+pub struct ZkHashKey<F: Field = Gf128> {
+    r0: F,
+    r1: F,
+    s: F,
+    t: F,
 }
 
-impl ZkHashKey {
-    /// The key of the seed `sd` (`chall2`).
-    pub fn new(sd: &[u8; ZK_HASH_SEED_BYTES]) -> Self {
+impl<F: Field> ZkHashKey<F> {
+    /// The key of the seed `sd` (`chall2`): $`3\lambda + 64`$ bits.
+    ///
+    /// # Panics
+    /// If `sd` does not have $`3\lambda/8 + 8`$ bytes ([`wide::zk_hash_seed_bytes`]).
+    pub fn new(sd: &[u8]) -> Self {
+        let n = F::BYTES;
+        assert_eq!(
+            sd.len(),
+            wide::zk_hash_seed_bytes::<F>(),
+            "the seed of ZKHash"
+        );
         Self {
-            r0: Gf128::from_slice(sd),
-            r1: Gf128::from_slice(&sd[16..]),
-            s: Gf128::from_slice(&sd[32..]),
-            t: Gf128(u64::from_le_bytes(sd[48..56].try_into().expect("8 bytes")) as u128),
+            r0: F::from_le_slice(&sd[..n]),
+            r1: F::from_le_slice(&sd[n..2 * n]),
+            s: F::from_le_slice(&sd[2 * n..3 * n]),
+            t: F::from_u64(u64::from_le_bytes(
+                sd[3 * n..3 * n + 8].try_into().expect("8 bytes"),
+            )),
         }
     }
 
     /// A hash being fed.
-    pub fn start(&self) -> ZkHasher {
-        let mut s_pows = [Gf128::ONE; BATCH + 1];
-        let mut t_pows = [Gf128::ONE; BATCH + 1];
+    pub fn start(&self) -> ZkHasher<F> {
+        let mut s_pows = [F::ONE; BATCH + 1];
+        let mut t_pows = [F::ONE; BATCH + 1];
         for k in 1..=BATCH {
             s_pows[k] = s_pows[k - 1] * self.s;
             t_pows[k] = t_pows[k - 1] * self.t;
         }
         ZkHasher {
             key: *self,
-            h0: Gf128::ZERO,
-            h1: Gf128::ZERO,
+            h0: F::ZERO,
+            h1: F::ZERO,
             s_pows,
             t_pows,
-            buffer: [Gf128::ZERO; BATCH],
+            buffer: [F::ZERO; BATCH],
             filled: 0,
         }
     }
@@ -101,22 +113,22 @@ impl ZkHashKey {
 /// dependent multiplication per `B` inputs instead of one per input.
 const BATCH: usize = 8;
 
-/// A `ZKHash` being fed with the inputs $`x_0, x_1, \dots`$ in order.
+/// A `ZKHash` over `F` being fed with the inputs $`x_0, x_1, \dots`$ in order.
 #[derive(Clone, Copy, Debug)]
-pub struct ZkHasher {
-    key: ZkHashKey,
-    h0: Gf128,
-    h1: Gf128,
-    s_pows: [Gf128; BATCH + 1],
-    t_pows: [Gf128; BATCH + 1],
-    buffer: [Gf128; BATCH],
+pub struct ZkHasher<F: Field = Gf128> {
+    key: ZkHashKey<F>,
+    h0: F,
+    h1: F,
+    s_pows: [F; BATCH + 1],
+    t_pows: [F; BATCH + 1],
+    buffer: [F; BATCH],
     filled: usize,
 }
 
-impl ZkHasher {
+impl<F: Field> ZkHasher<F> {
     /// Absorbs the next input.
     #[inline(always)]
-    pub fn update(&mut self, x: Gf128) {
+    pub fn update(&mut self, x: F) {
         self.buffer[self.filled] = x;
         self.filled += 1;
         if self.filled == BATCH {
@@ -127,10 +139,10 @@ impl ZkHasher {
 
     /// $`(h_0, h_1)`$ with the buffered inputs absorbed:
     /// $`h \cdot s^r + \sum_j x_j s^{r-1-j}`$ for the $`r`$ inputs in the buffer, in one call
-    /// that reduces each sum once (`field::zk_absorb`).
+    /// that reduces each sum once (`field::zk_absorb` in $`\mathrm{GF}(2^{128})`$).
     #[inline]
-    fn absorbed(&self) -> (Gf128, Gf128) {
-        let [a0, a1] = crate::field::zk_absorb(
+    fn absorbed(&self) -> (F, F) {
+        let [a0, a1] = F::zk_absorb(
             [self.h0, self.h1],
             &self.buffer[..self.filled],
             [&self.s_pows, &self.t_pows],
@@ -141,14 +153,14 @@ impl ZkHasher {
     /// The linear part $`r_0 h_0 + r_1 h_1`$, without the final mask $`x_1`$. It reads the
     /// state in place, with no copy of it.
     #[inline]
-    pub fn linear(&self) -> Gf128 {
+    pub fn linear(&self) -> F {
         let (h0, h1) = self.absorbed();
         self.key.r0 * h0 + self.key.r1 * h1
     }
 
     /// [`Self::update`] with the products `p`, chosen once per proof.
     #[inline(always)]
-    pub(crate) fn update_with<P: Products>(&mut self, x: Gf128, p: P) {
+    pub(crate) fn update_with<P: Products<F>>(&mut self, x: F, p: P) {
         self.buffer[self.filled] = x;
         self.filled += 1;
         if self.filled == BATCH {
@@ -163,7 +175,7 @@ impl ZkHasher {
 
     /// Multiplies the hash so far by `c`: what the inputs absorbed and buffered add to the linear
     /// part is multiplied by `c`, since the hash is linear in its inputs. With the products `p`.
-    pub(crate) fn scale_with<P: Products>(&mut self, c: Gf128, p: P) {
+    pub(crate) fn scale_with<P: Products<F>>(&mut self, c: F, p: P) {
         self.h0 = p.mul(self.h0, c);
         self.h1 = p.mul(self.h1, c);
         for x in &mut self.buffer[..self.filled] {
@@ -172,7 +184,7 @@ impl ZkHasher {
     }
 
     /// [`Self::linear`] with the products `p`.
-    pub(crate) fn linear_with<P: Products>(&self, p: P) -> Gf128 {
+    pub(crate) fn linear_with<P: Products<F>>(&self, p: P) -> F {
         let [h0, h1] = p.zk_absorb(
             [self.h0, self.h1],
             &self.buffer[..self.filled],
@@ -183,18 +195,8 @@ impl ZkHasher {
 
     /// The output $`r_0 h_0 + r_1 h_1 + x_1`$.
     #[inline]
-    pub fn finalize(&self, x1: Gf128) -> Gf128 {
+    pub fn finalize(&self, x1: F) -> F {
         self.linear() + x1
-    }
-
-    /// Wipes what depends on the inputs (`h0`, `h1` and the buffer). The key and its powers,
-    /// which come from a public challenge, stay.
-    pub fn wipe(&mut self) {
-        use zeroize::Zeroize;
-        self.h0.zeroize();
-        self.h1.zeroize();
-        self.buffer.zeroize();
-        self.filled = 0;
     }
 }
 
@@ -236,7 +238,7 @@ mod tests {
     #[test]
     fn zk_hash_is_its_definition() {
         let sd: [u8; ZK_HASH_SEED_BYTES] = core::array::from_fn(|i| (7 * i + 3) as u8);
-        let key = ZkHashKey::new(&sd);
+        let key = ZkHashKey::<Gf128>::new(&sd);
         let xs: Vec<Gf128> = (0..9u128)
             .map(|i| Gf128(i * 0x1234_5678_9abc_def1 + 5))
             .collect();

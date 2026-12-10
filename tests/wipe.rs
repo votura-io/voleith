@@ -248,7 +248,7 @@ fn tags(n: usize) -> Vec<Gf128> {
 fn prover_pass<S: Statement, L: Lanes<F = Gf128>>(st: &S, w: &[u8], x: L) -> Freed {
     let prepared = st.prepare(&Challenge::<L128>::from_slice(&[7; 56]).expect("a challenge"));
     let v = tags(st.witness_bits());
-    let key = ZkHashKey::new(&[3; 56]);
+    let key = ZkHashKey::<Gf128>::new(&[3; 56]);
     watch(|| {
         let mut e = ProverEval::new(&v, w, x, st.degree() as u32, key.start());
         st.constraints::<L128, _>(&prepared, &mut e);
@@ -260,7 +260,7 @@ fn prover_pass<S: Statement, L: Lanes<F = Gf128>>(st: &S, w: &[u8], x: L) -> Fre
 fn plain_check<S: Statement>(st: &S, w: &[u8]) -> Freed {
     let prepared = st.prepare(&Challenge::<L128>::from_slice(&[7; 56]).expect("a challenge"));
     watch(|| {
-        let mut e = CheckEval::new(w, st.degree() as u32);
+        let mut e = CheckEval::<Gf128>::new(w, st.degree() as u32);
         st.constraints::<L128, _>(&prepared, &mut e);
         assert_eq!(e.first_failure(), None, "a satisfying witness");
     })
@@ -271,7 +271,7 @@ fn plain_check<S: Statement>(st: &S, w: &[u8]) -> Freed {
 fn proof_passes<S: Statement>(st: &S, w: &[u8]) -> Freed {
     let prepared = st.prepare(&Challenge::<L128>::from_slice(&[7; 56]).expect("a challenge"));
     let v = tags(st.witness_bits());
-    let key = ZkHashKey::new(&[3; 56]);
+    let key = ZkHashKey::<Gf128>::new(&[3; 56]);
     // the evaluator that `prove` chooses for the statement
     let kernels = voleith::proof::runs_kernels(st, &prepared, w);
     watch(|| {

@@ -238,7 +238,7 @@ const TARGETS: &[Target] = &[
         kind: Kind::Clean,
         run: |test, control| {
             let witness = products_witness();
-            let key = ZkHashKey::new(&[0x33; 56]);
+            let key = ZkHashKey::<Gf128>::new(&[0x33; 56]);
             // the evaluator that `prove` chooses for the statement, which runs no kernel
             let kernels = voleith::proof::runs_kernels(&PRODUCTS, &(), &witness);
             let fixed = |rng: &mut Rng| (witness, tags(rng));

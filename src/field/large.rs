@@ -354,6 +354,32 @@ macro_rules! large_field {
                 l[0] = x;
                 Self(l)
             }
+
+            #[inline]
+            fn with_products<W: super::WithProducts<Self>>(w: W) -> W::Output {
+                w.run(super::PlainProducts)
+            }
+
+            #[inline(always)]
+            fn masked(self, mask: u128) -> Self {
+                Self(self.0.map(|l| l & mask as u64))
+            }
+
+            #[inline(always)]
+            fn or_limbs(self) -> u128 {
+                u128::from(self.0.iter().fold(0, |acc, &l| acc | l))
+            }
+
+            fn val_kept() -> &'static crate::keep::Slots<crate::cs::Val<Self>> {
+                static KEPT: crate::keep::Slots<crate::cs::Val<$name>> = crate::keep::Slots::new();
+                &KEPT
+            }
+
+            fn l4_kept() -> &'static crate::keep::Slots<crate::cs::Val<crate::cs::L4<Self>>> {
+                static KEPT: crate::keep::Slots<crate::cs::Val<crate::cs::L4<$name>>> =
+                    crate::keep::Slots::new();
+                &KEPT
+            }
         }
 
         impl Add for $name {

@@ -174,7 +174,7 @@ fn keccak_gadget(c: &mut Criterion) {
     let mut rng = StdRng::seed_from_u64(2);
     let v: Vec<Gf128> = (0..bits).map(|_| Gf128(rng.random())).collect();
     let w: Vec<u8> = (0..bits / 8).map(|_| rng.random()).collect();
-    let key = ZkHashKey::new(&[3; 56]);
+    let key = ZkHashKey::<Gf128>::new(&[3; 56]);
     let kernels = proof::runs_kernels(&Permutation, &(), &w);
     let mut group = c.benchmark_group("keccak");
     group.bench_function("prover-passes/16-points", |b| {
@@ -217,7 +217,7 @@ fn passes<S: Statement>(
     let v: Vec<Gf128> = (0..st.witness_bits())
         .map(|_| Gf128(rng.random()))
         .collect();
-    let key = ZkHashKey::new(&[3; 56]);
+    let key = ZkHashKey::<Gf128>::new(&[3; 56]);
     let prepared = st.prepare(&Challenge::<L128>::from_slice(&[1; 56]).expect("a challenge"));
     // the evaluator that `prove` chooses for the statement
     let kernels = proof::runs_kernels(st, &prepared, w);
