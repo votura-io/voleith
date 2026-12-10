@@ -65,21 +65,21 @@ voleith 0.3.1, the statements of the tables above with the UOV parameters of the
 | SHAKE256 preimage, degree 16 | 24,700 / 35,108 B | 39,792 / 54,324 B |
 | UOV signature on a secret message, degree 16 | 27,916 / 39,932 B | 45,666 / 62,868 B |
 
-**Apple M4**, the desktop in use (load average 5):
+**Apple M4**, the desktop in use (load average 4):
 
 | statement | 192: prove | 192: verify | 256: prove | 256: verify |
 |---|---|---|---|---|
-| SHAKE256 preimage, degree 2 | 24.8 / 5.14 ms | 23.1 / 4.24 ms | 43.3 / 9.01 ms | 41.1 / 6.95 ms |
-| SHAKE256 preimage, degree 16 | 16.1 / 6.44 ms | 9.37 / 1.67 ms | 28.5 / 12.2 ms | 19.3 / 3.11 ms |
-| UOV signature on a secret message, degree 16 | 21.0 / 10.6 ms | 12.7 / 4.18 ms | 40.6 / 22.9 ms | 26.5 / 8.79 ms |
+| SHAKE256 preimage, degree 2 | 25.5 / 5.26 ms | 23.4 / 4.26 ms | 44.0 / 9.12 ms | 42.0 / 7.05 ms |
+| SHAKE256 preimage, degree 16 | 16.4 / 6.55 ms | 9.55 / 1.69 ms | 29.3 / 12.6 ms | 19.8 / 3.20 ms |
+| UOV signature on a secret message, degree 16 | 21.5 / 10.8 ms | 13.0 / 4.27 ms | 41.0 / 23.3 ms | 26.9 / 8.88 ms |
 
 **AMD EPYC**, one idle core of the shared machine (load average 100 on the others):
 
 | statement | 192: prove | 192: verify | 256: prove | 256: verify |
 |---|---|---|---|---|
-| SHAKE256 preimage, degree 2 | 57.9 / 14.3 ms | 53.0 / 10.6 ms | 97.9 / 22.4 ms | 92.7 / 16.7 ms |
-| SHAKE256 preimage, degree 16 | 39.9 / 19.3 ms | 20.7 / 4.09 ms | 68.0 / 33.8 ms | 41.7 / 7.22 ms |
-| UOV signature on a secret message, degree 16 | 53.3 / 31.0 ms | 29.1 / 10.4 ms | 101 / 63.5 ms | 60.5 / 22.4 ms |
+| SHAKE256 preimage, degree 2 | 57.0 / 13.6 ms | 52.2 / 10.2 ms | 98.3 / 22.4 ms | 92.2 / 16.5 ms |
+| SHAKE256 preimage, degree 16 | 39.2 / 18.5 ms | 20.6 / 4.03 ms | 68.0 / 33.7 ms | 41.9 / 7.26 ms |
+| UOV signature on a secret message, degree 16 | 52.1 / 30.2 ms | 28.9 / 10.3 ms | 101 / 63.2 ms | 60.4 / 22.4 ms |
 
 The vector commitments have 1.8 and 2.7 times the leaves of λ = 128 under the small profile and 1.7
 and 2.3 times under the fast one, each leaf's PRG gives 1.5 and 2 times the blocks of AES, of 12
@@ -87,8 +87,8 @@ and 14 rounds, and a product in GF(2¹⁹²) or GF(2²⁵⁶) takes 6 or 9 carry
 against 3 by Karatsuba in GF(2¹²⁸). Those products run one at a time on the backend that the proof
 chooses, in passes compiled with its instructions as those of GF(2¹²⁸), but without its batched
 kernels of four products, of `ZKHash`'s absorption and of `VOLEHash`: the larger fields' `VOLEHash`
-takes one product at a time, each detecting the instructions. The EPYC takes 2.2 to 3.0 times the
-M4's time at 192 and 256, against 1.9 to 2.4 times at 128.
+takes one product at a time, each detecting the instructions. The EPYC takes 2.1 to 2.8 times the
+M4's time at 192 and 256, against 1.8 to 2.3 times at 128.
 
 ### Memory and the allocator
 

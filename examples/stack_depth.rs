@@ -19,7 +19,7 @@
 //!   data in it after its wipe, and the window from [`LEFT`] bytes, below the frames of the call
 //!   itself, to the size of the wipe must hold none. The wipe's own frames lie just below the area
 //!   that it overwrites, return addresses and saved registers, so the deepest byte with data can
-//!   lie a little beyond the wipe (24 bytes on x86-64 Linux).
+//!   lie a little beyond the wipe (up to 16 bytes on x86-64 Linux, an AMD EPYC, 2026-12-10).
 //!
 //! The exit status is 1 when a report breaks its bound.
 
