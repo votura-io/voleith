@@ -3,6 +3,57 @@
 All notable changes to this crate are listed here. The crate follows [semantic
 versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
+## [Unreleased]
+
+The security levels λ = 192 and 256, with the parameters of FAEST-192s, FAEST-192f, FAEST-256s and
+FAEST-256f, version 2, added to the API of 0.3.0 without a change: a statement written for 0.3.0
+proves at every level as it is. Proofs at λ = 128 are those of 0.3.0 byte for byte
+(`tests/pinned_proofs.rs`).
+
+### Added
+
+- `L192` and `L256`, with `Profile::<L192>::SMALL`, `Profile::<L192>::FAST` and those of `L256`.
+  Their fields are `Gf192` and `Gf256`, GF(2¹⁹²) and GF(2²⁵⁶), whose products use PCLMULQDQ on
+  x86-64 and PMULL on AArch64 where the processor has them, and a portable carry-less
+  multiplication elsewhere, all of constant time. Their PRG is AES-192 and AES-256 (AES-NI,
+  `AESE` and `AESMC`, the `aes` crate elsewhere), their oracles SHAKE256, and their `VOLEHash`,
+  `ZKHash` and `LeafHash` those of FAEST v2 at those levels. faest-rs's test vectors at 192 and 256
+  are reproduced byte for byte: the fields and the embedding of GF(2⁸), `LeafHash`, `VOLEHash` and
+  `ZKHash`, the leaf commitments, the vector commitment and its opening, and the VOLE correlations.
+- The gadgets at every level: the UOV equation with uov-III at λ = 192 and uov-V at 256, the
+  parameter sets of matching strength, and SHAKE256.
+- Pinned proofs at 192 and 256, 20 at each level. The portable products and the `aes` crate make
+  the same proofs as the instructions.
+- The checks of side channels and wiping at 192 and 256: Memcheck over whole proofs
+  (`tests/ctgrind.rs`), the probes of the assembly checker for their kernels, 12 targets of the
+  timing screen, the inspection of freed and kept memory (`tests/wipe.rs`) and the depth of the
+  stack (`examples/stack_depth.rs`).
+- `docs/specification.md` specifies the proofs at every level.
+
+### Changed
+
+- `Challenge::coefficients` reads its elements from the XOF of the level's oracles, λ/8 bytes each:
+  SHAKE128 and 16 bytes at λ = 128 as before, SHAKE256 at 192 and 256.
+- After a proof, and after each task of a proof with the feature `parallel`, the prover overwrites
+  32 KiB of stack at 192 and 256, whose frames are deeper, and 16 KiB at 128 as before.
+- `release_buffers` also frees the vectors of values of the evaluators of 192 and 256.
+- Hidden from the API, and free to change in any version: the level's internals (`Level::Seed`,
+  `LeafCom`, `Com`, `LeafBits`, `Xof`, `Expansion`, `VoleHasher`, `transpose`, `grind` and the
+  like, in place of `Level::prove`, `verify`, `coefficients` and `challenge_bytes`), the hidden
+  methods of `Field`, `field::Products` and `PlainProducts` over any field, `L4` over any field,
+  `uhash::ZkHasher` over any field and `uhash::wide`, `vole::commit_in_pool`,
+  `vole::transpose_group_wide`, and `prg::stream_192` and `prg::stream_256`.
+
+### Performance
+
+At λ = 128, against 0.3.0 in 12 rounds alternated on the same machines (`docs/performance.md`):
+proofs and verifications take 0.997 to 1.013 times the time on an AMD EPYC (Zen 3), most of them
+0.5 % to 1 % more, and 0.988 to 1.016 times on an Apple M4. At 192 and 256, on the M4, the SHAKE256
+preimage of degree 16 proves in 16.5 / 6.6 ms and 29.4 / 12.7 ms (small / fast), against
+5.9 / 2.7 ms at 128. On x86-64 the products of GF(2¹⁹²) and GF(2²⁵⁶) are calls, without the passes
+compiled with the instructions that GF(2¹²⁸) has: the EPYC takes 2.5 to 4.0 times the M4's time
+for the statements of degree 16 at 192 and 256, against 2.0 to 2.4 times at 128.
+
 ## [0.3.0] - 2026-12-10
 
 Proofs are those of 0.2.2 and the versions before it byte for byte, pinned by
