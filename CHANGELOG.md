@@ -3,7 +3,7 @@
 All notable changes to this crate are listed here. The crate follows [semantic
 versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
-## [Unreleased]
+## [0.3.1] - 2026-12-11
 
 The security levels λ = 192 and 256, with the parameters of FAEST-192s, FAEST-192f, FAEST-256s and
 FAEST-256f, version 2, added to the API of 0.3.0 without a change: a statement written for 0.3.0
