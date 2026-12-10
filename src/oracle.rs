@@ -1,11 +1,19 @@
-//! The random oracles of FAEST at $`\lambda = 128`$ (faest-rs
-//! `random_oracles::RandomOracleShake128`): SHAKE128 of the input followed by one separator byte,
-//! `0` for `H0`, `1` for `H1`, `3` for `H3`, `4` for `H4` and `8 + i` for `H2^i`.
+//! The random oracles of FAEST (faest-rs `random_oracles`): an XOF of the input followed by one
+//! separator byte, `0` for `H0`, `1` for `H1`, `3` for `H3`, `4` for `H4` and `8 + i` for `H2^i`.
+//! The XOF is SHAKE128 at $`\lambda = 128`$ ([`Hasher`]) and SHAKE256 at $`192`$ and $`256`$.
 
 use shake::{
-    Shake128, Shake128Reader,
+    Shake128, Shake128Reader, Shake256,
     digest::{ExtendableOutput, Update, XofReader},
 };
+
+/// The XOF of the oracles of a level: SHAKE128 at $`\lambda = 128`$, SHAKE256 at $`192`$ and
+/// $`256`$.
+pub trait Xof: Default + Clone + Update + ExtendableOutput + Send + Sync {}
+
+impl Xof for Shake128 {}
+
+impl Xof for Shake256 {}
 
 /// The separators of the oracles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,19 +37,22 @@ pub enum Oracle {
     H4 = 4,
 }
 
-/// An oracle being fed.
+/// An oracle being fed, over the XOF `X`.
 #[derive(Clone)]
-pub struct Hasher {
+pub struct XofHasher<X: Xof> {
     oracle: Oracle,
-    shake: Shake128,
+    shake: X,
 }
 
-impl Hasher {
+/// An oracle of $`\lambda = 128`$ being fed: over SHAKE128.
+pub type Hasher = XofHasher<Shake128>;
+
+impl<X: Xof> XofHasher<X> {
     /// A fresh call of `oracle`.
     pub fn new(oracle: Oracle) -> Self {
         Self {
             oracle,
-            shake: Shake128::default(),
+            shake: X::default(),
         }
     }
 
@@ -52,7 +63,7 @@ impl Hasher {
     }
 
     /// Appends the separator and returns the output stream.
-    pub fn finish(mut self) -> Reader {
+    pub fn finish(mut self) -> Reader<X::Reader> {
         self.shake.update(&[self.oracle as u8]);
         Reader(self.shake.finalize_xof())
     }
@@ -95,10 +106,10 @@ pub fn f1600_x4(s: &mut [[u64; 4]; 25]) {
     crate::sponge::f1600_x4(s);
 }
 
-/// The output stream of an oracle call.
-pub struct Reader(Shake128Reader);
+/// The output stream of an oracle call, of SHAKE128's by default.
+pub struct Reader<R: XofReader = Shake128Reader>(R);
 
-impl Reader {
+impl<R: XofReader> Reader<R> {
     /// Fills `out` with the next output bytes.
     #[inline]
     pub fn read(&mut self, out: &mut [u8]) {
@@ -137,6 +148,21 @@ mod tests {
         assert_eq!(
             out.to_vec(),
             hex("93e35fee7382c6ce22e934494abf2c901c58b51aa3402424d27da58e5c4fddd9")
+        );
+    }
+
+    /// The known answer of faest-rs `random_oracles::test::test_h1_256`, over SHAKE256.
+    #[test]
+    fn faest_known_answer_over_shake256() {
+        let mut h1 = XofHasher::<Shake256>::new(Oracle::H1);
+        h1.update(&hex("d5b25115aa4c5b3c1a962095cddb31ba"));
+        let out = h1.finish_array::<64>();
+        assert_eq!(
+            out.to_vec(),
+            hex(concat!(
+                "897e86b9697f4c2d6b267671f24319570127162b3bd5f56d3049c45c02420bd0",
+                "56be22f4a056d4a51fb1e8255343137ee45f12c734774a4cbce735d0b6746d01"
+            ))
         );
     }
 }
