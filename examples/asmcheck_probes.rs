@@ -26,17 +26,29 @@
 //!
 //! `ZKHash` is read through its absorption (`field::zk_absorb`): a `uhash::ZkHasher` keeps its
 //! state in memory, which the checker takes for secret, and the branches on its count with it.
+//!
+//! The levels λ = 192 and 256 have their own probes (`_192`, `_256`): their fields' products, the
+//! masks and sums of their elements at four points, the absorption of `ZKHash`, `VOLEHash`,
+//! `LeafHash`, the transposition of their rows, and AES-192 and AES-256 (the schedules of eight
+//! keys in step with the blocks of nodes and leaves, and a leaf's expansion).
 
 // The probes are exported by their symbol names, which say what each checks.
 #![allow(missing_docs, unreachable_pub, unsafe_code)]
 
 use side_channel_toolkit::ct::Mask;
 use voleith::{
-    Gf128,
+    Field, Gf128, Gf192, Gf256,
     cs::{L4, byte_term, fold_failure, x_if_bit},
     field::Gf64,
     gadgets::keccak::{State, chi_inverse, round},
-    vole::transpose_group,
+    uhash::wide::{VoleHasher as WideVoleHasher, leaf_hash192, leaf_hash256},
+    vole::{transpose_group, transpose_group_wide},
+};
+#[cfg(not(voleith_portable))]
+use voleith::{
+    L192, L256, Level,
+    field::{PlainProducts, Products},
+    prg::{stream_192, stream_256},
 };
 #[cfg(not(voleith_portable))]
 use voleith::{
@@ -248,6 +260,180 @@ pub extern "C" fn voleith_probe_keccak_round(s: &State, out: &mut State) {
 #[unsafe(no_mangle)]
 pub extern "C" fn voleith_probe_chi_inverse(s: &State, out: &mut State) {
     *out = chi_inverse(s);
+}
+
+/// A product in GF(2¹⁹²), as the build dispatches it (PMULL, PCLMULQDQ or portable).
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_gf192_mul(a: &Gf192, b: &Gf192, out: &mut Gf192) {
+    *out = *a * *b;
+}
+
+/// The portable product in GF(2¹⁹²).
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_gf192_mul_portable(a: &Gf192, b: &Gf192, out: &mut Gf192) {
+    *out = a.mul_portable(*b);
+}
+
+/// A product in GF(2²⁵⁶), as the build dispatches it.
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_gf256_mul(a: &Gf256, b: &Gf256, out: &mut Gf256) {
+    *out = *a * *b;
+}
+
+/// The portable product in GF(2²⁵⁶).
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_gf256_mul_portable(a: &Gf256, b: &Gf256, out: &mut Gf256) {
+    *out = a.mul_portable(*b);
+}
+
+/// A committed bit's term `w_i·X` at four points of GF(2²⁵⁶): the mask over the four limbs of
+/// each element.
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_x_if_bit_256(x: &L4<Gf256>, byte: &u8, out: &mut L4<Gf256>) {
+    *out = x_if_bit(*x, *byte, 5);
+}
+
+/// A committed byte's term at four points of GF(2¹⁹²) (`cs::byte_term`).
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_byte_term_192(
+    c: &[L4<Gf192>; 8],
+    w: &[u8; 2],
+    out: &mut L4<Gf192>,
+) {
+    *out = byte_term(c, w, 3);
+}
+
+/// The plain check over eight constraint values of GF(2²⁵⁶): their limbs folded into one word
+/// each (`Field::or_limbs`), then as in GF(2¹²⁸).
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_fold_failure_256(values: &[Gf256; 8], out: &mut usize) {
+    let (mut failed, mut leading) = (Mask::FALSE, 0);
+    for &v in values {
+        (failed, leading) = fold_failure(failed, leading, v.or_limbs());
+    }
+    *out = leading;
+}
+
+/// `ZKHash`'s absorption of eight secret values of GF(2¹⁹²) with the plain products of the
+/// larger fields (`field::PlainProducts`). Not with the portable products, for the reason of
+/// `voleith_probe_zk_absorb`: the product is then a call, after which the loop reloads the slices
+/// of powers and their lengths from stack slots that the checker takes for secret (Apple M4,
+/// 2026-12-10). Memcheck checks that build.
+#[cfg(not(voleith_portable))]
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_zk_absorb_192(
+    h: &[Gf192; 2],
+    xs: &[Gf192; 8],
+    s: &[Gf192; 9],
+    t: &[Gf192; 9],
+    out: &mut [Gf192; 2],
+) {
+    *out = Products::<Gf192>::zk_absorb(PlainProducts, *h, xs, [s, t]);
+}
+
+/// `VOLEHash` over GF(2²⁵⁶) of a row of a proof with 8,616 committed bits, for `u` a secret.
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_vole_hash_256(
+    h: &WideVoleHasher<Gf256>,
+    x: &[u8; 1100],
+    out: &mut [u8; 34],
+) {
+    h.hash_into(x, out);
+}
+
+/// `LeafHash` at λ = 192 of a leaf's expansion, whose first 24 bytes are the leaf's seed: the hash
+/// leaves as nine words, for the reason of `voleith_probe_leaf_hash`.
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_leaf_hash_192(uhash: &[u8; 72], x: &[u8; 96], out: &mut [u64; 9]) {
+    let h = leaf_hash192(uhash, x);
+    for (o, word) in out.iter_mut().zip(h.as_chunks::<8>().0) {
+        *o = u64::from_le_bytes(*word);
+    }
+}
+
+/// `LeafHash` at λ = 256.
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_leaf_hash_256(
+    uhash: &[u8; 96],
+    x: &[u8; 128],
+    out: &mut [u64; 12],
+) {
+    let h = leaf_hash256(uhash, x);
+    for (o, word) in out.iter_mut().zip(h.as_chunks::<8>().0) {
+        *o = u64::from_le_bytes(*word);
+    }
+}
+
+/// The transposition of 192 secret rows of 32 bytes into the elements of GF(2¹⁹²) of their 256 bit
+/// positions, three limbs each (`vole::transpose_group_wide`).
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_transpose_192(
+    rows: &[u8; 6144],
+    scratch: &mut [[u64; 4]; 64],
+    out: &mut [[u64; 3]; 256],
+) {
+    transpose_group_wide::<3>(rows, 32, 0, scratch, out);
+}
+
+/// The transposition of 256 secret rows, four limbs each.
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_transpose_256(
+    rows: &[u8; 8192],
+    scratch: &mut [[u64; 4]; 64],
+    out: &mut [[u64; 4]; 256],
+) {
+    transpose_group_wide::<4>(rows, 32, 0, scratch, out);
+}
+
+/// The children of eight nodes of the seed tree at λ = 192: AES-192 of three counter blocks under
+/// each secret key, the eight schedules made in step. The bytes leave folded into one word, since
+/// a copy of them would be a call of `memcpy`.
+#[cfg(not(voleith_portable))]
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_node_blocks_192(
+    keys: &[[u8; 24]; 8],
+    iv: &[u8; 16],
+    out: &mut u128,
+) {
+    let children = <L192 as Level>::node_children::<8>(keys, iv, &[7, 8, 9, 10, 11, 12, 13, 14]);
+    *out = children
+        .as_flattened()
+        .as_flattened()
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .fold(0, |acc, b| acc ^ u128::from_le_bytes(*b));
+}
+
+/// The eight blocks of each of eight leaves at λ = 256 (AES-256), their seeds and what their
+/// commitments hash.
+#[cfg(not(voleith_portable))]
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_leaf_blocks_256(
+    keys: &[[u8; 32]; 8],
+    iv: &[u8; 16],
+    out: &mut u128,
+) {
+    let leaves = <L256 as Level>::leaf_bits::<8>(keys, iv, 5);
+    *out = leaves
+        .as_flattened()
+        .iter()
+        .fold(0, |acc, b| acc ^ u128::from_le_bytes(*b));
+}
+
+/// A leaf's expansion at λ = 192 (`prg::stream_192`): the schedule of a secret key of AES-192,
+/// then 2857 bytes of its stream, the last block cut, as `voleith_probe_prg_stream` at 128.
+#[cfg(not(voleith_portable))]
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_prg_stream_192(sd: &[u8; 24], iv: &[u8; 16], out: &mut [u8; 2857]) {
+    stream_192(sd, iv, 0x8000_0001, out);
+}
+
+/// A leaf's expansion at λ = 256 (`prg::stream_256`).
+#[cfg(not(voleith_portable))]
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_prg_stream_256(sd: &[u8; 32], iv: &[u8; 16], out: &mut [u8; 2857]) {
+    stream_256(sd, iv, 0x8000_0001, out);
 }
 
 /// The embedding of GF(2⁸) by its table, for public bytes only: a load at a secret address.

@@ -86,22 +86,31 @@ macro_rules! bytes {
 
 bytes!(16, 24, 32, 48, 56, 64, 72, 80, 96, 104, 128);
 
-/// The four blocks of a leaf's PRG at $`\lambda = 128`$, as AES-128's kernels give them.
-impl Bytes for [[u8; 16]; 4] {
-    const ZERO: Self = [[0; 16]; 4];
-    #[inline(always)]
-    fn as_bytes(&self) -> &[u8] {
-        self.as_flattened()
-    }
-    #[inline(always)]
-    fn as_bytes_mut(&mut self) -> &mut [u8] {
-        self.as_flattened_mut()
-    }
-    #[inline(always)]
-    fn slice_bytes(v: &[Self]) -> &[u8] {
-        v.as_flattened().as_flattened()
-    }
+/// The blocks of a leaf's PRG, as the kernels of AES give them: four at $`\lambda = 128`$, six
+/// at $`192`$, eight at $`256`$.
+macro_rules! block_bytes {
+    ($($n:literal),*) => {
+        $(
+            impl Bytes for [[u8; 16]; $n] {
+                const ZERO: Self = [[0; 16]; $n];
+                #[inline(always)]
+                fn as_bytes(&self) -> &[u8] {
+                    self.as_flattened()
+                }
+                #[inline(always)]
+                fn as_bytes_mut(&mut self) -> &mut [u8] {
+                    self.as_flattened_mut()
+                }
+                #[inline(always)]
+                fn slice_bytes(v: &[Self]) -> &[u8] {
+                    v.as_flattened().as_flattened()
+                }
+            }
+        )*
+    };
 }
+
+block_bytes!(4, 6, 8);
 
 /// The schedules of the keys of the leaves that the VOLE expands together (`vole`), [`LEAVES`]
 /// of them, kept for their streams and replaced in place, wiped when dropped. Hidden: not part of

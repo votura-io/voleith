@@ -333,6 +333,10 @@ pub(crate) fn transpose_wide<F: Wide<R>, const R: usize>(
 ) -> Buf<F> {
     assert!(start.is_multiple_of(8) && start / 8 + count.div_ceil(8) <= rows.lhat_bytes);
     assert_eq!(rows.rows, 64 * R, "the rows of the level");
+    // every group reads 32 bytes from each row, the last of them in the slack after the rows
+    assert!(
+        rows.data.len() >= (64 * R - 1) * rows.lhat_bytes + start / 8 + 32 * count.div_ceil(GROUP)
+    );
     let mut out = Buf::zeroed(
         count.next_multiple_of(GROUP),
         matches!(kind, par::Data::Secret),
@@ -342,7 +346,7 @@ pub(crate) fn transpose_wide<F: Wide<R>, const R: usize>(
         let mut limbs = [[0u64; R]; GROUP];
         for (g, group) in groups.as_chunks_mut::<GROUP>().0.iter_mut().enumerate() {
             let offset = start / 8 + GROUP / 8 * (TASK_GROUPS * t + g);
-            transpose_halves::<R>(&rows.data, rows.lhat_bytes, offset, &mut m, &mut limbs);
+            transpose_group_wide::<R>(&rows.data, rows.lhat_bytes, offset, &mut m, &mut limbs);
             for (o, l) in group.iter_mut().zip(&limbs) {
                 *o = F::from_limbs(*l);
             }
@@ -377,24 +381,29 @@ impl Wide<4> for crate::field::Gf256 {
 
 /// The 256 bit positions from byte `offset` of $`64 R`$ rows of `stride` bytes into `out`, limb
 /// `h` of each position from the rows $`64 h, \dots, 64 h + 63`$: the portable kernel of
-/// [`transpose_group`], over `R` halves.
+/// [`transpose_group`], over `R` parts of 64 rows, for $`\lambda = 192`$ and $`256`$. A row that
+/// `data` does not hold reads as zero: the caller checks the length ([`transpose_wide`]), so that
+/// the kernel reaches no panic, which the assembly checker would follow. Public for the assembly
+/// checker, not part of the API.
 // `half` picks both the rows that a half reads and the limb that it writes
 #[allow(clippy::needless_range_loop)]
-fn transpose_halves<const R: usize>(
+#[doc(hidden)]
+pub fn transpose_group_wide<const R: usize>(
     data: &[u8],
     stride: usize,
     offset: usize,
     m: &mut [[u64; 4]; 64],
     out: &mut [[u64; R]; GROUP],
 ) {
-    assert!(data.len() >= (64 * R - 1) * stride + offset + 32);
     for half in 0..R {
         for (q, rows) in m.as_chunks_mut::<8>().0.iter_mut().enumerate() {
             let mut g = [[0u64; 4]; 8];
             for (i, words) in g.iter_mut().enumerate() {
                 let at = (64 * half + 8 * q + i) * stride + offset;
-                for (w, bytes) in words.iter_mut().zip(data[at..at + 32].as_chunks::<8>().0) {
-                    *w = u64::from_le_bytes(*bytes);
+                if let Some(row) = data.get(at..at + 32) {
+                    for (w, bytes) in words.iter_mut().zip(row.as_chunks::<8>().0) {
+                        *w = u64::from_le_bytes(*bytes);
+                    }
                 }
             }
             exchange::<4, 4>(&mut g, 0x0f0f_0f0f_0f0f_0f0f);

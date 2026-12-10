@@ -54,22 +54,34 @@ impl<F: Field> VoleHasher<F> {
     }
 
     /// The hash of `x` into `out` ([`vole_hash_bytes`] bytes): `x` is $`x_0 \parallel x_1`$ with
-    /// $`x_1`$ its last [`vole_hash_bytes`] bytes.
-    ///
-    /// # Panics
-    /// If `x` is not longer than `out`, or `out` has not [`vole_hash_bytes`] bytes.
+    /// $`x_1`$ its last [`vole_hash_bytes`] bytes, `x` longer than them. No length is checked
+    /// beyond a debug build, so that the hash reaches no panic, which the assembly checker would
+    /// follow: of a shorter `out`, its first bytes; of a shorter `x`, the hash of an empty
+    /// $`x_0`$.
+    #[inline]
     pub fn hash_into(&self, x: &[u8], out: &mut [u8]) {
         let n = F::BYTES;
-        assert_eq!(out.len(), vole_hash_bytes::<F>(), "a VOLEHash output");
-        assert!(x.len() > out.len(), "a VOLEHash input");
-        let (x0, x1) = x.split_at(x.len() - out.len());
+        let hb = vole_hash_bytes::<F>();
+        debug_assert!(
+            out.len() == hb && x.len() > hb,
+            "a VOLEHash input and output"
+        );
+        let (x0, x1) = x.split_at(x.len().saturating_sub(hb));
         let (mut h0, mut h1) = (F::ZERO, Gf64(0));
-        let mut block = [0u8; 32];
-        for chunk in x0.chunks(n) {
-            block[..n].fill(0);
-            block[..chunk.len()].copy_from_slice(chunk);
-            h0 = h0 * self.s + F::from_le_slice(&block);
-            for word in block[..n].as_chunks::<8>().0 {
+        let mut blocks = x0.chunks_exact(n);
+        for block in &mut blocks {
+            h0 = h0 * self.s + F::from_le_slice(block);
+            for word in block.as_chunks::<8>().0 {
+                h1 = h1 * self.t + Gf64(u64::from_le_bytes(*word));
+            }
+        }
+        // the last block zero padded
+        let rest = blocks.remainder();
+        if !rest.is_empty() {
+            let mut last = [0u8; 32];
+            copy_into(&mut last, rest);
+            h0 = h0 * self.s + F::from_le_slice(&last);
+            for word in last[..n].as_chunks::<8>().0 {
                 h1 = h1 * self.t + Gf64(u64::from_le_bytes(*word));
             }
         }
@@ -83,6 +95,33 @@ impl<F: Field> VoleHasher<F> {
             *o = h ^ x;
         }
     }
+}
+
+/// Copies `src`, shorter than 32 bytes, to the start of `dst`, in pieces of 16, 8, 4, 2 and 1
+/// bytes: a copy whose length is known only at run time would be a call of `memcpy`, which the
+/// assembly checker does not follow (as `aes::copy_short`). The branches are on the length, which
+/// is public.
+#[inline]
+fn copy_into(dst: &mut [u8; 32], src: &[u8]) {
+    let len = src.len();
+    let mut at = 0;
+    macro_rules! piece {
+        ($n:literal) => {
+            if len & $n != 0 {
+                if let (Some(d), Some(s)) = (dst.get_mut(at..at + $n), src.get(at..at + $n)) {
+                    let d: &mut [u8; $n] = d.try_into().expect("a piece");
+                    *d = s.try_into().expect("a piece");
+                }
+                at += $n;
+            }
+        };
+    }
+    piece!(16);
+    piece!(8);
+    piece!(4);
+    piece!(2);
+    piece!(1);
+    let _ = at;
 }
 
 /// `ZKHash` over the field of any level: the parent module's, generic over the field.

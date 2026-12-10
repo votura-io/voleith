@@ -70,6 +70,22 @@ pub fn stream(sd: &[u8; SEED_BYTES], iv: &Iv, tweak: u32, out: &mut [u8]) {
     aes::stream(Backend::detect(), sd, &first_block(iv, tweak), out);
 }
 
+/// [`stream`] at $`\lambda = 192`$: AES-192 under the 24-byte `sd`. Public for the assembly
+/// checker.
+#[doc(hidden)]
+#[inline]
+pub fn stream_192(sd: &[u8; 24], iv: &Iv, tweak: u32, out: &mut [u8]) {
+    aes::wide::stream(Backend::detect(), sd, &first_block(iv, tweak), out);
+}
+
+/// [`stream`] at $`\lambda = 256`$: AES-256 under the 32-byte `sd`. Public for the assembly
+/// checker.
+#[doc(hidden)]
+#[inline]
+pub fn stream_256(sd: &[u8; 32], iv: &Iv, tweak: u32, out: &mut [u8]) {
+    aes::wide::stream(Backend::detect(), sd, &first_block(iv, tweak), out);
+}
+
 /// The first counter block of `PRG(·, iv, tweak)`: the IV with the tweak added to its last
 /// 32-bit word.
 #[inline]

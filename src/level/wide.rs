@@ -66,7 +66,7 @@ macro_rules! wide_level {
             type Seed = [u8; $n];
             type LeafCom = [u8; 3 * $n];
             type Com = [u8; 2 * $n];
-            type LeafBits = [u8; 4 * $n];
+            type LeafBits = [[u8; 16]; $leaf_blocks];
             type Xof = Shake256;
             type Expansion = $expansion;
             type VoleHasher = crate::uhash::wide::VoleHasher<$field>;
@@ -92,6 +92,7 @@ macro_rules! wide_level {
                 })
             }
 
+            #[inline]
             fn node_children<const N: usize>(
                 keys: &[[u8; $n]; N],
                 iv: &Iv,
@@ -103,30 +104,35 @@ macro_rules! wide_level {
                     keys,
                     &bases,
                 );
-                blocks.map(|b| {
+                // the two children of each node, copied in pieces of a fixed size: a map of the
+                // arrays would copy them through calls, which the assembly checker does not follow
+                let mut out = [[[0u8; $n]; 2]; N];
+                for (o, b) in out.iter_mut().zip(&blocks) {
                     let (left, right) = b.as_flattened().split_at($n);
-                    [
-                        left.try_into().expect("a child"),
-                        right.try_into().expect("a child"),
-                    ]
-                })
+                    o[0].copy_from_slice(left);
+                    o[1].copy_from_slice(right);
+                }
+                out
             }
 
+            #[inline]
             fn leaf_bits<const N: usize>(
                 keys: &[[u8; $n]; N],
                 iv: &Iv,
                 tweak: u32,
-            ) -> [[u8; 4 * $n]; N] {
-                let blocks = aes::wide::blocks::<[u8; $n], N, $leaf_blocks>(
+            ) -> [[[u8; 16]; $leaf_blocks]; N] {
+                aes::wide::blocks::<[u8; $n], N, $leaf_blocks>(
                     aes::Backend::detect(),
                     keys,
                     &[first_block(iv, tweak); N],
-                );
-                blocks.map(|b| b.as_flattened().try_into().expect("the bits of a leaf"))
+                )
             }
 
-            fn leaf_hash(uhash: &[u8; 3 * $n], x: &[u8; 4 * $n]) -> [u8; 3 * $n] {
-                $leaf_hash(uhash, x)
+            fn leaf_hash(uhash: &[u8; 3 * $n], x: &[[u8; 16]; $leaf_blocks]) -> [u8; 3 * $n] {
+                $leaf_hash(
+                    uhash,
+                    x.as_flattened().try_into().expect("the bits of a leaf"),
+                )
             }
 
             fn leaf_hashes(uhash: &[u8; 3 * $n], seeds: &[[u8; $n]], coms: &mut [[u8; 3 * $n]]) {

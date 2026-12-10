@@ -17,12 +17,16 @@
 //! `VOLEITH_AES` set to `armv8`, `aes-ni`, `vaes` or `aes crate`, unless that is the AES of the
 //! PRG.
 //!
-//! It proves, under both profiles, products of bits at the degrees 3 and 5 (passes of four points
-//! and of one), products in the embedded GF(2⁸), a SHAKE256 preimage under both layouts of the
-//! gadget (degree 2 and 16), the UOV equation, and the UOV verification circuit under both layouts
-//! (statements of `tests/common`), makes each proof public as a verifier receives it and verifies
-//! it, and has the prover refuse false witnesses. Without the feature `ctgrind`, or outside
-//! Valgrind, it runs the same operations and checks nothing, and fails if `CTGRIND_REQUIRED=1`.
+//! At λ = 128 it proves, under both profiles, products of bits at the degrees 3 and 5 (passes of
+//! four points and of one), products in the embedded GF(2⁸), a SHAKE256 preimage under both
+//! layouts of the gadget (degree 2 and 16), the UOV equation, and the UOV verification circuit
+//! under both layouts (statements of `tests/common`), makes each proof public as a verifier
+//! receives it and verifies it, and has the prover refuse false witnesses. At 192 and 256, whose
+//! code differs in the field, AES, SHAKE256 and the hashes but runs the same steps, it proves under
+//! the fast profile products at the degree 3, the embedded products, the preimage at the degree 16,
+//! and the UOV equation and circuit (degree 16) with the parameters of the level (uov-III,
+//! uov-V). Without the feature `ctgrind`, or outside Valgrind, it runs the same operations and
+//! checks nothing, and fails if `CTGRIND_REQUIRED=1`.
 
 mod common;
 
@@ -32,7 +36,8 @@ use common::{
 use rand_core::{Rng, TryCryptoRng, TryRng};
 use side_channel_toolkit::ctgrind::{public, running_on_valgrind, secret};
 use voleith::{
-    L128, Profile, Statement, field, gadgets::keccak::Layout, oracle, prg, prove, verify,
+    L128, L192, L256, Level, Profile, Statement, field, gadgets::keccak::Layout, oracle, prg,
+    prove, verify,
 };
 
 /// A random number generator whose every output is secret.
@@ -68,19 +73,20 @@ fn step<T>(name: &str, f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// Proves `st` for the secret witness `w` under both profiles, makes each proof public and
-/// verifies it: with the feature `parallel`, the passes over the constraints run as tasks. With
+/// Proves `st` for the secret witness `w` under `profiles`, makes each proof public and verifies
+/// it: with the feature `parallel`, the passes over the constraints run as tasks. With
 /// `false_byte`, flips a bit of that byte of the witness and has the prover refuse it.
-fn check<S: Statement>(
+fn check<L: Level, S: Statement>(
     name: &str,
     st: &S,
     w: &[u8],
     false_byte: Option<usize>,
+    profiles: &[Profile<L>],
     rng: &mut SecretRng,
 ) {
     let mut w = w.to_vec();
     secret(&mut w[..]);
-    for profile in Profile::<L128>::ALL {
+    for &profile in profiles {
         let case = format!("{name}, {}", profile.name());
         let mut proof = step(&format!("{case}: proving"), || {
             prove(&profile, st, &w, b"ctgrind", rng)
@@ -96,7 +102,7 @@ fn check<S: Statement>(
         let mut false_witness = w.clone();
         false_witness[byte] ^= 1;
         let refused = step(&format!("{name}: a false witness"), || {
-            prove(&Profile::<L128>::FAST, st, &false_witness, b"ctgrind", rng)
+            prove(&Profile::<L>::FAST, st, &false_witness, b"ctgrind", rng)
         });
         assert!(refused.is_err(), "the prover refuses a false witness");
     }
@@ -143,6 +149,7 @@ fn main() {
         std::process::exit(1);
     }
     let mut rng = SecretRng(ShakeRng::new("ctgrind prover"));
+    let all = Profile::<L128>::ALL;
     for degree in [3, 5] {
         let st = Products { degree, groups: 7 };
         let w = st.witness(&mut ShakeRng::new("ctgrind products"));
@@ -151,27 +158,53 @@ fn main() {
             &st,
             &w,
             Some(0),
+            &all,
             &mut rng,
         );
     }
     let st = ByteProducts { n: 20 };
     let w = st.witness(&mut ShakeRng::new("ctgrind byte products"));
-    check("byte products", &st, &w, Some(2), &mut rng);
+    check("byte products", &st, &w, Some(2), &all, &mut rng);
     let x = ShakeRng::new("ctgrind preimage").bytes::<X_BYTES>();
     for layout in [Layout::DEGREE_2, Layout::DEGREE_16] {
         let (mut st, w) = Preimage::new(layout, &x);
         // the image is the statement, public
         public(&mut st.y);
         let name = format!("shake256 preimage, degree {}", layout.degree());
-        check(&name, &st, &w, Some(0), &mut rng);
+        check(&name, &st, &w, Some(0), &all, &mut rng);
     }
     let f = UovFixture::new("ctgrind uov");
     let (st, w) = UovEquation::new(&f);
-    check("uov equation", &st, &w, Some(3), &mut rng);
+    check("uov equation", &st, &w, Some(3), &all, &mut rng);
     for layout in [Layout::DEGREE_2, Layout::DEGREE_16] {
         let (st, w) = UovCircuit::new(&f, layout);
         let name = format!("uov circuit, degree {}", layout.degree());
-        check(&name, &st, &w, Some(48), &mut rng);
+        check(&name, &st, &w, Some(48), &all, &mut rng);
     }
+    wide::<L192>(&uov::Params::III, &mut rng);
+    wide::<L256>(&uov::Params::V, &mut rng);
     eprintln!("ctgrind: done");
+}
+
+/// The checks of the level `L` (192 or 256) under its fast profile, with the UOV parameters `uov`.
+fn wide<L: Level>(uov: &uov::Params, rng: &mut SecretRng) {
+    let fast = [Profile::<L>::FAST];
+    let st = Products {
+        degree: 3,
+        groups: 7,
+    };
+    let w = st.witness(&mut ShakeRng::new("ctgrind products"));
+    check("products, degree 3", &st, &w, Some(0), &fast, rng);
+    let st = ByteProducts { n: 20 };
+    let w = st.witness(&mut ShakeRng::new("ctgrind byte products"));
+    check("byte products", &st, &w, Some(2), &fast, rng);
+    let x = ShakeRng::new("ctgrind preimage").bytes::<X_BYTES>();
+    let (mut st, w) = Preimage::new(Layout::DEGREE_16, &x);
+    public(&mut st.y);
+    check("shake256 preimage, degree 16", &st, &w, Some(0), &fast, rng);
+    let f = UovFixture::with_params("ctgrind uov", uov);
+    let (st, w) = UovEquation::new(&f);
+    check("uov equation", &st, &w, Some(3), &fast, rng);
+    let (st, w) = UovCircuit::new(&f, Layout::DEGREE_16);
+    check("uov circuit, degree 16", &st, &w, Some(48), &fast, rng);
 }
