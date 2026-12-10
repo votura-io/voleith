@@ -34,10 +34,13 @@ use side_channel_toolkit::{
     timing::{Clock, Report, Rng, Test},
 };
 use voleith::{
-    Gf128, Statement,
+    Field, Gf128, Gf192, Gf256, L192, L256, Level, Statement,
     cs::{L4, byte_term, fold_failure, x_if_bit},
     field, oracle, prg,
-    uhash::{self, VoleHasher, ZkHashKey, leaf_hash},
+    uhash::{
+        self, VoleHasher, ZkHashKey, leaf_hash,
+        wide::{VoleHasher as WideVoleHasher, leaf_hash256},
+    },
     vole,
 };
 
@@ -79,6 +82,25 @@ fn shares(secret: u128, rng: &mut Rng) -> (u128, u128) {
     let r = u128_of(rng);
     (secret ^ r, r)
 }
+
+/// A secret of `N` limbs in two fresh shares, as [`shares`].
+fn limb_shares<const N: usize>(secret: [u64; N], rng: &mut Rng) -> ([u64; N], [u64; N]) {
+    let r: [u64; N] = core::array::from_fn(|_| rng.next_u64());
+    (core::array::from_fn(|i| secret[i] ^ r[i]), r)
+}
+
+/// The fixed secrets of 192 and 256 bits.
+const SECRET_192: [u64; 3] = [
+    0x0123_4567_89ab_cdef,
+    0xfedc_ba98_7654_3210,
+    0x0f1e_2d3c_4b5a_6978,
+];
+const SECRET_256: [u64; 4] = [
+    0x0123_4567_89ab_cdef,
+    0xfedc_ba98_7654_3210,
+    0x0f1e_2d3c_4b5a_6978,
+    0x8796_a5b4_c3d2_e1f0,
+];
 
 /// Random bytes. Every input is an array inside the batch that the test keeps, not a buffer on the
 /// heap: two classes whose buffers were allocated in a different order would differ in where they
@@ -380,6 +402,221 @@ const TARGETS: &[Target] = &[
                     let inputs: [&[u8]; 4] = core::array::from_fn(|k| &x[1344 * k..1344 * (k + 1)]);
                     let mut out = [[0u8; 32]; 4];
                     oracle::hash_many(oracle::Oracle::H1, &inputs, &mut out);
+                    let _ = black_box(out);
+                }),
+            )
+        },
+    },
+    Target {
+        name: "product in GF(2^192), the build's backend, secret factor",
+        kind: Kind::Clean,
+        run: |test, control| {
+            let other = |rng: &mut Rng| -> [u64; 3] { core::array::from_fn(|_| rng.next_u64()) };
+            let fixed = |rng: &mut Rng| (limb_shares(SECRET_192, rng), other(rng));
+            let random = |rng: &mut Rng| (limb_shares(other(rng), rng), other(rng));
+            expect(
+                test.run(fixed, draw(control, fixed, random), |((a, b), p)| {
+                    let s = Gf192(core::array::from_fn(|i| a[i] ^ b[i]));
+                    let _ = black_box(s * Gf192(*p));
+                }),
+            )
+        },
+    },
+    Target {
+        name: "product in GF(2^256), the build's backend, secret factor",
+        kind: Kind::Clean,
+        run: |test, control| {
+            let other = |rng: &mut Rng| -> [u64; 4] { core::array::from_fn(|_| rng.next_u64()) };
+            let fixed = |rng: &mut Rng| (limb_shares(SECRET_256, rng), other(rng));
+            let random = |rng: &mut Rng| (limb_shares(other(rng), rng), other(rng));
+            expect(
+                test.run(fixed, draw(control, fixed, random), |((a, b), p)| {
+                    let s = Gf256(core::array::from_fn(|i| a[i] ^ b[i]));
+                    let _ = black_box(s * Gf256(*p));
+                }),
+            )
+        },
+    },
+    Target {
+        name: "product in GF(2^256), portable, secret factor",
+        kind: Kind::Clean,
+        run: |test, control| {
+            let other = |rng: &mut Rng| -> [u64; 4] { core::array::from_fn(|_| rng.next_u64()) };
+            let fixed = |rng: &mut Rng| (limb_shares(SECRET_256, rng), other(rng));
+            let random = |rng: &mut Rng| (limb_shares(other(rng), rng), other(rng));
+            expect(
+                test.run(fixed, draw(control, fixed, random), |((a, b), p)| {
+                    let s = Gf256(core::array::from_fn(|i| a[i] ^ b[i]));
+                    let _ = black_box(s.mul_portable(Gf256(*p)));
+                }),
+            )
+        },
+    },
+    Target {
+        name: "a committed bit's term at four points of GF(2^256) (x_if_bit), secret bit",
+        kind: Kind::Clean,
+        run: |test, control| {
+            let x = |rng: &mut Rng| -> L4<Gf256> {
+                L4(core::array::from_fn(|_| {
+                    Gf256(core::array::from_fn(|_| rng.next_u64()))
+                }))
+            };
+            // the byte in two shares, as for GF(2^128)
+            let fixed = move |rng: &mut Rng| {
+                let r = rng.next_u64() as u8;
+                ((SECRET_BYTE ^ r, r), x(rng))
+            };
+            let random = move |rng: &mut Rng| {
+                let (s, r) = (rng.next_u64() as u8, rng.next_u64() as u8);
+                ((s ^ r, r), x(rng))
+            };
+            expect(
+                test.run(fixed, draw(control, fixed, random), |((a, b), x)| {
+                    let _ = black_box(x_if_bit(*x, *a ^ *b, 5));
+                }),
+            )
+        },
+    },
+    Target {
+        name: "the plain check's fold over GF(2^256), 8 values, all zero against some not",
+        kind: Kind::Clean,
+        run: |test, control| {
+            // each value in two shares, zero in the fixed class, zero or random in the other, as
+            // for GF(2^128)
+            let fixed = |rng: &mut Rng| -> [([u64; 4], [u64; 4]); 8] {
+                core::array::from_fn(|_| limb_shares([0; 4], rng))
+            };
+            let random = |rng: &mut Rng| -> [([u64; 4], [u64; 4]); 8] {
+                core::array::from_fn(|_| {
+                    let v: [u64; 4] = if rng.next_u64() & 1 == 0 {
+                        [0; 4]
+                    } else {
+                        core::array::from_fn(|_| rng.next_u64())
+                    };
+                    limb_shares(v, rng)
+                })
+            };
+            expect(test.run(fixed, draw(control, fixed, random), |values| {
+                let (mut failed, mut leading) = (Mask::FALSE, 0);
+                for (a, b) in values.iter() {
+                    let v = Gf256(core::array::from_fn(|i| a[i] ^ b[i]));
+                    (failed, leading) = fold_failure(failed, leading, v.or_limbs());
+                }
+                let _ = black_box(leading);
+            }))
+        },
+    },
+    Target {
+        name: "a leaf's expansion at 256 (prg::stream_256), 2857 bytes under a secret seed",
+        kind: Kind::Clean,
+        run: |test, control| {
+            let seed = |s: [u64; 4]| -> [u8; 32] {
+                let mut b = [0u8; 32];
+                for (o, l) in b.as_chunks_mut::<8>().0.iter_mut().zip(s) {
+                    *o = l.to_le_bytes();
+                }
+                b
+            };
+            let other = |rng: &mut Rng| -> [u64; 4] { core::array::from_fn(|_| rng.next_u64()) };
+            let fixed = |rng: &mut Rng| (limb_shares(SECRET_256, rng), [0u8; LEAF]);
+            let random = |rng: &mut Rng| (limb_shares(other(rng), rng), [0u8; LEAF]);
+            expect(
+                test.run(fixed, draw(control, fixed, random), |((a, b), out)| {
+                    let sd = seed(core::array::from_fn(|i| a[i] ^ b[i]));
+                    prg::stream_256(&sd, &[7; 16], 0x8000_0001, &mut out[..]);
+                    let _ = black_box(out[0]);
+                }),
+            )
+        },
+    },
+    Target {
+        name: "eight nodes of the seed tree at 192 (AES-192), secret keys",
+        kind: Kind::Clean,
+        run: |test, control| {
+            let other = |rng: &mut Rng| -> [u64; 3] { core::array::from_fn(|_| rng.next_u64()) };
+            let fixed = |rng: &mut Rng| limb_shares(SECRET_192, rng);
+            let random = |rng: &mut Rng| limb_shares(other(rng), rng);
+            expect(test.run(fixed, draw(control, fixed, random), |(a, b)| {
+                // eight keys from the secret, in registers
+                let keys: [[u8; 24]; 8] = core::array::from_fn(|n| {
+                    let mut k = [0u8; 24];
+                    for (i, o) in k.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+                        *o = (a[i] ^ b[i] ^ n as u64).to_le_bytes();
+                    }
+                    k
+                });
+                let tweaks = [7, 8, 9, 10, 11, 12, 13, 14];
+                let _ = black_box(L192::node_children::<8>(&keys, &[7; 16], &tweaks));
+            }))
+        },
+    },
+    Target {
+        name: "eight leaves' blocks at 256 (AES-256), secret keys",
+        kind: Kind::Clean,
+        run: |test, control| {
+            let other = |rng: &mut Rng| -> [u64; 4] { core::array::from_fn(|_| rng.next_u64()) };
+            let fixed = |rng: &mut Rng| limb_shares(SECRET_256, rng);
+            let random = |rng: &mut Rng| limb_shares(other(rng), rng);
+            expect(test.run(fixed, draw(control, fixed, random), |(a, b)| {
+                let keys: [[u8; 32]; 8] = core::array::from_fn(|n| {
+                    let mut k = [0u8; 32];
+                    for (i, o) in k.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+                        *o = (a[i] ^ b[i] ^ n as u64).to_le_bytes();
+                    }
+                    k
+                });
+                let _ = black_box(L256::leaf_bits::<8>(&keys, &[7; 16], 5));
+            }))
+        },
+    },
+    Target {
+        name: "LeafHash at 256 of a secret leaf",
+        kind: Kind::Clean,
+        run: |test, control| {
+            const LEAF_HASH_KEY: [u8; 96] = [0x5c; 96];
+            let fixed = |_: &mut Rng| [0x3a; 128];
+            expect(test.run(fixed, draw(control, fixed, bytes::<128>), |x| {
+                let _ = black_box(leaf_hash256(&LEAF_HASH_KEY, x));
+            }))
+        },
+    },
+    Target {
+        name: "VOLEHash over GF(2^256) of a secret row of 1100 bytes",
+        kind: Kind::Clean,
+        run: |test, control| {
+            let hasher = WideVoleHasher::<Gf256>::new(&[0x6e; 168]);
+            let fixed = |_: &mut Rng| [0xa7; ROW];
+            expect(test.run(fixed, draw(control, fixed, bytes::<ROW>), |row| {
+                let mut out = [0u8; 34];
+                hasher.hash_into(&row[..], &mut out);
+                let _ = black_box(out);
+            }))
+        },
+    },
+    Target {
+        name: "the transposition of 192 secret rows of 32 bytes (vole::transpose_group_wide)",
+        kind: Kind::Clean,
+        run: |test, control| {
+            let fixed = |_: &mut Rng| [0x6d; 192 * 32];
+            expect(
+                test.run(fixed, draw(control, fixed, bytes::<{ 192 * 32 }>), |rows| {
+                    let (mut m, mut out) = ([[0u64; 4]; 64], [[0u64; 3]; 256]);
+                    vole::transpose_group_wide::<3>(&rows[..], 32, 0, &mut m, &mut out);
+                    let _ = black_box(out);
+                }),
+            )
+        },
+    },
+    Target {
+        name: "H1 at 256 of four secret inputs of 2688 bytes in step (SHAKE256)",
+        kind: Kind::Clean,
+        run: |test, control| {
+            let fixed = |_: &mut Rng| [0x95; 4 * 2688];
+            expect(
+                test.run(fixed, draw(control, fixed, bytes::<{ 4 * 2688 }>), |x| {
+                    let inputs: [&[u8]; 4] = core::array::from_fn(|k| &x[2688 * k..2688 * (k + 1)]);
+                    let mut out = [[0u8; 64]; 4];
+                    L256::hash_many(&inputs, oracle::Oracle::H1 as u8, &mut out);
                     let _ = black_box(out);
                 }),
             )
