@@ -357,7 +357,7 @@ macro_rules! large_field {
 
             #[inline]
             fn with_products<W: super::WithProducts<Self>>(w: W) -> W::Output {
-                w.run(super::PlainProducts)
+                Self::with_backend(w)
             }
 
             #[inline]

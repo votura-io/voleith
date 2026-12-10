@@ -2564,34 +2564,43 @@ mod tests {
                 with_products(mixed);
             }
         }
+        // with the plain products, and with those of this processor that `prove` and `verify` use
         fn wide<L: Level>() {
             let seed = vec![0x5a; crate::uhash::wide::zk_hash_seed_bytes::<L::Field>()];
             let key = ZkHashKey::<L::Field>::new(&seed);
             let Inputs(small_w, perm_w, mixed_w, tags, delta) = inputs::<L>();
-            Agree::<_, L> {
-                st: &Small,
-                w: &small_w,
-                v: &tags,
-                delta,
-                key,
+            for detected in [false, true] {
+                let small = Agree::<_, L> {
+                    st: &Small,
+                    w: &small_w,
+                    v: &tags,
+                    delta,
+                    key,
+                };
+                let perm = Agree::<_, L> {
+                    st: &Permutation16,
+                    w: &perm_w,
+                    v: &tags,
+                    delta,
+                    key,
+                };
+                let mixed = Agree::<_, L> {
+                    st: &Mixed,
+                    w: &mixed_w,
+                    v: &tags,
+                    delta,
+                    key,
+                };
+                if detected {
+                    <L::Field as Field>::with_products(small);
+                    <L::Field as Field>::with_products(perm);
+                    <L::Field as Field>::with_products(mixed);
+                } else {
+                    small.run(PlainProducts);
+                    perm.run(PlainProducts);
+                    mixed.run(PlainProducts);
+                }
             }
-            .run(PlainProducts);
-            Agree::<_, L> {
-                st: &Permutation16,
-                w: &perm_w,
-                v: &tags,
-                delta,
-                key,
-            }
-            .run(PlainProducts);
-            Agree::<_, L> {
-                st: &Mixed,
-                w: &mixed_w,
-                v: &tags,
-                delta,
-                key,
-            }
-            .run(PlainProducts);
         }
         wide::<crate::level::L192>();
         wide::<crate::level::L256>();

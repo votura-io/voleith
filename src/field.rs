@@ -900,11 +900,132 @@ pub trait Products<F: Field = Gf128>: Copy + Send + Sync {
 }
 
 /// The products of any field through its own multiplication, which detects the instructions at
-/// each call: those of $`\mathrm{GF}(2^{192})`$ and $`\mathrm{GF}(2^{256})`$. Hidden: not part
-/// of the API.
+/// each call: a reference for the tests and the probes. The proofs of $`\mathrm{GF}(2^{192})`$
+/// and $`\mathrm{GF}(2^{256})`$ run with the backends of `Gf128` ([`Field::with_products`]).
+/// Hidden: not part of the API.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
 pub struct PlainProducts;
+
+/// `ZKHash`'s absorption with the products `p`, one product at a time: for the larger fields,
+/// which have no batched kernel. `h[k]` times `pows[k][r]` plus $`\sum_j x_j \cdot \mathit{pows}_k[r - 1 - j]`$.
+#[inline(always)]
+fn zk_absorb_plain<F: Field, P: Products<F>>(p: P, h: [F; 2], xs: &[F], pows: [&[F]; 2]) -> [F; 2] {
+    let r = xs.len();
+    core::array::from_fn(|k| {
+        let pw = pows[k];
+        xs.iter()
+            .zip(pw[..r].iter().rev())
+            .fold(p.mul(h[k], pw[r]), |acc, (&x, &w)| acc + p.mul(x, w))
+    })
+}
+
+/// The products of the larger fields with the backends of `Gf128`: the same tokens, the products
+/// of the kernels of `field::large` on the backend's instructions, and the passes of `prove` and
+/// `verify` compiled with them (`run_kernel`), so that the products inline there as those of
+/// $`\mathrm{GF}(2^{128})`$ do. One product at a time: no batched kernel of four.
+macro_rules! large_products {
+    ($field:ident, $portable:expr, $($backend:ident => $mul:expr),* $(,)?) => {
+        impl Products<$field> for PortableProducts {
+            #[inline(always)]
+            fn run_kernel<E: Eval, K: Kernel<E::L>>(self, k: K, e: &mut E) -> K::Output {
+                k.run(e)
+            }
+            #[inline(always)]
+            fn mul(self, a: $field, b: $field) -> $field {
+                $portable(a, b)
+            }
+            #[inline(always)]
+            fn mul4(self, a: &[$field; 4], b: &[$field; 4]) -> [$field; 4] {
+                core::array::from_fn(|i| self.mul(a[i], b[i]))
+            }
+            #[inline(always)]
+            fn zk_absorb(self, h: [$field; 2], xs: &[$field], pows: [&[$field]; 2]) -> [$field; 2] {
+                zk_absorb_plain(self, h, xs, pows)
+            }
+        }
+        $(
+            impl Products<$field> for $backend {
+                #[inline(always)]
+                fn run_kernel<E: Eval, K: Kernel<E::L>>(self, k: K, e: &mut E) -> K::Output {
+                    <Self as Products<Gf128>>::run_kernel(self, k, e)
+                }
+                #[inline(always)]
+                fn mul(self, a: $field, b: $field) -> $field {
+                    $mul(self, a, b)
+                }
+                #[inline(always)]
+                fn mul4(self, a: &[$field; 4], b: &[$field; 4]) -> [$field; 4] {
+                    core::array::from_fn(|i| self.mul(a[i], b[i]))
+                }
+                #[inline(always)]
+                fn zk_absorb(
+                    self,
+                    h: [$field; 2],
+                    xs: &[$field],
+                    pows: [&[$field]; 2],
+                ) -> [$field; 2] {
+                    zk_absorb_plain(self, h, xs, pows)
+                }
+            }
+        )*
+    };
+}
+
+#[cfg(target_arch = "aarch64")]
+large_products!(
+    Gf192,
+    |a: Gf192, b: Gf192| a.mul_portable(b),
+    PmullProducts => |p: PmullProducts, a: Gf192, b: Gf192| Gf192(arm::mul192(p.0, &a.0, &b.0)),
+);
+#[cfg(target_arch = "aarch64")]
+large_products!(
+    Gf256,
+    |a: Gf256, b: Gf256| a.mul_portable(b),
+    PmullProducts => |p: PmullProducts, a: Gf256, b: Gf256| Gf256(arm::mul256(p.0, &a.0, &b.0)),
+);
+#[cfg(target_arch = "x86_64")]
+large_products!(
+    Gf192,
+    |a: Gf192, b: Gf192| a.mul_portable(b),
+    PclmulProducts => |p: PclmulProducts, a: Gf192, b: Gf192| Gf192(x86::mul192(p.0, &a.0, &b.0)),
+    VpclmulProducts => |p: VpclmulProducts, a: Gf192, b: Gf192| Gf192(x86::mul192(p.0, &a.0, &b.0)),
+);
+#[cfg(target_arch = "x86_64")]
+large_products!(
+    Gf256,
+    |a: Gf256, b: Gf256| a.mul_portable(b),
+    PclmulProducts => |p: PclmulProducts, a: Gf256, b: Gf256| Gf256(x86::mul256(p.0, &a.0, &b.0)),
+    VpclmulProducts => |p: VpclmulProducts, a: Gf256, b: Gf256| Gf256(x86::mul256(p.0, &a.0, &b.0)),
+);
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+large_products!(Gf192, |a: Gf192, b: Gf192| a.mul_portable(b));
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+large_products!(Gf256, |a: Gf256, b: Gf256| a.mul_portable(b));
+
+/// [`WithProducts::run`] for a larger field with the backend of this processor, chosen once.
+macro_rules! large_with_products {
+    ($field:ident) => {
+        impl $field {
+            /// `w` with the products of this processor (`Field::with_products`).
+            #[inline]
+            pub(crate) fn with_backend<W: WithProducts<$field>>(w: W) -> W::Output {
+                match Backend::detect() {
+                    #[cfg(target_arch = "aarch64")]
+                    Backend::Pmull(t) => w.run(PmullProducts(t)),
+                    #[cfg(target_arch = "x86_64")]
+                    Backend::Pclmul(t) => w.run(PclmulProducts(t)),
+                    #[cfg(target_arch = "x86_64")]
+                    Backend::Vpclmul(t, wide) => w.run(VpclmulProducts(t, wide)),
+                    Backend::Portable => w.run(PortableProducts),
+                }
+            }
+        }
+    };
+}
+
+large_with_products!(Gf192);
+large_with_products!(Gf256);
 
 impl<F: Field> Products<F> for PlainProducts {
     #[inline(always)]
