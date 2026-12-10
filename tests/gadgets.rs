@@ -11,7 +11,7 @@ use shake::{
 };
 use uov::{Params, PublicKey, keygen, target};
 use voleith::{
-    Challenge, Error, Eval, Field, L128, Level, Profile, Statement,
+    Challenge, Error, Eval, Field, Gf128, L128, Level, Profile, Statement,
     cs::CheckEval,
     gadgets::{
         keccak::{
@@ -168,6 +168,16 @@ impl Statement for UovPreimage<'_> {
         constrain(e, self.pk.params().n(), combined, 0, gamma, &target);
         e.give_vals(target);
     }
+}
+
+/// A key over GF(16), uov-Is, is refused: the gadget's embedding is that of GF(256).
+#[test]
+#[should_panic(expected = "not uov-Is over GF(16)")]
+fn the_uov_gadget_refuses_a_key_over_gf16() {
+    let mut rng = StdRng::seed_from_u64(0x756f_7649);
+    let pair = keygen(&Params::IS, &mut rng);
+    let gamma = vec![Gf128::ONE; Params::IS.m()];
+    combine(&pair.public.expand(), &gamma);
 }
 
 #[test]

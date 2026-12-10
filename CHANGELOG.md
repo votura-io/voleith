@@ -58,6 +58,14 @@ Proofs are those of 0.2.2 and the versions before it byte for byte, pinned by
   nothing with data in it but two buffers of public values, the leaf commitments and the
   statement's encoding, which the test recognizes by their kinds and lengths.
 
+### Fixed
+
+- `gadgets::uov::combine` refuses, by a panic, a key over GF(16): uov-Is, the parameter set that
+  quadric-uov 0.2.2 adds. The gadget embeds the elements of GF(2⁸), whose arithmetic on the bytes
+  below 16 is not that of GF(16), so that with such a key it constrained another equation than the
+  key's: an honest signature failed the plain check, and the statement was not the one its key
+  stated. quadric-uov 0.2.2 is the minimum. uov-Ip, uov-III and uov-V are as before.
+
 ### Changed
 
 - A proof and a verification keep their large buffers for the next ones rather than free them:

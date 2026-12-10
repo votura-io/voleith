@@ -20,8 +20,19 @@ use crate::{
 
 /// $`P^* = \sum_e \gamma_e P_e`$ over the upper triangle, row by row (entry $`(j, k)`$,
 /// $`j \le k`$, at the position of [`PublicKey::row`]).
+///
+/// # Panics
+/// If the key is not over $`\mathrm{GF}(2^8)`$, as uov-Is over $`\mathrm{GF}(16)`$ is not: the
+/// gadget embeds the elements of $`\mathrm{GF}(2^8)`$, whose arithmetic on the bytes below 16 is
+/// not that of $`\mathrm{GF}(16)`$, so that it would constrain another equation. And if `gamma` does
+/// not hold one coefficient per equation.
 pub fn combine<F: Field>(pk: &PublicKey, gamma: &[F]) -> Vec<F> {
     let (n, m) = (pk.params().n(), pk.params().m());
+    assert_eq!(
+        pk.params().q(),
+        256,
+        "the UOV gadget takes the parameter sets over GF(256), not uov-Is over GF(16)"
+    );
     assert_eq!(gamma.len(), m, "one coefficient per equation");
     // γ_e · emb(v) for every byte v: the products of the 8 basis elements, then subset sums. A
     // table of 256 elements per equation, 180 KB at λ = 128 for UOV's parameters Ip, in a buffer
