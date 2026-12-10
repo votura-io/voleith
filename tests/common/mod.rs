@@ -279,7 +279,7 @@ impl Statement for Preimage {
 
 /// A UOV key pair's public key, a message and its signature, from fixed seeds.
 pub struct UovFixture {
-    /// The expanded public key (uov-Ip).
+    /// The expanded public key.
     pub pk: PublicKey,
     /// The signed message.
     pub msg: [u8; 32],
@@ -288,10 +288,15 @@ pub struct UovFixture {
 }
 
 impl UovFixture {
-    /// The fixture of `label`.
+    /// The fixture of `label` under uov-Ip.
     pub fn new(label: &str) -> Self {
+        Self::with_params(label, &Params::IP)
+    }
+
+    /// The fixture of `label` under the parameters `params`.
+    pub fn with_params(label: &str, params: &Params) -> Self {
         let mut rng = ShakeRng::new(label);
-        let pair = uov::keygen_from_seed(&Params::IP, &rng.bytes::<32>());
+        let pair = uov::keygen_from_seed(params, &rng.bytes::<32>());
         let msg = rng.bytes::<32>();
         let sig = pair
             .secret
@@ -318,7 +323,7 @@ pub struct UovEquation<'a> {
 impl<'a> UovEquation<'a> {
     /// The statement of the fixture's signature and its witness, `s`.
     pub fn new(f: &'a UovFixture) -> (Self, Vec<u8>) {
-        let t = uov::target(&Params::IP, &f.msg, f.sig.salt());
+        let t = uov::target(f.pk.params(), &f.msg, f.sig.salt());
         let pk_bytes = f.pk.to_bytes();
         (
             Self {

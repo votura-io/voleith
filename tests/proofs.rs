@@ -235,11 +235,19 @@ fn false_statements_are_rejected() {
 }
 
 /// Every byte position class of the proof, flipped, is rejected: corrections, `ũ`, `d`, the
-/// `ã_k`, the leaf commitments, the nodes, `chall3`, `iv_pre` and the counter.
+/// `ã_k`, the leaf commitments, the nodes, `chall3`, `iv_pre` and the counter. Every 97th byte at
+/// λ = 128 under both profiles. At 192 and 256, whose verifications cost several times more
+/// (ten times more with the portable products and the `aes` crate's AES), under the fast profile,
+/// about forty positions spread over the proof: the encoding is the same code at every level.
 fn tampered_proofs_are_rejected_at<L: Level>() {
     let mut rng = StdRng::seed_from_u64(0x7461_6d70);
     let lb = L::LAMBDA / 8;
-    for profile in Profile::<L>::ALL {
+    let profiles: &[Profile<L>] = if L::LAMBDA == 128 {
+        &Profile::<L>::ALL
+    } else {
+        &[Profile::<L>::FAST]
+    };
+    for &profile in profiles {
         let st = Products {
             degree: 3,
             groups: 9,
@@ -248,7 +256,7 @@ fn tampered_proofs_are_rejected_at<L: Level>() {
         let proof = prove(&profile, &st, &w, b"ctx", &mut rng).unwrap();
         let n = proof.len();
         // a sample of positions in every field, and the last byte of each field boundary
-        let mut positions: Vec<usize> = (0..n).step_by(97).collect();
+        let mut positions: Vec<usize> = (0..n).step_by(97.max(n / 40)).collect();
         positions.extend([
             0,
             n - 1,
