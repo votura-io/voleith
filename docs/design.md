@@ -28,12 +28,13 @@ single message. voleith differs from FAEST version 2 in three ways, which
   instead of `H4(iv_pre)`, against a multi-target attack on the leaf commitments. And `iv_pre`
   is hashed into `chall1`, against malleability through collisions of the 128-bit IV.
 
-The security level is a type, a parameter of the profile and of `prove` and `verify`:
-`Profile::<L128>::SMALL` and `Profile::<L128>::FAST` have the VOLE parameters of FAEST-128s and
-FAEST-128f, at the security level λ = 128 (`L128`), the one level of this version. A statement's
-`prepare` and `constraints` take the level as a parameter and work in its field (`L::Field`,
-`Gf128` at λ = 128), so that a statement written once proves at every level. The code is in the
-module `proof`, and the levels in `level`.
+The security level is a type, a parameter of the profile and of `prove` and `verify`: `L128`,
+`L192` and `L256`, λ = 128, 192 and 256, the last two since 0.3.1. `Profile::<L>::SMALL` and
+`Profile::<L>::FAST` have the VOLE parameters of FAEST-λs and FAEST-λf, version 2. A statement's
+`prepare` and `constraints` take the level as a parameter and work in its field (`L::Field`:
+`Gf128`, `Gf192` or `Gf256`), so that a statement written once proves at every level. The code is
+in the module `proof`, generic over the level, and the levels in `level`: what changes with λ, the
+sizes, the field, AES-λ, the XOF of the oracles and the hashes, is the level's.
 
 ## Building blocks from FAEST
 
@@ -42,12 +43,12 @@ at run time, and reproduce its test vectors byte for byte:
 
 | module | what it holds |
 |---|---|
-| `prg` | the PRG: AES-128 in counter mode, with an IV and a tweak |
+| `prg` | the PRG: AES-λ in counter mode, with an IV and a tweak |
 | `bavc` | the batch all-but-one vector commitment, its leaf commitments and its opening |
 | `vole` | VOLE correlations from the vector commitment (`ConvertToVOLE`) |
 | `uhash` | the universal hashes `VOLEHash`, `ZKHash` and `LeafHash` |
-| `oracle` | the random oracles H0 to H4 |
-| `field` | GF(2¹²⁸) and the embedding of GF(2⁸) into it |
+| `oracle` | the random oracles H0 to H4, over SHAKE128 at λ = 128 and SHAKE256 at 192 and 256 |
+| `field` | GF(2¹²⁸), GF(2¹⁹²) and GF(2²⁵⁶), and the embedding of GF(2⁸) into them |
 | `profile` | the parameters, and the decoding of the last challenge into the leaves left closed |
 
 Since 0.3.0 these modules but `field` and `profile` are hidden from the API: the tests, the
@@ -106,8 +107,12 @@ many constraints into one, derives it from the challenge `chall2` in `Statement:
 
 Products in GF(2¹²⁸) use PMULL on AArch64 and PCLMULQDQ on x86-64, with VPCLMULQDQ for four
 products at once where the processor has it. Other processors get a portable carry-less
-multiplication built from integer products. AES-128 uses `AESE` and `AESMC` on AArch64 and AES-NI
-on x86-64, with VAES for the expansion of the leaves, and the `aes` crate elsewhere.
+multiplication built from integer products. Products in GF(2¹⁹²) and GF(2²⁵⁶) use the same
+instructions on 64-bit limbs by Karatsuba (six and nine carry-less products of 64 bits), one product
+at a time, each detecting the instructions (`field::PlainProducts`): the batched kernels of four
+products, of `ZKHash` and of `VOLEHash` are those of GF(2¹²⁸) only. AES uses `AESE` and `AESMC`
+on AArch64 and AES-NI on x86-64, with VAES for the expansion of the leaves at λ = 128, and the
+`aes` crate elsewhere.
 
 voleith detects these instructions at run time, unless the target guarantees them, as Apple's
 targets do, and chooses them once per proof. Each pass over the constraints runs inside a function
@@ -119,31 +124,39 @@ instructions, so each of its products is a direct call, unless it is marked `#[i
 it is then compiled into the pass, with its products inline. Building with the instructions
 enabled, for instance with `-C target-cpu=native`, lets them inline everywhere.
 
-`VOLEHash` absorbs eight blocks of a row at a time in both of its hashes, the GF(2¹²⁸) one over the
-blocks and the GF(2⁶⁴) one over their words, with the powers of the keys made once per proof. Each
-batch accumulates its products unreduced and reduces once, so a block's products do not wait on
-the previous block's. One block at a time, the latency of the products bound it.
+At λ = 128, `VOLEHash` absorbs eight blocks of a row at a time in both of its hashes, the GF(2¹²⁸)
+one over the blocks and the GF(2⁶⁴) one over their words, with the powers of the keys made once per
+proof. Each batch accumulates its products unreduced and reduces once, so a block's products do
+not wait on the previous block's. One block at a time, the latency of the products bound it. At
+192 and 256 the hashes run one block, word or input at a time (`uhash::wide`), and `LeafHash` one
+leaf at a time.
 
 The rows of the VOLE correlations become one field element per bit position in groups of 256
 positions: four blocks of 64 × 64 bits, each transposed by six rounds of exchanges between rows,
 the four blocks side by side in vector registers, with AVX2 on x86-64 where the processor has it.
+At 192 and 256, the same exchanges over three or four parts of 64 rows, each part a limb of 64 bits
+of the elements, in portable code (`vole::transpose_group_wide`).
 
-SHAKE128, the hash of the random oracles, runs several inputs in step where the processor allows
-it: four states in the registers of AVX2 on x86-64, two with the SHA3 instructions of AArch64
-(`keccak`'s own permutation of two states), one at a time elsewhere (`voleith::backends` names the
-choice). H1 hashes the leaf commitments of up to four instances with the same number of leaves at
-once, and the prover grinds `chall3` over as many counters at once, trying them in order, so that
-it finds the same counter as one at a time.
+SHAKE128 and SHAKE256, the hashes of the random oracles, run several inputs in step where the
+processor allows it, the rate of each a parameter (168 and 136 bytes): four states in the registers
+of AVX2 on x86-64, two with the SHA3 instructions of AArch64 (`keccak`'s own permutation of two
+states), one at a time elsewhere (`voleith::backends` names the choice). H1 hashes the leaf
+commitments of up to four instances with the same number of leaves at once, and the prover grinds
+`chall3` over as many counters at once, trying them in order, so that it finds the same counter as
+one at a time.
 
 The vector commitment expands eight nodes of its tree at a time and commits four leaves at a time,
 making their key schedules as their rounds run. The expansion of the leaves makes eight key
 schedules at a time and runs eight blocks of a stream at a time (sixteen with VAES). This keeps the
-AES units busy instead of waiting on one key's chain of rounds.
+AES units busy instead of waiting on one key's chain of rounds. AES-192 and AES-256 make their
+schedules in vector registers, AES-256's two round keys at a time and AES-192's six words at a time,
+then run the blocks of two keys at a time for the nodes and leaves and eight blocks of a stream at a
+time for the expansion (`aes::wide`).
 
 Two configuration flags help testing:
 
-* `--cfg voleith_portable` selects the portable product and the `aes` crate everywhere, and on
-  x86-64 the transposition and SHAKE128 without AVX2.
+* `--cfg voleith_portable` selects the portable products and the `aes` crate everywhere, and on
+  x86-64 the transposition and SHAKE without AVX2.
 * With `--cfg aes_backend="soft"` as well, the `aes` crate uses its software AES.
 
 ## Memory

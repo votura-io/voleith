@@ -9,7 +9,8 @@ checked, what the checks found and where they stop.
 * It builds the values of the witness bits and bytes with side-channel-toolkit's `ct::Mask`,
   without branches (`cs::x_if_bit`, `cs::byte_term`).
 * Its other work on the witness is XOR, Keccak without tables, the transposition of the rows of
-  `V` by shifts and masks, and products in GF(2¹²⁸):
+  `V` by shifts and masks, and products in the field of the level, GF(2¹²⁸), GF(2¹⁹²) or
+  GF(2²⁵⁶):
   * PMULL on AArch64, whose timing Arm guarantees for all data under its DIT setting. `prove` sets
     DIT where the processor has it, with the feature `constant-time`.
   * PCLMULQDQ on x86-64, which multiplies in registers.
@@ -28,15 +29,20 @@ checked, what the checks found and where they stop.
 
 `tests/ctgrind.rs` marks the witness and the prover's randomness as undefined to Valgrind's
 Memcheck, which then reports any branch or memory address that depends on them. It runs whole
-proofs under both profiles: products of bits at degrees 3 and 5, products in GF(2⁸), a SHAKE256
-preimage under both layouts, the UOV equation, and the UOV verification under both layouts. For
-each it also checks the refusal of a false witness. Memcheck must report nothing.
+proofs at λ = 128 under both profiles: products of bits at degrees 3 and 5, products in GF(2⁸), a
+SHAKE256 preimage under both layouts, the UOV equation, and the UOV verification under both
+layouts. At 192 and 256, whose code differs in the field, AES, SHAKE256 and the hashes but runs the
+same steps, it proves under the fast profile products at degree 3, products in GF(2⁸), the preimage
+at degree 16, and the UOV equation and verification (degree 16) with uov-III and uov-V. For each it
+also checks the refusal of a false witness. Memcheck must report nothing. On 2026-12-10 the check
+at the three levels reported nothing on an AMD EPYC (Zen 3) under Valgrind 3.22.0, with PCLMULQDQ,
+AES-NI and AVX2.
 
 CI runs it, with the features `constant-time` and `ctgrind`, on the systems below, and on x86-64
 Linux a second time with the feature `parallel`, where Memcheck follows the tasks on rayon's
 threads, the passes over the constraints among them:
 
-| system | products | AES | SHAKE128 of several inputs |
+| system | products | AES | SHAKE of several inputs |
 |---|---|---|---|
 | x86-64 Linux | PCLMULQDQ | AES-NI (Valgrind has no VAES) | four states with AVX2 |
 | arm64 Linux | PMULL | `AESE` and `AESMC` | `keccak`, one state at a time (Valgrind hides SHA3) |
@@ -58,10 +64,19 @@ division that depends on a secret. It reads:
   `prove` make them, and the search of the plain check
 * rounds of Keccak, as the SHAKE256 gadget computes them
 * AES: eight nodes of the tree, four leaves, a key schedule, and a stream of 2857 bytes
+* at λ = 192 and 256: the products of GF(2¹⁹²) and GF(2²⁵⁶) of each backend and the portable ones,
+  the terms of a committed bit and byte at four points of these fields, the search of the plain
+  check over their elements, the absorption of `ZKHash`, `VOLEHash` and `LeafHash`, the
+  transposition of 192 and 256 rows, and AES-192 and AES-256: eight nodes and eight leaves, their
+  schedules made together, and streams of 2857 bytes
 
-It finds nothing in them. As a check that it would see a leak, it flags the two functions that are
-documented for public values only: the table of the embedding of GF(2⁸), and a power by square and
-multiply. CI runs it on x86-64 and arm64 Linux and on macOS, which Memcheck cannot check.
+It finds nothing in them. The kernels of 192 and 256 passed on an Apple M4 on 2026-12-10, both
+builds, after they were written to keep calls, panics and arrays made zero by `bzero` out of the
+code that the checker reads: in their first form it followed panics of bounds checks into the
+standard library, and stopped at calls of `bzero`, `memcpy` and side-channel-toolkit's `wipe`. As a
+check that it would see a leak, it flags the two functions that are documented for public values
+only: the table of the embedding of GF(2⁸), and a power by square and multiply. CI runs it on x86-64
+and arm64 Linux and on macOS, which Memcheck cannot check.
 
 ## Timing
 
@@ -73,7 +88,8 @@ multiply is a leak that must show. A test that flags is repeated once with anoth
 fails only if the repeat flags too.
 
 On 2026-12-08, for voleith 0.2.1 with side-channel-toolkit 0.1.8, with 100,000 measurements per
-test, every one of the 34 tests behaved as expected and none needed a repeat:
+test, every one of the 34 tests behaved as expected and none needed a repeat (the targets of
+λ = 192 and 256 came with 0.3.1, below):
 
 | machine | largest \|t\|, clean | largest \|t\|, controls | the leak |
 |---|---|---|---|
@@ -82,6 +98,18 @@ test, every one of the 34 tests behaved as expected and none needed a repeat:
 
 A screen that finds nothing shows that no leak was larger than what its runs could detect, not that
 there is none.
+
+voleith 0.3.1 adds 12 targets for the kernels of 192 and 256: the products of both fields, the
+portable one of GF(2²⁵⁶), the term of a committed bit at four points and the search of the plain
+check over GF(2²⁵⁶), AES-192 on eight nodes, AES-256 on eight leaves and on a stream of 2857 bytes,
+`LeafHash` and `VOLEHash` at 256, the transposition of 192 rows and H1 with SHAKE256. On an Apple
+M4 with DIT set, on 2026-12-10, with 100,000 measurements per test, all 24 of their tests behaved as
+expected and none needed a repeat: largest |t| 3.39 clean and 2.93 in the controls. The first form
+of the target of the bit's term flagged in every one of 4 runs (|t| 15 to 26) and its control
+passed: it gave the secret byte as it was, the same byte in every call of the fixed class, where
+the target of GF(2¹²⁸) gives it in two shares that the call recombines, since on the M4 a load whose
+value repeats from one call to the next takes another time (side-channel-toolkit's
+`timing_repeated_values`). With the shares, it passed 4 runs of 4.
 
 On GitHub's Linux runner, on 2026-12-07, the clean test of a committed bit's term
 (`cs::x_if_bit`) flagged in one run and in its repeat, |t| 11.31 and 10.10, from a crop of the
@@ -152,9 +180,9 @@ With the feature `zeroize`, the secrets of a proof are wiped when they are dropp
 
 The buffers of public values are wiped too, so that a proof neither frees nor keeps a block with
 data in it, but two that can take a megabyte or so each, which it keeps for the next proof as they
-are: the leaf commitments of the vector commitment, 48 bytes for each of its 22,528 or 3,072
-leaves, which the verifier recomputes but for the hidden ones that the proof carries, and the
-encoding of your statement, which `prove` hashes into µ.
+are: the leaf commitments of the vector commitment, 3λ/8 bytes for each of its leaves (48 bytes for
+each of the 22,528 or 3,072 leaves of λ = 128), which the verifier recomputes but for the hidden
+ones that the proof carries, and the encoding of your statement, which `prove` hashes into µ.
 
 A proof and a verification keep their large buffers for the next ones rather than free them, so
 that their time does not depend on what the allocator does with megabytes freed and asked for again
@@ -166,14 +194,15 @@ all. A buffer of secrets is wiped as it goes back, its whole allocation, and a b
 when a proof takes it again. A buffer that leaves them for the allocator, given up for a larger one
 or freed by `voleith::release_buffers()`, is wiped first, public values too.
 
-After a proof, `prove` overwrites 16 KiB of stack below its frame, 1.6 times what a proof of the
-test statements uses. Round keys that the AES kernels make as they go may stay there otherwise.
-Your statement's constraint code runs inside the proof and counts toward that depth. With the
-feature `parallel`, each task of a proof does the same on the thread that ran it: it runs in a
-frame of its own below one that overwrites 16 KiB under it when the task is done, as a task is a
-proof, which runs on a thread of the pool, or a part of one.
-`Layout::write_witness` writes the witness of the SHAKE256 gadget without a copy on the heap, and
-overwrites the stack after it too.
+After a proof, `prove` overwrites 16 KiB of stack below its frame at λ = 128 and 32 KiB at 192 and
+256, whose wider elements and AES states make the frames deeper: at least 1.38 times what a proof of
+the test statements uses at λ = 128 and 1.83 times at 192 and 256, on the machines below. Round keys
+that the AES kernels make as they go may stay there otherwise. Your statement's constraint code runs
+inside the proof and counts toward that depth. With the feature `parallel`, each task of a proof
+does the same on the thread that ran it: it runs in a frame of its own below one that overwrites as
+many bytes under it when the task is done, as a task is a proof, which runs on a thread of the pool,
+or a part of one. `Layout::write_witness` writes the witness of the SHAKE256 gadget without a copy
+on the heap, and overwrites the stack after it too.
 
 Two things are up to you:
 
@@ -186,24 +215,31 @@ Two things are up to you:
 How the wiping is checked:
 
 * `tests/wipe.rs` installs an allocator that inspects every block freed while a test watches, and
-  inspects the buffers kept for the next proof when the test ends, after it emptied them before
-  the test began. A whole proof of each statement of the tests, under both profiles, frees nothing
-  with data in it and keeps nothing with data in it but the two buffers above, which the test
-  recognizes by their kinds and lengths: the statements of the tests reserve the length of their
-  encoding and wipe their prepared values, so that what their own code allocates leaves nothing
-  either. The prover's evaluations, the plain check and the passes that `prove` runs among them,
-  free and keep nothing with data in it, a gadget output that a statement drops is wiped, and the
-  VOLE commitment frees and keeps nothing with data in it and wipes `u`, the rows of `V` and the
-  keys of the nodes when it is dropped. With the feature `parallel` it
-  inspects the blocks that rayon's threads free as well, with the same result: the tasks of a
-  proof are rayon's jobs on the stack, and a thread outside the pool waits on a latch that rayon
-  keeps for it, so that they allocate nothing of their own.
-* `examples/stack_depth.rs` measures the stack that a proof uses: at most 10,152 bytes on x86-64
-  Linux, 8,776 on AArch64 Linux and 8,328 on AArch64 macOS (CI, 2026-12-09). With the feature
-  `parallel` the proof runs as a task on a thread of the pool, and the calling thread uses at most
-  3,960 bytes (an Apple M4). It also checks that nothing is left in the 16 KiB that `prove`
-  overwrites. CI runs it on x86-64 and arm64 Linux and on macOS. It does not measure the tasks on
-  rayon's threads, each a proof or a part of one that overwrites as many bytes.
+  inspects the buffers kept for the next proof when the test ends, after it emptied them before the
+  test began. A whole proof of each statement of the tests under both profiles at λ = 128, and at
+  192 and 256 of those of degree 16, which run the kernels of the larger fields, AES and hashes,
+  frees nothing with data in it and keeps nothing with data in it but the two buffers above, which
+  the test recognizes by their kinds and lengths: the statements of the tests reserve the length of
+  their encoding and wipe their prepared values, so that what their own code allocates leaves
+  nothing either. The prover's evaluations, the plain check and the passes that `prove` runs among
+  them, free and keep nothing with data in it, a gadget output that a statement drops is wiped, and
+  the VOLE commitment frees and keeps nothing with data in it and wipes `u`, the rows of `V` and the
+  keys of the nodes when it is dropped, at every level. With the feature `parallel` it inspects the
+  blocks that rayon's threads free as well, with the same result: the tasks of a proof are rayon's
+  jobs on the stack, and a thread outside the pool waits on a latch that rayon keeps for it, so that
+  they allocate nothing of their own. A proof enters the pool once from outside, which takes a slot
+  of rayon's queue of injected jobs, whose blocks of 63 slots rayon frees once they are used, with
+  pointers to jobs in them: the test makes fewer than 63 entries in all, about 35, so that no such
+  block falls in a watch.
+* `examples/stack_depth.rs` measures the stack that a proof uses at each level. At λ = 128, at most
+  11,864 bytes on x86-64 Linux (an AMD EPYC) and 9,000 on AArch64 macOS (an Apple M4) for 0.3.1 on
+  2026-12-10, against 10,152, 8,776 on AArch64 Linux and 8,328 for 0.3.0 (CI, 2026-12-09): the code
+  over the levels made the frames of 128 deeper by up to 1.7 KB, which this page has not traced. At
+  192 and 256, at most 13,800 and 16,480 bytes on the EPYC and 15,128 and 17,864 on the M4. With the
+  feature `parallel` the proof runs as a task on a thread of the pool, and the calling thread uses
+  at most 3,960 bytes (an Apple M4, 0.3.0). It also checks that nothing is left in the bytes that
+  `prove` overwrites. CI runs it on x86-64 and arm64 Linux and on macOS. It does not measure the
+  tasks on rayon's threads, each a proof or a part of one that overwrites as many bytes.
 
 ## Limits
 
