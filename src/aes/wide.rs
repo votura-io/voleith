@@ -2,10 +2,11 @@
 //! AES-λ in counter mode under a λ-bit key. AES-128 keeps the kernels of the parent module, which
 //! expand their keys as their rounds run.
 //!
-//! Here the schedule comes first, word by word as FIPS 197 states it (section 5.2), with
-//! `SubWord` by the AES instruction on a block of four copies of the word, on which `ShiftRows`
-//! changes nothing (`AESE` with a zero key on AArch64, `AESENCLAST` with a zero key on x86-64),
-//! then the rounds over the round keys, several blocks at once. The `aes` crate elsewhere. No
+//! Here the schedules come first, word by word as FIPS 197 states it (section 5.2), those of
+//! several keys in step so that their chains of dependent words overlap, with `SubWord` by the AES
+//! instruction on a block of four copies of the word, on which `ShiftRows` changes nothing (`AESE`
+//! with a zero key on AArch64, `AESENCLAST` with a zero key on x86-64), then the rounds over the
+//! round keys, eight blocks at once, of one key or of several. The `aes` crate elsewhere. No
 //! instruction depends on a key or a block in its timing, and nothing indexes memory with a
 //! secret, as in AES-128's kernels. The holders of round keys wipe them (with the feature
 //! `zeroize`): [`WideCiphers`], [`blocks`] and [`stream`], which drop theirs before they return.
@@ -72,51 +73,68 @@ fn wipe_round_keys<K: WideKey>(rk: &mut K::RoundKeys) {
 /// The round constants: $`x^{i-1}`$ in $`\mathrm{GF}(2^8)`$.
 const RCON: [u32; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
 
-/// The round keys of `key`, its words expanded one by one (FIPS 197, section 5.2), `SubWord` by
-/// `sub_word`. A word is little endian, its first byte the low one, so that `RotWord` is a
-/// rotation right by 8 bits and a round constant goes into the low byte. The expanded words, as
-/// secret as the key, are wiped before the return.
+/// The round keys of each of `keys`, their words expanded one by one (FIPS 197, section 5.2), the
+/// `N` schedules in step, `SubWord` by `sub_word`. A word is little endian, its first byte the low
+/// one, so that `RotWord` is a rotation right by 8 bits and a round constant goes into the low
+/// byte. Each word goes into its round key as it is made, and the last $`N_k`$ words of each
+/// schedule, which the next words take, are wiped before the return.
 #[inline(always)]
-fn expand<K: WideKey>(key: &K, sub_word: impl Fn(u32) -> u32) -> K::RoundKeys {
+fn expand<K: WideKey, const N: usize>(
+    keys: &[K; N],
+    sub_word: impl Fn(u32) -> u32,
+) -> [K::RoundKeys; N] {
     let total = 4 * (K::NR + 1);
-    let mut w = [0u32; 60];
-    for (wi, c) in w.iter_mut().zip(key.bytes().as_chunks::<4>().0) {
-        *wi = u32::from_le_bytes(*c);
+    let mut rks = [K::ZERO; N];
+    // word i of schedule n in last[n][i % NK] until word i + NK replaces it
+    let mut last = [[0u32; 8]; N];
+    let put = |rk: &mut K::RoundKeys, i: usize, w: u32| {
+        rk.as_mut()[i / 4][4 * (i % 4)..4 * (i % 4) + 4].copy_from_slice(&w.to_le_bytes());
+    };
+    for ((l, key), rk) in last.iter_mut().zip(keys).zip(rks.iter_mut()) {
+        for (i, c) in key.bytes().as_chunks::<4>().0.iter().enumerate() {
+            l[i] = u32::from_le_bytes(*c);
+            put(rk, i, l[i]);
+        }
     }
     for i in K::NK..total {
-        let mut t = w[i - 1];
-        if i % K::NK == 0 {
-            t = sub_word(t.rotate_right(8)) ^ RCON[i / K::NK - 1];
-        } else if K::NK > 6 && i % K::NK == 4 {
-            t = sub_word(t);
-        }
-        w[i] = w[i - K::NK] ^ t;
-    }
-    let mut rk = K::ZERO;
-    for (r, block) in rk.as_mut().iter_mut().enumerate() {
-        for (j, word) in w[4 * r..4 * r + 4].iter().enumerate() {
-            block[4 * j..4 * j + 4].copy_from_slice(&word.to_le_bytes());
+        for (l, rk) in last.iter_mut().zip(rks.iter_mut()) {
+            let mut t = l[(i - 1) % K::NK];
+            if i % K::NK == 0 {
+                t = sub_word(t.rotate_right(8)) ^ RCON[i / K::NK - 1];
+            } else if K::NK > 6 && i % K::NK == 4 {
+                t = sub_word(t);
+            }
+            let w = l[i % K::NK] ^ t;
+            l[i % K::NK] = w;
+            put(rk, i, w);
         }
     }
     if wipe::ENABLED {
-        zeroize::Zeroize::zeroize(&mut w);
+        zeroize::Zeroize::zeroize(last.as_flattened_mut());
     }
-    rk
+    rks
 }
 
-/// The schedule of `key` on `backend`. Not for the `aes` crate's backend, whose ciphers keep
+/// The schedules of `keys` on `backend`. Not for the `aes` crate's backend, whose ciphers keep
 /// their own.
 #[inline]
-fn schedule<K: WideKey>(backend: Backend, key: &K) -> K::RoundKeys {
+fn schedules<K: WideKey, const N: usize>(backend: Backend, keys: &[K; N]) -> [K::RoundKeys; N] {
     match backend {
         #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
         // SAFETY: `Backend::Armv8` is detected only where the processor has the AES instructions.
-        Backend::Armv8 => unsafe { armv8::schedule(key) },
+        Backend::Armv8 => unsafe { armv8::schedules(keys) },
         #[cfg(target_arch = "x86_64")]
         // SAFETY: both are detected only where the processor has AES-NI and SSSE3.
-        Backend::AesNi | Backend::Vaes => unsafe { aesni::schedule(key) },
+        Backend::AesNi | Backend::Vaes => unsafe { aesni::schedules(keys) },
         Backend::Crate => unreachable!("the aes crate keeps its own schedules"),
     }
+}
+
+/// The schedule of `key` on `backend` ([`schedules`]).
+#[inline]
+fn schedule<K: WideKey>(backend: Backend, key: &K) -> K::RoundKeys {
+    let [rk] = schedules(backend, core::array::from_ref(key));
+    rk
 }
 
 /// Encrypts `blocks` in place under the round keys `rk` on `backend`.
@@ -124,11 +142,30 @@ fn schedule<K: WideKey>(backend: Backend, key: &K) -> K::RoundKeys {
 fn encrypt<K: WideKey>(backend: Backend, rk: &K::RoundKeys, blocks: &mut [Block]) {
     match backend {
         #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
-        // SAFETY: as in `schedule`.
+        // SAFETY: as in `schedules`.
         Backend::Armv8 => unsafe { armv8::encrypt::<K>(rk, blocks) },
         #[cfg(target_arch = "x86_64")]
-        // SAFETY: as in `schedule`.
+        // SAFETY: as in `schedules`.
         Backend::AesNi | Backend::Vaes => unsafe { aesni::encrypt::<K>(rk, blocks) },
+        Backend::Crate => unreachable!("the aes crate keeps its own schedules"),
+    }
+}
+
+/// Encrypts the blocks `out[n]` in place under the round keys `rks[n]` on `backend`, eight blocks
+/// at once across the keys.
+#[inline]
+fn encrypt_each<K: WideKey, const N: usize, const B: usize>(
+    backend: Backend,
+    rks: &[K::RoundKeys; N],
+    out: &mut [[Block; B]; N],
+) {
+    match backend {
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+        // SAFETY: as in `schedules`.
+        Backend::Armv8 => unsafe { armv8::encrypt_each::<K, N, B>(rks, out) },
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: as in `schedules`.
+        Backend::AesNi | Backend::Vaes => unsafe { aesni::encrypt_each::<K, N, B>(rks, out) },
         Backend::Crate => unreachable!("the aes crate keeps its own schedules"),
     }
 }
@@ -172,17 +209,21 @@ pub(crate) fn blocks<K: WideKey, const N: usize, const B: usize>(
     bases: &[Block; N],
 ) -> [[Block; B]; N] {
     let mut out = [[[0u8; 16]; B]; N];
-    for ((o, key), base) in out.iter_mut().zip(keys).zip(bases) {
+    for (o, base) in out.iter_mut().zip(bases) {
         for (b, x) in o.iter_mut().enumerate() {
             *x = counter_block(base, b as u32);
         }
-        if backend == Backend::Crate {
+    }
+    if backend == Backend::Crate {
+        for (o, key) in out.iter_mut().zip(keys) {
             encrypt_soft(&key.soft(), o);
-        } else {
-            let mut rk = schedule(backend, key);
-            encrypt::<K>(backend, &rk, o);
-            wipe_round_keys::<K>(&mut rk);
         }
+        return out;
+    }
+    let mut rks = schedules(backend, keys);
+    encrypt_each::<K, N, B>(backend, &rks, &mut out);
+    for rk in &mut rks {
+        wipe_round_keys::<K>(rk);
     }
     out
 }
@@ -216,17 +257,17 @@ impl<K: WideKey, const N: usize> WideCiphers<K, N> {
         if backend == Backend::Crate {
             return Self::Crate(keys.each_ref().map(WideKey::soft));
         }
-        Self::Native(backend, keys.each_ref().map(|k| schedule(backend, k)))
+        Self::Native(backend, schedules(backend, keys))
     }
 
     /// Replaces the schedules with those of `keys`.
     pub(crate) fn rekey(&mut self, keys: &[K; N]) {
         match self {
             Self::Native(backend, rk) => {
-                for (rk, key) in rk.iter_mut().zip(keys) {
+                for rk in rk.iter_mut() {
                     wipe_round_keys::<K>(rk);
-                    *rk = schedule(*backend, key);
                 }
+                *rk = schedules(*backend, keys);
             }
             Self::Crate(ciphers) => *ciphers = keys.each_ref().map(WideKey::soft),
         }
@@ -275,12 +316,12 @@ mod armv8 {
         vgetq_lane_u32::<0>(vreinterpretq_u32_u8(s))
     }
 
-    /// The schedule of `key`.
+    /// The schedules of `keys`.
     #[target_feature(enable = "aes")]
     #[inline]
-    pub(super) fn schedule<K: WideKey>(key: &K) -> K::RoundKeys {
+    pub(super) fn schedules<K: WideKey, const N: usize>(keys: &[K; N]) -> [K::RoundKeys; N] {
         // a closure takes the target features of the function around it
-        super::expand(key, |w| sub_word(w))
+        super::expand(keys, |w| sub_word(w))
     }
 
     #[target_feature(enable = "aes")]
@@ -320,6 +361,35 @@ mod armv8 {
             }
         }
     }
+
+    /// Encrypts each `out[n]` in place under `rks[n]`, `LANES` blocks at a time across the keys:
+    /// block `j` of the flattened blocks under the round keys of `j / B`.
+    #[target_feature(enable = "aes")]
+    #[inline]
+    pub(super) fn encrypt_each<K: WideKey, const N: usize, const B: usize>(
+        rks: &[K::RoundKeys; N],
+        out: &mut [[Block; B]; N],
+    ) {
+        for (c, chunk) in out.as_flattened_mut().chunks_mut(LANES).enumerate() {
+            let key = |l: usize| rks[(LANES * c + l) / B].as_ref();
+            let mut s = [vdupq_n_u8(0); LANES];
+            for (x, b) in s.iter_mut().zip(chunk.iter()) {
+                *x = load(b);
+            }
+            for r in 0..K::NR - 1 {
+                for (l, x) in s.iter_mut().enumerate().take(chunk.len()) {
+                    *x = vaesmcq_u8(vaeseq_u8(*x, load(&key(l)[r])));
+                }
+            }
+            for (l, (x, b)) in s.iter().zip(chunk.iter_mut()).enumerate() {
+                let rk = key(l);
+                store(
+                    b,
+                    veorq_u8(vaeseq_u8(*x, load(&rk[K::NR - 1])), load(&rk[K::NR])),
+                );
+            }
+        }
+    }
 }
 
 /// AES-NI of x86-64.
@@ -343,12 +413,12 @@ mod aesni {
         _mm_cvtsi128_si32(s) as u32
     }
 
-    /// The schedule of `key`.
+    /// The schedules of `keys`.
     #[target_feature(enable = "aes,ssse3")]
     #[inline]
-    pub(super) fn schedule<K: WideKey>(key: &K) -> K::RoundKeys {
+    pub(super) fn schedules<K: WideKey, const N: usize>(keys: &[K; N]) -> [K::RoundKeys; N] {
         // a closure takes the target features of the function around it
-        super::expand(key, |w| sub_word(w))
+        super::expand(keys, |w| sub_word(w))
     }
 
     #[target_feature(enable = "aes,ssse3")]
@@ -385,6 +455,31 @@ mod aesni {
             let last = load(&rk[K::NR]);
             for (x, b) in s.iter().zip(chunk.iter_mut()) {
                 store(b, _mm_aesenclast_si128(*x, last));
+            }
+        }
+    }
+
+    /// Encrypts each `out[n]` in place under `rks[n]`, `LANES` blocks at a time across the keys:
+    /// block `j` of the flattened blocks under the round keys of `j / B`.
+    #[target_feature(enable = "aes,ssse3")]
+    #[inline]
+    pub(super) fn encrypt_each<K: WideKey, const N: usize, const B: usize>(
+        rks: &[K::RoundKeys; N],
+        out: &mut [[Block; B]; N],
+    ) {
+        for (c, chunk) in out.as_flattened_mut().chunks_mut(LANES).enumerate() {
+            let key = |l: usize| rks[(LANES * c + l) / B].as_ref();
+            let mut s = [_mm_setzero_si128(); LANES];
+            for (l, (x, b)) in s.iter_mut().zip(chunk.iter()).enumerate() {
+                *x = _mm_xor_si128(load(b), load(&key(l)[0]));
+            }
+            for r in 1..K::NR {
+                for (l, x) in s.iter_mut().enumerate().take(chunk.len()) {
+                    *x = _mm_aesenc_si128(*x, load(&key(l)[r]));
+                }
+            }
+            for (l, (x, b)) in s.iter().zip(chunk.iter_mut()).enumerate() {
+                store(b, _mm_aesenclast_si128(*x, load(&key(l)[K::NR])));
             }
         }
     }
@@ -451,6 +546,37 @@ mod tests {
         assert_eq!(rk[12], hex::<16>("e98ba06f448c773c8ecc720401002202"));
         let rk = schedule(detected, &k256);
         assert_eq!(rk[14], hex::<16>("fe4890d1e6188d0b046df344706c631e"));
+    }
+
+    /// `blocks` of eight keys and of three, with the blocks of a node and of a leaf, against the
+    /// `aes` crate key by key.
+    #[test]
+    fn blocks_of_several_keys() {
+        fn check<K: WideKey, const N: usize, const B: usize>(keys: &[K; N], bases: &[Block; N]) {
+            let expected = blocks::<K, N, B>(Backend::Crate, keys, bases);
+            for backend in backends() {
+                assert_eq!(
+                    blocks::<K, N, B>(backend, keys, bases),
+                    expected,
+                    "{backend:?}"
+                );
+            }
+        }
+        let mut rng = StdRng::seed_from_u64(0x6b65_7973);
+        for _ in 0..10 {
+            let k192: [[u8; 24]; 8] = rng.random();
+            let k256: [[u8; 32]; 8] = rng.random();
+            let bases: [Block; 8] = rng.random();
+            check::<_, 8, 3>(&k192, &bases);
+            check::<_, 8, 6>(&k192, &bases);
+            check::<_, 8, 4>(&k256, &bases);
+            check::<_, 8, 8>(&k256, &bases);
+            let three: [[u8; 24]; 3] = core::array::from_fn(|i| k192[i]);
+            let bases3: [Block; 3] = core::array::from_fn(|i| bases[i]);
+            check::<_, 3, 3>(&three, &bases3);
+            let three: [[u8; 32]; 3] = core::array::from_fn(|i| k256[i]);
+            check::<_, 3, 5>(&three, &bases3);
+        }
     }
 
     /// Every backend agrees with the `aes` crate, on streams of every length up to a few batches
