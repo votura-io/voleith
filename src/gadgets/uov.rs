@@ -2,13 +2,19 @@
 //!
 //! For a committed preimage $`s \in \mathrm{GF}(2^8)^n`$ and a target $`t \in \mathrm{GF}(2^8)^m`$
 //! (values of the caller, for instance output bits of the SHAKE256 gadget), the $`m`$ equations
-//! $`s^\top P_e s = t_e`$ hold embedded in $`\mathrm{GF}(2^{128})`$, since the embedding is a field
-//! homomorphism. They are combined with coefficients $`\gamma_e`$ derived from `chall2` after the
-//! witness is committed, into $`s^\top P^* s + \sum_e \gamma_e t_e = 0`$ with
-//! $`P^* = \sum_e \gamma_e P_e`$ (PoMFRIT §8, "Evaluation of MAYO"): if one equation fails, the
-//! combination fails except with probability $`2^{-128}`$ over $`\gamma`$. $`P^*`$ is computed
-//! once per proof or verification ([`combine`]), and each evaluation of the constraint costs one
-//! quadratic form, $`n(n + 1)/2`$ products.
+//! $`s^\top P_e s = t_e`$ hold embedded in $`\mathrm{GF}(2^\lambda)`$, the field of the level,
+//! since the embedding is a field homomorphism. They are combined with coefficients $`\gamma_e`$
+//! derived from `chall2` after the witness is committed, into
+//! $`s^\top P^* s + \sum_e \gamma_e t_e = 0`$ with $`P^* = \sum_e \gamma_e P_e`$ (PoMFRIT §8,
+//! "Evaluation of MAYO"): if one equation fails, the combination fails except with probability
+//! $`2^{-\lambda}`$ over uniform $`\gamma`$, a nonzero linear form being zero on a fraction
+//! $`2^{-\lambda}`$ of the coefficients. $`P^*`$ is computed once per proof or verification
+//! ([`combine`]), and each evaluation of the constraint costs one quadratic form,
+//! $`n(n + 1)/2`$ products.
+//!
+//! Every parameter set over $`\mathrm{GF}(2^8)`$ works at every level. The sets of matching
+//! strength are uov-Ip at $`\lambda = 128`$, uov-III at $`192`$ and uov-V at $`256`$ (NIST levels
+//! 1, 3 and 5).
 
 use uov::PublicKey;
 
@@ -35,7 +41,8 @@ pub fn combine<F: Field>(pk: &PublicKey, gamma: &[F]) -> Vec<F> {
     );
     assert_eq!(gamma.len(), m, "one coefficient per equation");
     // γ_e · emb(v) for every byte v: the products of the 8 basis elements, then subset sums. A
-    // table of 256 elements per equation, 180 KB at λ = 128 for UOV's parameters Ip, in a buffer
+    // table of 256 elements per equation (180 KB at λ = 128 for uov-Ip, 432 KB at 192 for
+    // uov-III, 768 KB at 256 for uov-V), in a buffer
     // that the process keeps (`keep`): public, as γ and the key are, and wiped all the same when it
     // goes back (`tests/wipe.rs`)
     let mut tables = Buf::<F>::zeroed(256 * m, true);
