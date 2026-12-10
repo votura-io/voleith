@@ -319,6 +319,107 @@ pub(crate) fn transpose_as(kind: par::Data, rows: &Rows, start: usize, count: us
     out
 }
 
+/// [`transpose_as`] for rows of $`64 R`$ bits, $`\lambda = 192`$ and $`256`$: the columns as `R`
+/// little-endian 64-bit limbs each, which make the elements of `F` ([`Wide`]). The portable
+/// kernel, group by group, each half of 64 rows as the 128 rows' halves.
+///
+/// # Panics
+/// As [`transpose`], and if the rows are not $`64 R`$.
+// the proofs of the levels 192 and 256 take it (0.3.1, in progress)
+#[allow(dead_code)]
+pub(crate) fn transpose_wide<F: Wide<R>, const R: usize>(
+    kind: par::Data,
+    rows: &Rows,
+    start: usize,
+    count: usize,
+) -> Buf<F> {
+    assert!(start.is_multiple_of(8) && start / 8 + count.div_ceil(8) <= rows.lhat_bytes);
+    assert_eq!(rows.rows, 64 * R, "the rows of the level");
+    let mut out = Buf::zeroed(
+        count.next_multiple_of(GROUP),
+        matches!(kind, par::Data::Secret),
+    );
+    par::for_each_chunk(kind, &mut out, TASK_GROUPS * GROUP, |t, groups| {
+        let mut m = [[0u64; 4]; 64];
+        let mut limbs = [[0u64; R]; GROUP];
+        for (g, group) in groups.as_chunks_mut::<GROUP>().0.iter_mut().enumerate() {
+            let offset = start / 8 + GROUP / 8 * (TASK_GROUPS * t + g);
+            transpose_halves::<R>(&rows.data, rows.lhat_bytes, offset, &mut m, &mut limbs);
+            for (o, l) in group.iter_mut().zip(&limbs) {
+                *o = F::from_limbs(*l);
+            }
+        }
+        if side_channel_toolkit::wipe::ENABLED && matches!(kind, par::Data::Secret) {
+            zeroize::Zeroize::zeroize(&mut limbs);
+        }
+    });
+    out.truncate(count);
+    out
+}
+
+/// The elements of a level of $`64 R`$ bits as `R` little-endian 64-bit limbs.
+// the proofs of the levels 192 and 256 take it (0.3.1, in progress)
+#[allow(dead_code)]
+pub(crate) trait Wide<const R: usize>: crate::keep::Kept {
+    /// The element of `limbs`.
+    fn from_limbs(limbs: [u64; R]) -> Self;
+}
+
+impl Wide<3> for crate::field::Gf192 {
+    #[inline(always)]
+    fn from_limbs(limbs: [u64; 3]) -> Self {
+        Self(limbs)
+    }
+}
+
+impl Wide<4> for crate::field::Gf256 {
+    #[inline(always)]
+    fn from_limbs(limbs: [u64; 4]) -> Self {
+        Self(limbs)
+    }
+}
+
+/// The 256 bit positions from byte `offset` of $`64 R`$ rows of `stride` bytes into `out`, limb
+/// `h` of each position from the rows $`64 h, \dots, 64 h + 63`$: the portable kernel of
+/// [`transpose_group`], over `R` halves.
+// the proofs of the levels 192 and 256 take it (0.3.1, in progress)
+#[allow(dead_code)]
+// `half` picks both the rows that a half reads and the limb that it writes
+#[allow(clippy::needless_range_loop)]
+fn transpose_halves<const R: usize>(
+    data: &[u8],
+    stride: usize,
+    offset: usize,
+    m: &mut [[u64; 4]; 64],
+    out: &mut [[u64; R]; GROUP],
+) {
+    assert!(data.len() >= (64 * R - 1) * stride + offset + 32);
+    for half in 0..R {
+        for (q, rows) in m.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+            let mut g = [[0u64; 4]; 8];
+            for (i, words) in g.iter_mut().enumerate() {
+                let at = (64 * half + 8 * q + i) * stride + offset;
+                for (w, bytes) in words.iter_mut().zip(data[at..at + 32].as_chunks::<8>().0) {
+                    *w = u64::from_le_bytes(*bytes);
+                }
+            }
+            exchange::<4, 4>(&mut g, 0x0f0f_0f0f_0f0f_0f0f);
+            exchange::<2, 2>(&mut g, 0x3333_3333_3333_3333);
+            exchange::<1, 1>(&mut g, 0x5555_5555_5555_5555);
+            *rows = g;
+        }
+        for p in 0..8 {
+            // word l of g[i] holds position 64 l + p + 8 i of the half's rows
+            let g = high_rounds(m, p);
+            for (i, words) in g.iter().enumerate() {
+                for (l, &w) in words.iter().enumerate() {
+                    out[64 * l + p + 8 * i][half] = w;
+                }
+            }
+        }
+    }
+}
+
 /// The groups of [`transpose`] that a task transposes with the feature `parallel` (`par`): 2,048
 /// positions, some 9 µs on an AMD EPYC (Zen 3).
 const TASK_GROUPS: usize = 8;
@@ -489,6 +590,37 @@ mod tests {
 
     use super::*;
     use crate::profile::LAMBDA;
+
+    /// The columns of 192 and 256 rows, against their definition, bit by bit.
+    #[test]
+    fn transpose_wide_reads_the_columns() {
+        use crate::field::{Gf192, Gf256};
+        let mut rng = StdRng::seed_from_u64(0x7769_6465);
+        for lhat_bytes in [7, 33, 100, 386] {
+            let mut rows = Rows::zero(lhat_bytes, 192, false);
+            rng.fill(&mut rows.data[..192 * lhat_bytes]);
+            let all = transpose_wide::<Gf192, 3>(par::Data::Public, &rows, 0, 8 * lhat_bytes);
+            for (c, value) in all.iter().enumerate() {
+                let mut expected = [0u64; 3];
+                for b in 0..192 {
+                    expected[b / 64] |= u64::from((rows.row(b)[c / 8] >> (c % 8)) & 1) << (b % 64);
+                }
+                assert_eq!(value.0, expected, "192 rows of {lhat_bytes}, column {c}");
+            }
+            let mut rows = Rows::zero(lhat_bytes, 256, false);
+            rng.fill(&mut rows.data[..256 * lhat_bytes]);
+            let all = transpose_wide::<Gf256, 4>(par::Data::Secret, &rows, 8, 8 * lhat_bytes - 8);
+            for (c, value) in all.iter().enumerate() {
+                let c8 = c + 8;
+                let mut expected = [0u64; 4];
+                for b in 0..256 {
+                    expected[b / 64] |=
+                        u64::from((rows.row(b)[c8 / 8] >> (c8 % 8)) & 1) << (b % 64);
+                }
+                assert_eq!(value.0, expected, "256 rows of {lhat_bytes}, column {c8}");
+            }
+        }
+    }
 
     #[test]
     fn transpose_reads_the_columns() {
