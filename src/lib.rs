@@ -8,9 +8,10 @@
 //! [`verify`] checks it. Proofs rest on AES and SHAKE only, and the statement and profile fix
 //! their length ([`Shape::proof_bytes`]).
 //!
-//! * The level is a parameter of the profile: [`L128`], $`\lambda = 128`$, in this version.
-//!   [`Profile::SMALL`] gives shorter proofs and [`Profile::FAST`] faster ones, with the
-//!   parameters of FAEST-128s and FAEST-128f.
+//! * The security level is a parameter of the profile: [`L128`], [`L192`] or [`L256`],
+//!   $`\lambda = 128`$, $`192`$ or $`256`$. [`Profile::SMALL`] gives shorter proofs and
+//!   [`Profile::FAST`] faster ones, with the parameters of FAEST-λs and FAEST-λf.
+//!   A statement proves at every level as it is.
 //! * [`gadgets`] constrain one block of SHAKE256 and the verification equation of UOV.
 //! * The prover keeps the witness out of its branches and memory addresses, and wipes its secrets
 //!   when they are dropped (feature `zeroize`).
@@ -106,7 +107,7 @@ pub use crate::{
     cs::{Challenge, Eval, Lanes, Statement, Val, Vals},
     field::{Field, Gf128, Gf192, Gf256},
     keep::release_buffers,
-    level::{L128, Level},
+    level::{L128, L192, L256, Level},
     profile::Profile,
     proof::{Error, Shape, prove, verify},
 };

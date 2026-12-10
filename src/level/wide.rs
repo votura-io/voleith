@@ -1,6 +1,5 @@
 //! The levels $`\lambda = 192`$ and $`256`$: AES-192 and AES-256 (`aes::wide`), SHAKE256, and the
-//! hashes of `uhash::wide`. Work in progress for 0.3.1: their proofs come with the proof over
-//! the level.
+//! hashes of `uhash::wide`.
 
 use shake::Shake256;
 
@@ -16,14 +15,12 @@ use crate::{
 };
 
 /// $`\lambda = 192`$: $`\mathrm{GF}(2^{192})`$ ([`Gf192`]), AES-192 and SHAKE256, with the
-/// parameters of FAEST-192s and FAEST-192f. In progress: not yet exported.
-#[doc(hidden)]
+/// parameters of FAEST-192s and FAEST-192f.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct L192;
 
 /// $`\lambda = 256`$: $`\mathrm{GF}(2^{256})`$ ([`Gf256`]), AES-256 and SHAKE256, with the
-/// parameters of FAEST-256s and FAEST-256f. In progress: not yet exported.
-#[doc(hidden)]
+/// parameters of FAEST-256s and FAEST-256f.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct L256;
 

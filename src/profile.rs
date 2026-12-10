@@ -1,6 +1,6 @@
-//! The parameter profiles of a level: at $`\lambda = 128`$, the VOLE parameters of FAEST-128s and
-//! FAEST-128f (FAEST v2, faest-rs `Tau128Small`, `Tau128Fast` and the grinding parameter
-//! `WGRIND`).
+//! The parameter profiles of a level: the VOLE parameters of FAEST-λs and FAEST-λf (FAEST v2,
+//! faest-rs `Tau128Small`, `Tau128Fast` and their counterparts at 192 and 256, with the grinding
+//! parameter `WGRIND`).
 //!
 //! $`\tau`$ small VOLE instances share one GGM tree: $`\tau_1`$ of them have $`k`$ bits ($`2^k`$
 //! leaves) and $`\tau_0`$ have $`k - 1`$ bits. Their bits make up $`\lambda - w_{\mathrm{grind}}`$
@@ -100,16 +100,21 @@ pub struct Profile<L: Level> {
 }
 
 impl<L: Level> Profile<L> {
-    /// The small profile: at $`\lambda = 128`$, the VOLE parameters of FAEST-128s v2,
-    /// $`\tau = 11`$ instances of 11 bits, `w_grind = 7`, `T_open = 102`, 22,528 leaves.
+    /// The small profile, the VOLE parameters of FAEST-λs v2: at $`\lambda = 128`$, $`\tau = 11`$
+    /// instances of 11 bits, `w_grind = 7`, `T_open = 102`, 22,528 leaves; at $`192`$, 16
+    /// instances, 4 of 12 bits and 12 of 11, `w_grind = 12`, `T_open = 162`, 40,960 leaves; at
+    /// $`256`$, 22 instances, 8 of 12 bits and 14 of 11, `w_grind = 6`, `T_open = 245`, 61,440
+    /// leaves.
     pub const SMALL: Self = Self {
         params: L::PROFILES[0],
         level: PhantomData,
     };
 
-    /// The fast profile: at $`\lambda = 128`$, the VOLE parameters of FAEST-128f v2,
-    /// $`\tau = 16`$ instances, 8 of 8 bits and 8 of 7 bits, `w_grind = 8`, `T_open = 110`,
-    /// 3,072 leaves.
+    /// The fast profile, the VOLE parameters of FAEST-λf v2: at $`\lambda = 128`$, $`\tau = 16`$
+    /// instances, 8 of 8 bits and 8 of 7 bits, `w_grind = 8`, `T_open = 110`, 3,072 leaves; at
+    /// $`192`$, 24 instances, 16 of 8 bits and 8 of 7, `w_grind = 8`, `T_open = 163`, 5,120
+    /// leaves; at $`256`$, 32 instances, 24 of 8 bits and 8 of 7, `w_grind = 8`, `T_open = 246`,
+    /// 7,168 leaves.
     pub const FAST: Self = Self {
         params: L::PROFILES[1],
         level: PhantomData,

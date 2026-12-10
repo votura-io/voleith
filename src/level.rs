@@ -2,10 +2,10 @@
 //! $`\mathrm{GF}(2^\lambda)`$ in which the constraints are evaluated, and the parameters of FAEST
 //! at that level.
 //!
-//! This version has $`\lambda = 128`$ ([`L128`]). [`Level`] is sealed, so that a later version
-//! can add $`\lambda = 192`$ and $`256`$ without a change to the types that take a level, and a
-//! statement, whose constraints are written over every level ([`Statement`]), proves at a new
-//! level as it is.
+//! The levels are those of FAEST: $`\lambda = 128`$ ([`L128`]), $`192`$ ([`L192`]) and $`256`$
+//! ([`L256`]), the last two since 0.3.1. A statement's constraints are written over every level
+//! ([`Statement`](crate::Statement)), so that it proves at each as it is. [`Level`] is sealed:
+//! voleith implements it for its levels only, and a minor version can add to it.
 
 use core::{fmt::Debug, hash::Hash};
 
@@ -24,7 +24,8 @@ use crate::{
 mod wide;
 
 #[doc(hidden)]
-pub use wide::{Expansion192, Expansion256, L192, L256};
+pub use wide::{Expansion192, Expansion256};
+pub use wide::{L192, L256};
 
 /// A byte array of a level: a seed, a commitment, the bits of a leaf. Hidden: not part of the
 /// API.
@@ -139,8 +140,9 @@ impl Expansion<[u8; 16]> for Expansion128 {
 }
 
 /// A security level: $`\lambda`$, the field $`\mathrm{GF}(2^\lambda)`$ of the VOLE correlations
-/// and of the constraints, and the parameters of FAEST at that level ([`Profile::SMALL`],
-/// [`Profile::FAST`]). Sealed: voleith implements it for its levels only.
+/// and of the constraints, and the parameters of FAEST at that level
+/// ([`Profile::SMALL`](crate::Profile::SMALL), [`Profile::FAST`](crate::Profile::FAST)). Sealed:
+/// voleith implements it for its levels only.
 pub trait Level:
     Sealed + Copy + Debug + Default + PartialEq + Eq + Hash + Send + Sync + 'static
 {
