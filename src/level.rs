@@ -275,7 +275,7 @@ impl Level for L128 {
 
     #[inline]
     fn hash_many(msgs: &[&[u8]], sep: u8, out: &mut [[u8; 32]]) {
-        crate::sponge::hash_many(msgs, sep, out);
+        crate::sponge::hash_many::<{ crate::sponge::RATE_128 }, 32>(msgs, sep, out);
     }
 
     #[inline]

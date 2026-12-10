@@ -907,19 +907,23 @@ fn prove_body<S: Statement, T: Passes<S>>(
     // marks in a buffer that the process keeps, wiped when it goes back)
     let mut marked = Buf::zeroed(2 * profile.leaves() - 1, true);
     let mut i_delta = Vec::with_capacity(profile.tau());
-    let found = crate::sponge::grind(&[&chall2, &a_bytes], Oracle::H2_3 as u8, |ctr, h| {
-        // a Fiat–Shamir challenge, public (`ctgrind`)
-        let chall3 = side_channel_toolkit::ctgrind::declassify(h);
-        if !profile.challenge_is_ground(&chall3) {
-            return None;
-        }
-        profile.decode_challenge_into(&chall3, &mut i_delta);
-        if !bavc::opening_fits(profile, &mut marked, &i_delta) {
-            return None;
-        }
-        let opening = bavc::open(profile, &vc.decom, &i_delta).expect("the opening fits");
-        Some((ctr, chall3, opening))
-    });
+    let found = crate::sponge::grind::<{ crate::sponge::RATE_128 }, 16, _>(
+        &[&chall2, &a_bytes],
+        Oracle::H2_3 as u8,
+        |ctr, h| {
+            // a Fiat–Shamir challenge, public (`ctgrind`)
+            let chall3 = side_channel_toolkit::ctgrind::declassify(h);
+            if !profile.challenge_is_ground(&chall3) {
+                return None;
+            }
+            profile.decode_challenge_into(&chall3, &mut i_delta);
+            if !bavc::opening_fits(profile, &mut marked, &i_delta) {
+                return None;
+            }
+            let opening = bavc::open(profile, &vc.decom, &i_delta).expect("the opening fits");
+            Some((ctr, chall3, opening))
+        },
+    );
     crate::wipe_public(&mut a_tilde);
     crate::wipe_public(&mut a_bytes);
     drop(marked);

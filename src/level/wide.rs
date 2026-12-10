@@ -2,10 +2,7 @@
 //! hashes of `uhash::wide`. Work in progress for 0.3.1: their proofs come with the proof over
 //! the level.
 
-use shake::{
-    Shake256,
-    digest::{ExtendableOutput, Update, XofReader},
-};
+use shake::Shake256;
 
 use super::{Expansion, LEAVES, Level};
 use crate::{
@@ -59,14 +56,6 @@ macro_rules! expansion {
 
 expansion!(Expansion192, [u8; 24]);
 expansion!(Expansion256, [u8; 32]);
-
-/// SHAKE256 of `msg ‖ sep` into `out`.
-fn shake256(msg: &[u8], sep: u8, out: &mut [u8]) {
-    let mut h = Shake256::default();
-    h.update(msg);
-    h.update(&[sep]);
-    h.finalize_xof().read(out);
-}
 
 /// The level's items over the key `[u8; $n]`, $`B`$ blocks of AES per node and $`2B`$ per leaf.
 macro_rules! wide_level {
@@ -161,11 +150,9 @@ macro_rules! wide_level {
                 }
             }
 
+            #[inline]
             fn hash_many(msgs: &[&[u8]], sep: u8, out: &mut [[u8; 2 * $n]]) {
-                assert_eq!(msgs.len(), out.len());
-                for (msg, o) in msgs.iter().zip(out) {
-                    shake256(msg, sep, o);
-                }
+                crate::sponge::hash_many::<{ crate::sponge::RATE_256 }, { 2 * $n }>(msgs, sep, out);
             }
         }
     };

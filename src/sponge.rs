@@ -1,4 +1,5 @@
-//! SHAKE128 of several inputs at once, as the oracles hash them (`oracle`): four states in the
+//! SHAKE128 and SHAKE256 of several inputs at once, as the oracles hash them (`oracle`), their
+//! rate `R` a parameter ([`RATE_128`], [`RATE_256`]): four states in the
 //! registers of AVX2 on x86-64 where the processor has it, two with the SHA3 instructions of
 //! AArch64 where the processor has them (keccak's own permutation of two states), one at a time
 //! elsewhere. H1 hashes the leaf commitments of each instance (`bavc`), which have the same
@@ -10,13 +11,16 @@
 
 use keccak::{Backend, BackendClosure, Keccak, ParFn1600, ParState1600};
 
-/// The rate of SHAKE128 in bytes.
-const RATE: usize = 168;
+/// The rate of SHAKE128 in bytes, the oracles of $`\lambda = 128`$.
+pub(crate) const RATE_128: usize = 168;
+
+/// The rate of SHAKE256 in bytes, the oracles of $`\lambda = 192`$ and $`256`$.
+pub(crate) const RATE_256: usize = 136;
 
 /// The byte of SHAKE's domain and the first bit of its padding.
 const DOMAIN: u8 = 0x1f;
 
-/// SHAKE128 states that absorb in step, as a backend holds them.
+/// Keccak states that absorb in step, as a backend holds them.
 trait Lanes {
     /// The number of states.
     fn width(&self) -> usize;
@@ -28,12 +32,12 @@ trait Lanes {
     fn set_all(&mut self, s: &[u64; 25]);
     /// Keccak-f\[1600\] on every state.
     fn permute(&mut self);
-    /// Absorbs the first `blocks` blocks of each of `msgs` (at most [`Self::width`] of them), one
-    /// permutation per block.
-    fn absorb_blocks(&mut self, msgs: &[&[u8]], blocks: usize) {
+    /// Absorbs the first `blocks` blocks of `R` bytes of each of `msgs` (at most
+    /// [`Self::width`] of them), one permutation per block.
+    fn absorb_blocks<const R: usize>(&mut self, msgs: &[&[u8]], blocks: usize) {
         for b in 0..blocks {
             for (k, m) in msgs.iter().enumerate() {
-                let block = &m[b * RATE..(b + 1) * RATE];
+                let block = &m[b * R..(b + 1) * R];
                 for (j, w) in block.as_chunks::<8>().0.iter().enumerate() {
                     self.xor(k, j, u64::from_le_bytes(*w));
                 }
@@ -49,34 +53,39 @@ fn xor_byte<L: Lanes>(l: &mut L, k: usize, i: usize, b: u8) {
     l.xor(k, i / 8, u64::from(b) << (8 * (i % 8)));
 }
 
-/// The first `N` bytes (at most [`RATE`]) of state `k`.
+/// The first `N` bytes (at most the rate) of state `k`.
 #[inline(always)]
 fn squeeze<L: Lanes, const N: usize>(l: &L, k: usize) -> [u8; N] {
     core::array::from_fn(|i| (l.word(k, i / 8) >> (8 * (i % 8))) as u8)
 }
 
-/// SHAKE128 of `msgs[k] ‖ sep` from the zero state, at most [`Lanes::width`] messages of the same
-/// length, the first `N` bytes into `out[k]`.
-fn hash_lanes<L: Lanes, const N: usize>(l: &mut L, msgs: &[&[u8]], sep: u8, out: &mut [[u8; N]]) {
+/// SHAKE of rate `R` of `msgs[k] ‖ sep` from the zero state, at most [`Lanes::width`] messages
+/// of the same length, the first `N` bytes into `out[k]`.
+fn hash_lanes<L: Lanes, const R: usize, const N: usize>(
+    l: &mut L,
+    msgs: &[&[u8]],
+    sep: u8,
+    out: &mut [[u8; N]],
+) {
     let len = msgs.first().map_or(0, |m| m.len());
-    let blocks = len / RATE;
-    l.absorb_blocks(msgs, blocks);
+    let blocks = len / R;
+    l.absorb_blocks::<R>(msgs, blocks);
     // the rest of each message and the separator, then the padding
-    let rest = len - blocks * RATE;
+    let rest = len - blocks * R;
     for (k, m) in msgs.iter().enumerate() {
-        for (i, &b) in m[blocks * RATE..].iter().enumerate() {
+        for (i, &b) in m[blocks * R..].iter().enumerate() {
             xor_byte(l, k, i, b);
         }
         xor_byte(l, k, rest, sep);
     }
     let mut pos = rest + 1;
-    if pos == RATE {
+    if pos == R {
         l.permute();
         pos = 0;
     }
     for k in 0..msgs.len() {
         xor_byte(l, k, pos, DOMAIN);
-        xor_byte(l, k, RATE - 1, 0x80);
+        xor_byte(l, k, R - 1, 0x80);
     }
     l.permute();
     for (k, o) in out.iter_mut().enumerate() {
@@ -84,37 +93,41 @@ fn hash_lanes<L: Lanes, const N: usize>(l: &mut L, msgs: &[&[u8]], sep: u8, out:
     }
 }
 
-/// SHAKE128 of `msgs[k] ‖ sep` for each message, the first `N` bytes (at most [`RATE`]) into
-/// `out[k]`: as many at once as the processor allows.
+/// SHAKE of rate `R` (SHAKE128 or SHAKE256) of `msgs[k] ‖ sep` for each message, the first `N`
+/// bytes (at most `R`) into `out[k]`: as many at once as the processor allows.
 ///
 /// # Panics
 /// If the messages do not all have the same length, or `out` is not as long as `msgs`.
-pub(crate) fn hash_many<const N: usize>(msgs: &[&[u8]], sep: u8, out: &mut [[u8; N]]) {
-    assert!(N <= RATE && out.len() == msgs.len());
+pub(crate) fn hash_many<const R: usize, const N: usize>(
+    msgs: &[&[u8]],
+    sep: u8,
+    out: &mut [[u8; N]],
+) {
+    assert!(N <= R && out.len() == msgs.len());
     assert!(msgs.iter().all(|m| m.len() == msgs[0].len()));
     #[cfg(target_arch = "x86_64")]
     if let Some(t) = x86::token() {
         for (m, o) in msgs.chunks(4).zip(out.chunks_mut(4)) {
-            hash_lanes(&mut x86::Lanes4::new(t), m, sep, o);
+            hash_lanes::<_, R, N>(&mut x86::Lanes4::new(t), m, sep, o);
         }
         return;
     }
-    struct Run<'a, const N: usize> {
+    struct Run<'a, const R: usize, const N: usize> {
         msgs: &'a [&'a [u8]],
         sep: u8,
         out: &'a mut [[u8; N]],
     }
-    impl<const N: usize> BackendClosure for Run<'_, N> {
+    impl<const R: usize, const N: usize> BackendClosure for Run<'_, R, N> {
         fn call_once<B: Backend>(self) {
             let mut l = Par::<B>::new();
             let w = l.width();
             for (m, o) in self.msgs.chunks(w).zip(self.out.chunks_mut(w)) {
                 l.set_all(&[0; 25]);
-                hash_lanes(&mut l, m, self.sep, o);
+                hash_lanes::<_, R, N>(&mut l, m, self.sep, o);
             }
         }
     }
-    Keccak::new().with_backend(Run { msgs, sep, out });
+    Keccak::new().with_backend(Run::<R, N> { msgs, sep, out });
 }
 
 /// The permutation of several states at once on this processor: `"avx2"`, `"sha3"` or
@@ -152,15 +165,15 @@ pub(crate) fn f1600_x4(s: &mut [[u64; 4]; 25]) {
     }
 }
 
-/// A SHAKE128 state of one input, which absorbs byte by byte: for short inputs.
+/// A SHAKE state of rate `R` of one input, which absorbs byte by byte: for short inputs.
 #[derive(Clone)]
-struct Single {
+struct Single<const R: usize> {
     a: [u64; 25],
     /// The bytes of the current block absorbed.
     pos: usize,
 }
 
-impl Single {
+impl<const R: usize> Single<R> {
     fn new() -> Self {
         Self { a: [0; 25], pos: 0 }
     }
@@ -169,48 +182,49 @@ impl Single {
         for &b in data {
             self.a[self.pos / 8] ^= u64::from(b) << (8 * (self.pos % 8));
             self.pos += 1;
-            if self.pos == RATE {
+            if self.pos == R {
                 Keccak::new().with_f1600(|f| f(&mut self.a));
                 self.pos = 0;
             }
         }
     }
 
-    /// The padding, the permutation and the first 16 bytes.
-    fn finish16(mut self) -> [u8; 16] {
+    /// The padding, the permutation and the first `N` bytes (at most `R`).
+    fn finish<const N: usize>(mut self) -> [u8; N] {
         self.a[self.pos / 8] ^= u64::from(DOMAIN) << (8 * (self.pos % 8));
-        self.a[RATE / 8 - 1] ^= 0x80u64 << 56;
+        self.a[R / 8 - 1] ^= 0x80u64 << 56;
         Keccak::new().with_f1600(|f| f(&mut self.a));
         core::array::from_fn(|i| (self.a[i / 8] >> (8 * (i % 8))) as u8)
     }
 }
 
-/// The first 16 bytes of SHAKE128 of `prefix ‖ ctr ‖ sep`, with `ctr` in 4 little-endian bytes,
+/// The first `N` bytes of SHAKE of rate `R` of `prefix ‖ ctr ‖ sep`, with `ctr` in 4 little-endian bytes,
 /// for the counters from 0 up, until `accept` takes one: `accept` sees each counter and its hash
 /// in order, so that it gets the first that it takes, as one at a time would. `None` if it takes
 /// none of the $`2^{32}`$. Not inlined, so that its states do not add to the frame of the prover,
 /// below which the constraint passes run.
 #[inline(never)]
-pub(crate) fn grind<T>(
+pub(crate) fn grind<const R: usize, const N: usize, T>(
     prefix: &[&[u8]],
     sep: u8,
-    accept: impl FnMut(u32, [u8; 16]) -> Option<T>,
+    accept: impl FnMut(u32, [u8; N]) -> Option<T>,
 ) -> Option<T> {
-    let mut base = Single::new();
+    assert!(N <= R);
+    let mut base = Single::<R>::new();
     for part in prefix {
         base.absorb(part);
     }
     // the block of a counter: the base state with the counter's 4 bytes, the separator and the
     // padding, all within its current block where they fit
     let at = base.pos;
-    if at + 4 + 1 >= RATE {
+    if at + 4 + 1 >= R {
         // the counter or the separator reach the next block: one state at a time
         let mut accept = accept;
         for ctr in 0..=u32::MAX {
             let mut s = base.clone();
             s.absorb(&ctr.to_le_bytes());
             s.absorb(&[sep]);
-            if let Some(t) = accept(ctr, s.finish16()) {
+            if let Some(t) = accept(ctr, s.finish::<N>()) {
                 return Some(t);
             }
         }
@@ -219,14 +233,14 @@ pub(crate) fn grind<T>(
     let mut pre = base.a;
     pre[(at + 4) / 8] ^= u64::from(sep) << (8 * ((at + 4) % 8));
     pre[(at + 5) / 8] ^= u64::from(DOMAIN) << (8 * ((at + 5) % 8));
-    pre[RATE / 8 - 1] ^= 0x80u64 << 56;
+    pre[R / 8 - 1] ^= 0x80u64 << 56;
     let g = Grind { pre, at, accept };
     #[cfg(target_arch = "x86_64")]
     if let Some(t) = x86::token() {
         return g.run(&mut x86::Lanes4::new(t));
     }
     let mut out = None;
-    Keccak::new().with_backend(GrindRun { g, out: &mut out });
+    Keccak::new().with_backend(GrindRun::<_, _, N> { g, out: &mut out });
     out
 }
 
@@ -240,9 +254,9 @@ struct Grind<F> {
 
 impl<F> Grind<F> {
     /// The counters in batches of the width of `l`.
-    fn run<L: Lanes, T>(mut self, l: &mut L) -> Option<T>
+    fn run<L: Lanes, T, const N: usize>(mut self, l: &mut L) -> Option<T>
     where
-        F: FnMut(u32, [u8; 16]) -> Option<T>,
+        F: FnMut(u32, [u8; N]) -> Option<T>,
     {
         let w = l.width() as u64;
         let mut first = 0u64;
@@ -269,12 +283,14 @@ impl<F> Grind<F> {
 }
 
 /// [`Grind::run`] with keccak's permutation of this processor.
-struct GrindRun<'a, F, T> {
+struct GrindRun<'a, F, T, const N: usize> {
     g: Grind<F>,
     out: &'a mut Option<T>,
 }
 
-impl<F: FnMut(u32, [u8; 16]) -> Option<T>, T> BackendClosure for GrindRun<'_, F, T> {
+impl<F: FnMut(u32, [u8; N]) -> Option<T>, T, const N: usize> BackendClosure
+    for GrindRun<'_, F, T, N>
+{
     fn call_once<B: Backend>(self) {
         *self.out = self.g.run(&mut Par::<B>::new());
     }
@@ -339,7 +355,6 @@ pub(crate) mod x86 {
         _mm256_storeu_si256, _mm256_xor_si256,
     };
 
-    use super::RATE;
     use crate::gadgets::keccak::RC;
 
     /// The proof that the processor has AVX2, which only [`token`] makes.
@@ -388,11 +403,11 @@ pub(crate) mod x86 {
         fn permute(&mut self) {
             f1600_x4(self.t, &mut self.s);
         }
-        fn absorb_blocks(&mut self, msgs: &[&[u8]], blocks: usize) {
+        fn absorb_blocks<const R: usize>(&mut self, msgs: &[&[u8]], blocks: usize) {
             // the missing messages of a short group: zero blocks into states that are dropped
             let zero = [0u8; 0];
             let m: [&[u8]; 4] = core::array::from_fn(|k| msgs.get(k).copied().unwrap_or(&zero));
-            absorb_x4(self.t, &mut self.s, m, blocks);
+            absorb_x4::<R>(self.t, &mut self.s, m, blocks);
         }
     }
 
@@ -416,9 +431,9 @@ pub(crate) mod x86 {
     /// from block to block. A message shorter than that (none in a group of the same length but
     /// a short group's missing ones, which are empty) adds zero blocks.
     #[inline(always)]
-    fn absorb_x4(_: Token, s: &mut [[u64; 4]; 25], m: [&[u8]; 4], blocks: usize) {
+    fn absorb_x4<const R: usize>(_: Token, s: &mut [[u64; 4]; 25], m: [&[u8]; 4], blocks: usize) {
         // SAFETY: the token shows that the processor has AVX2.
-        unsafe { absorb_x4_tf(s, m, blocks) }
+        unsafe { absorb_x4_tf::<R>(s, m, blocks) }
     }
 
     #[target_feature(enable = "avx2")]
@@ -430,11 +445,11 @@ pub(crate) mod x86 {
     }
 
     #[target_feature(enable = "avx2")]
-    fn absorb_x4_tf(s: &mut [[u64; 4]; 25], m: [&[u8]; 4], blocks: usize) {
+    fn absorb_x4_tf<const R: usize>(s: &mut [[u64; 4]; 25], m: [&[u8]; 4], blocks: usize) {
         let mut a = load(s);
         for b in 0..blocks {
-            let at = b * RATE;
-            for (j, aj) in a.iter_mut().take(RATE / 8).enumerate() {
+            let at = b * R;
+            for (j, aj) in a.iter_mut().take(R / 8).enumerate() {
                 let mut w = [0u64; 4];
                 for (wk, mk) in w.iter_mut().zip(m) {
                     if let Some(bytes) = mk.get(at + 8 * j..at + 8 * j + 8) {
@@ -545,58 +560,86 @@ pub(crate) mod x86 {
 mod tests {
     use rand::{RngExt, SeedableRng, rngs::StdRng};
     use shake::{
-        Shake128,
+        Shake128, Shake256,
         digest::{ExtendableOutput, Update, XofReader},
     };
 
     use super::*;
 
-    fn shake(parts: &[&[u8]]) -> [u8; 32] {
-        let mut h = Shake128::default();
-        for p in parts {
-            h.update(p);
+    /// SHAKE of the rate `R`, 64 bytes of it.
+    fn shake<const R: usize>(parts: &[&[u8]]) -> [u8; 64] {
+        fn of<X: Default + Update + ExtendableOutput>(parts: &[&[u8]]) -> [u8; 64] {
+            let mut h = X::default();
+            for p in parts {
+                h.update(p);
+            }
+            let mut out = [0u8; 64];
+            h.finalize_xof().read(&mut out);
+            out
         }
-        let mut out = [0u8; 32];
-        h.finalize_xof().read(&mut out);
-        out
+        match R {
+            RATE_128 => of::<Shake128>(parts),
+            RATE_256 => of::<Shake256>(parts),
+            _ => unreachable!("a rate of SHAKE"),
+        }
     }
 
-    /// Every length around the block boundaries, groups of one to nine messages.
-    #[test]
-    fn hash_many_is_shake128() {
+    /// Every length around the block boundaries of rate `R`, groups of one to nine messages,
+    /// outputs of `N` bytes.
+    fn hash_many_is_shake<const R: usize, const N: usize>() {
         let mut rng = StdRng::seed_from_u64(0x7368_616b);
-        for len in (0..=400).chain([1000, 6144, 12_288]) {
+        for len in (0..=2 * R + 64).chain([1000, 6144, 12_288]) {
             for count in [1, 3, 4, 5, 9] {
                 let msgs: Vec<Vec<u8>> = (0..count)
                     .map(|_| (0..len).map(|_| rng.random()).collect())
                     .collect();
                 let refs: Vec<&[u8]> = msgs.iter().map(Vec::as_slice).collect();
-                let mut out = vec![[0u8; 32]; count];
-                hash_many(&refs, 1, &mut out);
+                let mut out = vec![[0u8; N]; count];
+                hash_many::<R, N>(&refs, 1, &mut out);
                 for (m, o) in msgs.iter().zip(&out) {
-                    assert_eq!(*o, shake(&[m, &[1]]), "length {len}, {count} messages");
+                    assert_eq!(
+                        o[..],
+                        shake::<R>(&[m, &[1]])[..N],
+                        "rate {R}, length {len}, {count} messages"
+                    );
                 }
             }
         }
     }
 
+    #[test]
+    fn hash_many_is_shake128_and_shake256() {
+        hash_many_is_shake::<RATE_128, 32>();
+        hash_many_is_shake::<RATE_256, 48>();
+        hash_many_is_shake::<RATE_256, 64>();
+    }
+
     /// The first counter that `accept` takes, and the hashes it saw, for prefixes that end at
     /// every place of a block (the counter and the separator in the same block or not).
-    #[test]
-    fn grind_tries_the_counters_in_order() {
+    fn grind_tries_the_counters_in_order<const R: usize, const N: usize>() {
         let mut rng = StdRng::seed_from_u64(0x6772_696e);
-        for len in (0..=340).step_by(7).chain(160..=170) {
+        for len in (0..=2 * R + 4).step_by(7).chain(R - 8..=R + 2) {
             let prefix: Vec<u8> = (0..len).map(|_| rng.random()).collect();
             let (a, b) = prefix.split_at(len / 3);
             let mut seen = 0u32;
-            let found = grind(&[a, b], 11, |ctr, h| {
+            let found = grind::<R, N, _>(&[a, b], 11, |ctr, h| {
                 assert_eq!(ctr, seen, "in order");
-                assert_eq!(h[..], shake(&[&prefix, &ctr.to_le_bytes(), &[11]])[..16]);
+                assert_eq!(
+                    h[..],
+                    shake::<R>(&[&prefix, &ctr.to_le_bytes(), &[11]])[..N]
+                );
                 seen += 1;
                 (h[0] & 7 == 0 && ctr >= 3).then_some(ctr)
             });
-            assert_eq!(found, Some(seen - 1));
+            assert_eq!(found, Some(seen - 1), "rate {R}, length {len}");
         }
+    }
+
+    #[test]
+    fn grind_tries_the_counters_in_order_at_both_rates() {
+        grind_tries_the_counters_in_order::<RATE_128, 16>();
+        grind_tries_the_counters_in_order::<RATE_256, 24>();
+        grind_tries_the_counters_in_order::<RATE_256, 32>();
     }
 
     /// The four states of AVX2 against keccak's permutation.

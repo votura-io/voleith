@@ -95,7 +95,7 @@ pub fn backend() -> &'static str {
 /// above 168.
 #[doc(hidden)]
 pub fn hash_many<const N: usize>(oracle: Oracle, inputs: &[&[u8]], out: &mut [[u8; N]]) {
-    crate::sponge::hash_many(inputs, oracle as u8, out);
+    crate::sponge::hash_many::<{ crate::sponge::RATE_128 }, N>(inputs, oracle as u8, out);
 }
 
 /// Keccak-f\[1600\] on four states, word `j` of state `k` in `s[j][k]`: with AVX2 where the
