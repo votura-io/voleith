@@ -120,3 +120,7 @@ undocumented_unsafe_blocks = "warn"
 
 [profile.test]
 opt-level = 3
+# Line tables only, which keep the files and lines of backtraces: with full debuginfo the tests for
+# 32-bit x86 took over 20 minutes to build on an Apple M4, against 3 minutes, and those for AArch64
+# macOS about 1.7 times as long.
+debug = "line-tables-only"
