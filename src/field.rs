@@ -909,16 +909,29 @@ pub trait Products<F: Field = Gf128>: Copy + Send + Sync {
 pub struct PlainProducts;
 
 /// `ZKHash`'s absorption with the products `p`, one product at a time: for the larger fields,
-/// which have no batched kernel. `h[k]` times `pows[k][r]` plus $`\sum_j x_j \cdot \mathit{pows}_k[r - 1 - j]`$.
+/// which have no batched kernel. For each key $`s`$, $`h \cdot s^r + \sum_j x_j s^{r-1-j}`$ for
+/// the $`r`$ inputs `xs`, from the powers of $`s`$ in `pows`. The keys apart and without an index,
+/// so that the slices stay in registers where it inlines, for the assembly checker
+/// (`examples/asmcheck_probes.rs`).
 #[inline(always)]
 fn zk_absorb_plain<F: Field, P: Products<F>>(p: P, h: [F; 2], xs: &[F], pows: [&[F]; 2]) -> [F; 2] {
+    let [h0, h1] = h;
+    let [s, t] = pows;
+    [absorb_plain(p, h0, xs, s), absorb_plain(p, h1, xs, t)]
+}
+
+/// One key's part of [`zk_absorb_plain`]: `h` times `pw[r]` plus the inputs times
+/// `pw[r - 1]` down to `pw[0]`. `pw` holds at least $`r + 1`$ powers, and without a panic path a
+/// shorter one counts as zeros past its end.
+#[inline(always)]
+fn absorb_plain<F: Field, P: Products<F>>(p: P, h: F, xs: &[F], pw: &[F]) -> F {
     let r = xs.len();
-    core::array::from_fn(|k| {
-        let pw = pows[k];
-        xs.iter()
-            .zip(pw[..r].iter().rev())
-            .fold(p.mul(h[k], pw[r]), |acc, (&x, &w)| acc + p.mul(x, w))
-    })
+    debug_assert!(pw.len() > r);
+    let (low, high) = pw.split_at(r.min(pw.len()));
+    let top = high.first().copied().unwrap_or(F::ZERO);
+    xs.iter()
+        .zip(low.iter().rev())
+        .fold(p.mul(h, top), |acc, (&x, &w)| acc + p.mul(x, w))
 }
 
 /// The products of the larger fields with the backends of `Gf128`: the same tokens, the products
