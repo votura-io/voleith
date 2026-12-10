@@ -5,15 +5,15 @@ VOLE-in-the-head techniques of FAEST.**
 
 voleith proves that you know a secret bit string, the witness, that satisfies a system of
 polynomial constraints, and reveals nothing else about it. You write the constraints, of any
-degree. Proofs are non-interactive and rest on symmetric primitives only, AES-128 and SHAKE, as in
+degree. Proofs are non-interactive and rest on symmetric primitives only, AES and SHAKE, as in
 [FAEST](https://faest.info), the post-quantum signature scheme whose building blocks voleith
-reuses (version 2 of its specification).
+reuses (version 2 of its specification), at its three security levels, 128, 192 and 256 bits.
 
 Two gadgets come with it: one block of SHAKE256, and the verification equation of the UOV
 signature scheme ([quadric-uov](https://crates.io/crates/quadric-uov)). Together they prove that
 you hold a valid UOV signature on a message that you keep secret.
 
-Version 0.3, not audited. Proofs are the same byte for byte as those of 0.1.0.
+Version 0.3, not audited. Proofs at the 128-bit level are the same byte for byte as those of 0.1.0.
 
 ## Usage
 
@@ -87,10 +87,11 @@ context string: the proof verifies only with the same context.
 
 ## Proof size and speed
 
-The security level is a parameter of the profile: `L128`, the 128-bit level, in this version, with
-the VOLE parameters of FAEST-128s and FAEST-128f in its two profiles, `Profile::<L128>::SMALL` for
-shorter proofs and `Profile::<L128>::FAST` for faster ones. Measured on an Apple M4 with one
-thread, the median of 24 runs of voleith 0.3.0 (small / fast):
+The security level is a parameter of the profile: `L128`, `L192` or `L256`, with the VOLE
+parameters of FAEST-λs and FAEST-λf in its two profiles, `Profile::<L>::SMALL` for shorter proofs
+and `Profile::<L>::FAST` for faster ones. A statement proves at every level as it is. At the
+128-bit level, measured on an Apple M4 with one thread, the median of 24 runs of voleith 0.3.0
+(small / fast):
 
 | statement | proof | prove | verify |
 |---|---|---|---|
@@ -122,7 +123,9 @@ the building blocks and the method are in [docs/performance.md](docs/performance
 | | x86-64 | AArch64 | other processors |
 |---|---|---|---|
 | products in GF(2¹²⁸) | PCLMULQDQ, and VPCLMULQDQ for four at once | PMULL | portable carry-less multiplication |
+| products in GF(2¹⁹²) and GF(2²⁵⁶) | PCLMULQDQ | PMULL | portable carry-less multiplication |
 | AES-128 | AES-NI, and VAES for the leaves | `AESE` and `AESMC` | the `aes` crate |
+| AES-192 and AES-256 | AES-NI | `AESE` and `AESMC` | the `aes` crate |
 
 The instructions are detected at run time, unless the target guarantees them, as Apple's targets
 do. `voleith::backends()` names the code in use, and `--cfg voleith_portable`
@@ -137,7 +140,8 @@ proof. voleith runs on the calling thread, or with the feature `parallel` on ray
   timing test (dudect) screens them on an AMD EPYC and an Apple M4. Verification handles public
   data only.
 * **Wiping.** With `zeroize`, the secrets of a proof are wiped when they are dropped or kept for
-  the next proof, and `prove` overwrites 16 KiB of stack when it returns.
+  the next proof, and `prove` overwrites 16 KiB of stack when it returns (32 KiB at the 192- and
+  256-bit levels).
 * **Your part.** Wipe the witness that you pass in. In a statement, give back with
   `Eval::give_vals` every vector of values that you take from the evaluator or get from a gadget,
   so that the evaluator reuses it: such a vector, a `Vals`, wipes itself if you drop it, but a
