@@ -5,6 +5,8 @@
 
 use crate::field::{Gf64, Gf128, Products, VolePowers};
 
+pub mod wide;
+
 /// The extra bits of the VOLE check ($`B`$).
 pub const B_BITS: usize = 16;
 /// The bytes of a `VOLEHash` output ($`\lambda + B`$ bits).

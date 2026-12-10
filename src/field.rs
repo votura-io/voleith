@@ -144,11 +144,37 @@ pub trait Field:
     /// part of the API.
     #[doc(hidden)]
     fn kept() -> &'static crate::keep::Slots<Self>;
+
+    /// The bytes of an element, $`\lambda / 8`$. Hidden: not part of the API.
+    #[doc(hidden)]
+    const BYTES: usize;
+
+    /// The element of the first [`Self::BYTES`] bytes of `bytes`, little endian. Hidden: not part
+    /// of the API.
+    ///
+    /// # Panics
+    /// If `bytes` is shorter.
+    #[doc(hidden)]
+    fn from_le_slice(bytes: &[u8]) -> Self;
+
+    /// Writes the [`Self::BYTES`] little-endian bytes into the first of `out`. Hidden: not part of
+    /// the API.
+    ///
+    /// # Panics
+    /// If `out` is shorter.
+    #[doc(hidden)]
+    fn write_le(self, out: &mut [u8]);
+
+    /// The element whose low 64 bits are `x`, the rest zero: a polynomial of degree below 64.
+    /// Hidden: not part of the API.
+    #[doc(hidden)]
+    fn from_u64(x: u64) -> Self;
 }
 
 mod large;
 
 pub use large::{Gf192, Gf256};
+pub(crate) use large::{leaf_hash192 as large_leaf_hash192, leaf_hash256 as large_leaf_hash256};
 
 /// An element of $`\mathrm{GF}(2^{128})`$, the field of [`L128`](crate::L128). Bit `i` of the
 /// integer is the coefficient of $`x^i`$.
@@ -306,6 +332,23 @@ impl Field for Gf128 {
     fn kept() -> &'static crate::keep::Slots<Self> {
         static KEPT: crate::keep::Slots<Gf128> = crate::keep::Slots::new();
         &KEPT
+    }
+
+    const BYTES: usize = 16;
+
+    #[inline(always)]
+    fn from_le_slice(bytes: &[u8]) -> Self {
+        Self::from_slice(bytes)
+    }
+
+    #[inline(always)]
+    fn write_le(self, out: &mut [u8]) {
+        out[..16].copy_from_slice(&self.to_le_bytes());
+    }
+
+    #[inline(always)]
+    fn from_u64(x: u64) -> Self {
+        Self(u128::from(x))
     }
 }
 
@@ -1093,6 +1136,18 @@ mod arm {
         (a: &[u64; 4], b: &[u64; 4]) -> [u64; 4],
         super::large::mul256_k::<Pmull>(a, b)
     );
+    entry!(
+        leaf_hash192,
+        leaf_hash192_tf,
+        (u: &[u64; 9], x0: &[u64; 3], x1: &[u64; 9]) -> [u64; 9],
+        super::large::leaf_hash192_k::<Pmull>(u, x0, x1)
+    );
+    entry!(
+        leaf_hash256,
+        leaf_hash256_tf,
+        (u: &[u64; 12], x0: &[u64; 4], x1: &[u64; 12]) -> [u64; 12],
+        super::large::leaf_hash256_k::<Pmull>(u, x0, x1)
+    );
 
     /// A single product ([`super::mul`]), inlined where the target has PMULL and a call elsewhere:
     /// the halves of the operands taken from the general registers, the partial products in vector
@@ -1322,6 +1377,18 @@ mod x86 {
         mul256_tf,
         (a: &[u64; 4], b: &[u64; 4]) -> [u64; 4],
         super::large::mul256_k::<Pclmul>(a, b)
+    );
+    entry!(
+        leaf_hash192,
+        leaf_hash192_tf,
+        (u: &[u64; 9], x0: &[u64; 3], x1: &[u64; 9]) -> [u64; 9],
+        super::large::leaf_hash192_k::<Pclmul>(u, x0, x1)
+    );
+    entry!(
+        leaf_hash256,
+        leaf_hash256_tf,
+        (u: &[u64; 12], x0: &[u64; 4], x1: &[u64; 12]) -> [u64; 12],
+        super::large::leaf_hash256_k::<Pclmul>(u, x0, x1)
     );
     entry!(mul4, mul4_tf, (a: &[u128; 4], b: &[u128; 4]) -> [u128; 4], super::mul4_k::<Pclmul>(a, b));
     entry!(

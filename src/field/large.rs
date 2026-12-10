@@ -335,6 +335,25 @@ macro_rules! large_field {
                 static KEPT: crate::keep::Slots<$name> = crate::keep::Slots::new();
                 &KEPT
             }
+
+            const BYTES: usize = $bytes;
+
+            #[inline(always)]
+            fn from_le_slice(bytes: &[u8]) -> Self {
+                Self::from_slice(bytes)
+            }
+
+            #[inline(always)]
+            fn write_le(self, out: &mut [u8]) {
+                out[..$bytes].copy_from_slice(&self.to_le_bytes());
+            }
+
+            #[inline(always)]
+            fn from_u64(x: u64) -> Self {
+                let mut l = [0; $limbs];
+                l[0] = x;
+                Self(l)
+            }
         }
 
         impl Add for $name {
@@ -529,6 +548,148 @@ pub(super) const ALPHA_256: [Gf256; 7] = [
         0x133e_ea09_d26b_7bb8,
     ]),
 ];
+
+/// The carry-less product of the polynomials `a` and `b` (64-bit limbs, little endian) added into
+/// `out`, which has `a.len() + b.len()` limbs: the schoolbook product, every limb product the same
+/// for every operand.
+#[inline(always)]
+fn clmul_into<C: Clmul>(a: &[u64], b: &[u64], out: &mut [u64]) {
+    for (i, &ai) in a.iter().enumerate() {
+        for (j, &bj) in b.iter().enumerate() {
+            let (lo, hi) = halves(C::clmul64(ai, bj));
+            out[i + j] ^= lo;
+            out[i + j + 1] ^= hi;
+        }
+    }
+}
+
+/// `x << s` over little-endian limbs, `0 < s < 64`, added into `out` from limb 0, the bits beyond
+/// `out` dropped.
+#[inline(always)]
+fn xor_shifted(out: &mut [u64], x: &[u64], s: u32) {
+    for (i, &xi) in x.iter().enumerate() {
+        if let Some(o) = out.get_mut(i) {
+            *o ^= xi << s;
+        }
+        if let Some(o) = out.get_mut(i + 1) {
+            *o ^= xi >> (64 - s);
+        }
+    }
+}
+
+/// `LeafHash` at $`\lambda = 192`$ and $`256`$: $`u \cdot x_0 + x_1`$ in
+/// $`\mathrm{GF}(2^{3\lambda})`$ (`L` limbs, `L = 3λ/64`) for $`x_0`$ of $`\lambda`$ bits (`L/3`
+/// limbs) read as a polynomial, modulo $`x^{3\lambda} + r(x)`$ with the low terms `r` given by
+/// their exponents (`shifts`, the term 1 included as 0). The product has $`4\lambda`$ bits, and
+/// its high $`\lambda`$ bits times `r` have fewer than $`\lambda + 20`$, so that one fold
+/// reduces it.
+#[inline(always)]
+fn leaf_hash_k<C: Clmul, const L: usize, const L4: usize>(
+    u: &[u64; L],
+    x0: &[u64],
+    x1: &[u64; L],
+    shifts: &[u32],
+) -> [u64; L] {
+    let mut p = [0u64; L4];
+    clmul_into::<C>(u, x0, &mut p);
+    let (low, high) = p.split_at(L);
+    let mut out = *x1;
+    for (o, l) in out.iter_mut().zip(low) {
+        *o ^= l;
+    }
+    for &s in shifts {
+        if s == 0 {
+            for (o, h) in out.iter_mut().zip(high) {
+                *o ^= h;
+            }
+        } else {
+            xor_shifted(&mut out, high, s);
+        }
+    }
+    out
+}
+
+/// `LeafHash` at $`\lambda = 192`$: in $`\mathrm{GF}(2^{576})`$ modulo
+/// $`x^{576} + x^{13} + x^4 + x^3 + 1`$.
+#[inline(always)]
+pub(super) fn leaf_hash192_k<C: Clmul>(u: &[u64; 9], x0: &[u64; 3], x1: &[u64; 9]) -> [u64; 9] {
+    leaf_hash_k::<C, 9, 12>(u, x0, x1, &[0, 3, 4, 13])
+}
+
+/// `LeafHash` at $`\lambda = 256`$: in $`\mathrm{GF}(2^{768})`$ modulo
+/// $`x^{768} + x^{19} + x^{17} + x^4 + 1`$.
+#[inline(always)]
+pub(super) fn leaf_hash256_k<C: Clmul>(u: &[u64; 12], x0: &[u64; 4], x1: &[u64; 12]) -> [u64; 12] {
+    leaf_hash_k::<C, 12, 16>(u, x0, x1, &[0, 4, 17, 19])
+}
+
+/// The little-endian 64-bit limbs of `bytes`, whose length is a multiple of 8.
+fn limbs<const N: usize>(bytes: &[u8]) -> [u64; N] {
+    core::array::from_fn(|i| {
+        u64::from_le_bytes(bytes[8 * i..8 * i + 8].try_into().expect("8 bytes"))
+    })
+}
+
+/// The little-endian bytes of `limbs` into `out`.
+fn write_limbs(limbs: &[u64], out: &mut [u8]) {
+    for (o, l) in out.as_chunks_mut::<8>().0.iter_mut().zip(limbs) {
+        *o = l.to_le_bytes();
+    }
+}
+
+/// `LeafHash(uhash, x)` at $`\lambda = 192`$: `uhash` of $`3\lambda`$ bits (72 bytes), `x` of
+/// $`4\lambda`$ (96 bytes), the hash of $`3\lambda`$ (72 bytes). One call where the instructions
+/// are detected at run time.
+pub(crate) fn leaf_hash192(uhash: &[u8; 72], x: &[u8; 96]) -> [u8; 72] {
+    let u = limbs::<9>(uhash);
+    let x0 = limbs::<3>(&x[..24]);
+    let x1 = limbs::<9>(&x[24..]);
+    let h = {
+        #[cfg(target_arch = "aarch64")]
+        if let Some(t) = super::arm::token() {
+            super::arm::leaf_hash192(t, &u, &x0, &x1)
+        } else {
+            leaf_hash192_k::<Portable>(&u, &x0, &x1)
+        }
+        #[cfg(target_arch = "x86_64")]
+        if let Some(t) = super::x86::token() {
+            super::x86::leaf_hash192(t, &u, &x0, &x1)
+        } else {
+            leaf_hash192_k::<Portable>(&u, &x0, &x1)
+        }
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+        leaf_hash192_k::<Portable>(&u, &x0, &x1)
+    };
+    let mut out = [0u8; 72];
+    write_limbs(&h, &mut out);
+    out
+}
+
+/// `LeafHash(uhash, x)` at $`\lambda = 256`$: `uhash` of 96 bytes, `x` of 128, the hash of 96.
+pub(crate) fn leaf_hash256(uhash: &[u8; 96], x: &[u8; 128]) -> [u8; 96] {
+    let u = limbs::<12>(uhash);
+    let x0 = limbs::<4>(&x[..32]);
+    let x1 = limbs::<12>(&x[32..]);
+    let h = {
+        #[cfg(target_arch = "aarch64")]
+        if let Some(t) = super::arm::token() {
+            super::arm::leaf_hash256(t, &u, &x0, &x1)
+        } else {
+            leaf_hash256_k::<Portable>(&u, &x0, &x1)
+        }
+        #[cfg(target_arch = "x86_64")]
+        if let Some(t) = super::x86::token() {
+            super::x86::leaf_hash256(t, &u, &x0, &x1)
+        } else {
+            leaf_hash256_k::<Portable>(&u, &x0, &x1)
+        }
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+        leaf_hash256_k::<Portable>(&u, &x0, &x1)
+    };
+    let mut out = [0u8; 96];
+    write_limbs(&h, &mut out);
+    out
+}
 
 #[cfg(test)]
 mod tests {

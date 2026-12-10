@@ -155,6 +155,60 @@ fn vole_hash_128() {
     }
 }
 
+/// `VOLEHash` and `ZKHash` at λ = 192 and 256 (`uhash::wide`) over the field `F`.
+fn wide_hashes_of<F: voleith::Field>(lambda: u64) {
+    use voleith::uhash::wide::{VoleHasher, ZkHashKey, vole_hash_bytes};
+    let from = F::from_le_slice;
+    let mut n = 0;
+    for entry in data(&format!("volehash_{lambda}.json")).as_array().unwrap() {
+        let hasher = VoleHasher::<F>::new(&bytes(&entry["sd"]));
+        let mut out = vec![0u8; vole_hash_bytes::<F>()];
+        hasher.hash_into(&bytes(&entry["xs"]), &mut out);
+        assert_eq!(out, bytes(&entry["h"]), "VOLEHash, lambda {lambda}");
+        n += 1;
+    }
+    for entry in data(&format!("zkhash_{lambda}.json")).as_array().unwrap() {
+        let key = ZkHashKey::<F>::new(&bytes(&entry["sd"]));
+        let mut h = key.start();
+        for x in entry["x0"].as_array().unwrap() {
+            h.update(from(&bytes(x)));
+        }
+        let x1 = from(&bytes(&entry["x1"]));
+        let mut got = vec![0u8; F::BYTES];
+        h.finalize(x1).write_le(&mut got);
+        assert_eq!(got, bytes(&entry["h"]), "ZKHash, lambda {lambda}");
+        n += 1;
+    }
+    assert!(n >= 4, "{n} hashes at lambda {lambda}");
+}
+
+#[test]
+fn vole_and_zk_hashes_192_and_256() {
+    wide_hashes_of::<Gf192>(192);
+    wide_hashes_of::<Gf256>(256);
+}
+
+#[test]
+fn leaf_hash_192_and_256() {
+    use voleith::uhash::wide::{leaf_hash192, leaf_hash256};
+    for entry in data("leafhash_192.json").as_array().unwrap() {
+        let uhash: [u8; 72] = bytes(&entry["uhash"]).try_into().unwrap();
+        let x: [u8; 96] = bytes(&entry["x"]).try_into().unwrap();
+        assert_eq!(
+            leaf_hash192(&uhash, &x).to_vec(),
+            bytes(&entry["expected_h"])
+        );
+    }
+    for entry in data("leafhash_256.json").as_array().unwrap() {
+        let uhash: [u8; 96] = bytes(&entry["uhash"]).try_into().unwrap();
+        let x: [u8; 128] = bytes(&entry["x"]).try_into().unwrap();
+        assert_eq!(
+            leaf_hash256(&uhash, &x).to_vec(),
+            bytes(&entry["expected_h"])
+        );
+    }
+}
+
 #[test]
 fn zk_hash_128() {
     for entry in data("zkhash_128.json").as_array().unwrap() {
