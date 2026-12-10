@@ -1,0 +1,41 @@
+# The timing screen of one target with many measurements, started by hand
+# (`gh workflow run screen.yml -f filter=... -f measurements=...`): for a flag of the CI's screen
+# that needs a closer look on the processor where it came, such as the transposition on GitHub's
+# AMD EPYC 7763 runners. GitHub's runners of one label differ in processor: the job prints which
+# one ran it, and a screen on a given processor may take several dispatches.
+name: screen
+
+on:
+  workflow_dispatch:
+    inputs:
+      filter:
+        description: "The tests whose names contain this text"
+        required: true
+        default: "128 secret rows"
+      measurements:
+        description: "Measurements per test"
+        required: true
+        default: "1000000"
+      runner:
+        description: "The runner label"
+        required: true
+        default: "ubuntu-latest"
+
+permissions:
+  contents: read
+
+jobs:
+  screen:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - run: |
+          grep -m1 'model name' /proc/cpuinfo || lscpu | grep -E '^(Vendor ID|Model name)' \
+            || sysctl -n machdep.cpu.brand_string || true
+      - run: >
+          cargo run --locked --release --example timing_screen --
+          --measurements "${{ inputs.measurements }}" "${{ inputs.filter }}"
