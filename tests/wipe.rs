@@ -3,10 +3,10 @@
 //! the buffers that the process keeps for the next proof (`voleith::keep`), emptied before each
 //! watch, when it ends.
 //!
-//! A whole proof of each statement of `common` under each profile hands nothing back to the
-//! allocator with data in it with the feature `zeroize`, secret or public, and keeps no buffer
-//! with data in it but the leaf commitments and the statement's encoding, two buffers of public
-//! values that it does not wipe for speed, and does without it.
+//! A whole proof of each statement of `common` under each profile, at every level, hands nothing
+//! back to the allocator with data in it with the feature `zeroize`, secret or public, and keeps
+//! no buffer with data in it but the leaf commitments and the statement's encoding, two buffers
+//! of public values that it does not wipe for speed, and does without it.
 //! The statements of `common` keep their own allocations clean too: they reserve the length of
 //! their public encoding and wipe their prepared values. So does each evaluation of the prover
 //! ([`CheckEval`], [`ProverEval`] at four points and at one, and the plain check and the passes of
@@ -32,9 +32,10 @@ use common::{
     ByteProducts, Preimage, Products, ShakeRng, UovCircuit, UovEquation, UovFixture, X_BYTES,
 };
 use voleith::{
-    Challenge, Eval, Gf128, L128, Level, Profile, Statement,
+    Challenge, Eval, Gf128, L128, L192, L256, Level, Profile, Statement,
     cs::{CheckEval, L4, Lanes, ProverEval},
     gadgets::keccak::{Byte, Layout, constrain_permutation, shake256_input},
+    level::Bytes,
     uhash::ZkHashKey,
     vole,
 };
@@ -397,12 +398,21 @@ fn a_dropped_gadget_output_is_wiped() {
 #[test]
 fn the_vole_commitment_frees_no_secret() {
     let _serial = serial();
+    vole_commitment_at::<L128>();
+    vole_commitment_at::<L192>();
+    vole_commitment_at::<L256>();
+}
+
+/// [`the_vole_commitment_frees_no_secret`] at the level `L`.
+fn vole_commitment_at<L: Level>() {
     let zeroize = cfg!(feature = "zeroize");
-    for profile in Profile::<L128>::ALL {
+    let mut seed = L::Seed::ZERO;
+    seed.as_bytes_mut().fill(0x11);
+    for profile in Profile::<L>::ALL {
         let lhat_bytes = 1_500;
         let mut commitment = None;
         let during = watch(|| {
-            commitment = Some(vole::commit(&profile, &[0x11; 16], &[0x22; 16], lhat_bytes));
+            commitment = Some(vole::commit(&profile, &seed, &[0x22; 16], lhat_bytes));
         });
         let vc = commitment.expect("a commitment");
         if zeroize {
@@ -430,17 +440,23 @@ fn the_vole_commitment_frees_no_secret() {
     }
 }
 
-/// One proof of `st` for `w` under each profile, watched: with the feature `zeroize`, nothing
-/// that `prove` frees on any thread holds data, and of what it keeps for the next proof, two
-/// buffers do, the leaf commitments of the vector commitment (`L` commitments of 48 bytes) and the
-/// statement's encoding: the buffers of public values that it does not wipe. Without it more do.
-/// The proof, which it returns, is not freed.
-fn proofs_of<S: Statement>(name: &str, st: &S, w: &[u8]) {
+/// One proof of `st` for `w` under each profile of the level `L`, watched: with the feature
+/// `zeroize`, nothing that `prove` frees on any thread holds data, and of what it keeps for the
+/// next proof, two buffers do, the leaf commitments of the vector commitment (a commitment of
+/// $`3\lambda`$ bits per leaf) and the statement's encoding: the buffers of public values that it
+/// does not wipe. Without it more do. The proof, which it returns, is not freed.
+fn proofs_of<L: Level, S: Statement>(name: &str, st: &S, w: &[u8]) {
     // the encoding, for its length
     let mut encoding = Vec::new();
     st.write_public(&mut encoding);
     let mut rng = ShakeRng::new(name);
-    for profile in Profile::<L128>::ALL {
+    let com = 3 * L::LAMBDA / 8;
+    let com_kind = match com {
+        48 => "[u8; 48]",
+        72 => "[u8; 72]",
+        _ => "[u8; 96]",
+    };
+    for profile in Profile::<L>::ALL {
         let mut proof = None;
         let freed = watch(|| proof = Some(voleith::prove(&profile, st, w, b"wipe", &mut rng)));
         let proof = proof.expect("run").expect("a proof");
@@ -453,7 +469,7 @@ fn proofs_of<S: Statement>(name: &str, st: &S, w: &[u8]) {
             let [coms, kept_encoding, ..] = freed.kept_dirty_sizes;
             assert_eq!(
                 (freed.dirty, freed.kept_dirty, coms, kept_encoding.0),
-                (0, 2, ("[u8; 48]", profile.leaves() * 48), "encoding"),
+                (0, 2, (com_kind, profile.leaves() * com), "encoding"),
                 "{name}, {}: {freed:?}",
                 profile.name()
             );
@@ -476,6 +492,13 @@ fn proofs_of<S: Statement>(name: &str, st: &S, w: &[u8]) {
 #[test]
 fn a_proof_frees_no_secret() {
     let _serial = serial();
+    proofs_at::<L128>(&uov::Params::IP);
+    proofs_at::<L192>(&uov::Params::III);
+    proofs_at::<L256>(&uov::Params::V);
+}
+
+/// [`a_proof_frees_no_secret`] at the level `L`, with the UOV parameters `uov`.
+fn proofs_at<L: Level>(uov: &uov::Params) {
     let st = Products {
         degree: 16,
         groups: 7,
@@ -487,7 +510,7 @@ fn a_proof_frees_no_secret() {
     // rayon's threads fall in no other test's watch
     let _ = watch(|| {
         let proof = voleith::prove(
-            &Profile::<L128>::FAST,
+            &Profile::<L>::FAST,
             &st,
             &w,
             b"warm-up",
@@ -495,20 +518,20 @@ fn a_proof_frees_no_secret() {
         );
         assert!(proof.is_ok(), "a proof");
     });
-    proofs_of("products", &st, &w);
+    proofs_of::<L, _>("products", &st, &w);
     let st = ByteProducts { n: 20 };
     let w = st.witness(&mut ShakeRng::new("wipe byte products"));
-    proofs_of("byte products", &st, &w);
+    proofs_of::<L, _>("byte products", &st, &w);
     let x = ShakeRng::new("wipe preimage").bytes::<X_BYTES>();
     for layout in [Layout::DEGREE_2, Layout::DEGREE_16] {
         let (st, w) = Preimage::new(layout, &x);
-        proofs_of("shake256 preimage", &st, &w);
+        proofs_of::<L, _>("shake256 preimage", &st, &w);
     }
-    let f = UovFixture::new("wipe uov");
+    let f = UovFixture::with_params("wipe uov", uov);
     let (st, w) = UovEquation::new(&f);
-    proofs_of("uov equation", &st, &w);
+    proofs_of::<L, _>("uov equation", &st, &w);
     for layout in [Layout::DEGREE_2, Layout::DEGREE_16] {
         let (st, w) = UovCircuit::new(&f, layout);
-        proofs_of("uov circuit", &st, &w);
+        proofs_of::<L, _>("uov circuit", &st, &w);
     }
 }

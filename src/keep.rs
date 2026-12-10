@@ -297,6 +297,10 @@ pub fn release_buffers() {
     release::<crate::field::Gf256>();
     release::<Val<Gf128>>();
     release::<Val<L4>>();
+    release::<Val<crate::field::Gf192>>();
+    release::<Val<L4<crate::field::Gf192>>>();
+    release::<Val<crate::field::Gf256>>();
+    release::<Val<L4<crate::field::Gf256>>>();
     release_from(&ENCODINGS);
 }
 
@@ -334,5 +338,9 @@ pub fn inspect(mut f: impl FnMut(&'static str, *const u8, usize)) {
     of::<crate::field::Gf256>("Gf256", &mut f);
     of::<Val<Gf128>>("Val<Gf128>", &mut f);
     of::<Val<L4>>("Val<L4>", &mut f);
+    of::<Val<crate::field::Gf192>>("Val<Gf192>", &mut f);
+    of::<Val<L4<crate::field::Gf192>>>("Val<L4<Gf192>>", &mut f);
+    of::<Val<crate::field::Gf256>>("Val<Gf256>", &mut f);
+    of::<Val<L4<crate::field::Gf256>>>("Val<L4<Gf256>>", &mut f);
     of_slots(&ENCODINGS, "encoding", &mut f);
 }
