@@ -12,12 +12,112 @@ use core::{fmt::Debug, hash::Hash};
 use rand_core::CryptoRng;
 
 use crate::{
+    aes,
     cs::{Challenge, Statement},
     field::{Field, Gf128},
+    keep::Kept,
+    oracle::Xof,
+    prg::Iv,
     profile::{Params, Profile},
     proof::Error,
     sealed::Sealed,
 };
+
+mod wide;
+
+#[doc(hidden)]
+pub use wide::{Expansion192, Expansion256, L192, L256};
+
+/// A byte array of a level: a seed, a commitment, the bits of a leaf. Hidden: not part of the
+/// API.
+#[doc(hidden)]
+pub trait Bytes: Copy + Send + Sync + Debug + PartialEq + Eq + 'static {
+    /// Zero bytes.
+    const ZERO: Self;
+    /// The bytes.
+    fn as_bytes(&self) -> &[u8];
+    /// The bytes, to be written.
+    fn as_bytes_mut(&mut self) -> &mut [u8];
+    /// The bytes of `v`, one array after the other.
+    fn slice_bytes(v: &[Self]) -> &[u8];
+}
+
+macro_rules! bytes {
+    ($($n:literal),*) => {
+        $(
+            impl Bytes for [u8; $n] {
+                const ZERO: Self = [0; $n];
+                #[inline(always)]
+                fn as_bytes(&self) -> &[u8] {
+                    self
+                }
+                #[inline(always)]
+                fn as_bytes_mut(&mut self) -> &mut [u8] {
+                    self
+                }
+                #[inline(always)]
+                fn slice_bytes(v: &[Self]) -> &[u8] {
+                    v.as_flattened()
+                }
+            }
+        )*
+    };
+}
+
+bytes!(16, 24, 32, 48, 64, 72, 96, 128);
+
+/// The four blocks of a leaf's PRG at $`\lambda = 128`$, as AES-128's kernels give them.
+impl Bytes for [[u8; 16]; 4] {
+    const ZERO: Self = [[0; 16]; 4];
+    #[inline(always)]
+    fn as_bytes(&self) -> &[u8] {
+        self.as_flattened()
+    }
+    #[inline(always)]
+    fn as_bytes_mut(&mut self) -> &mut [u8] {
+        self.as_flattened_mut()
+    }
+    #[inline(always)]
+    fn slice_bytes(v: &[Self]) -> &[u8] {
+        v.as_flattened().as_flattened()
+    }
+}
+
+/// The schedules of the keys of the leaves that the VOLE expands together (`vole`), [`LEAVES`]
+/// of them, kept for their streams and replaced in place, wiped when dropped. Hidden: not part of
+/// the API.
+#[doc(hidden)]
+pub trait Expansion<K>: Sized {
+    /// The schedules of `keys` on the backend of this processor.
+    fn new(keys: &[K; LEAVES]) -> Self;
+    /// Replaces the schedules with those of `keys`.
+    fn rekey(&mut self, keys: &[K; LEAVES]);
+    /// The blocks `0, 1, …` of the stream of key `n` from the counter block `block` into `out`,
+    /// the last one cut to fit.
+    fn ctr(&self, n: usize, block: &[u8; 16], out: &mut [u8]);
+}
+
+/// The leaves whose key schedules the VOLE makes together.
+pub(crate) const LEAVES: usize = 8;
+
+/// [`Expansion`] at $`\lambda = 128`$: AES-128's kernels. Hidden: not part of the API.
+#[doc(hidden)]
+pub struct Expansion128(aes::Ciphers<LEAVES>);
+
+impl Expansion<[u8; 16]> for Expansion128 {
+    #[inline]
+    fn new(keys: &[[u8; 16]; LEAVES]) -> Self {
+        Self(aes::Ciphers::new(aes::Backend::detect(), keys))
+    }
+    #[inline]
+    fn rekey(&mut self, keys: &[[u8; 16]; LEAVES]) {
+        self.0.rekey(keys);
+    }
+    #[inline]
+    fn ctr(&self, n: usize, block: &[u8; 16], out: &mut [u8]) {
+        self.0.ctr(n, block, out);
+    }
+}
 
 /// A security level: $`\lambda`$, the field $`\mathrm{GF}(2^\lambda)`$ of the VOLE correlations
 /// and of the constraints, and the parameters of FAEST at that level ([`Profile::SMALL`],
@@ -65,6 +165,64 @@ pub trait Level:
         ctx: &[u8],
         proof: &[u8],
     ) -> Result<(), Error>;
+
+    /// A seed of the vector commitment, or a node key: $`\lambda`$ bits. Hidden: not part of the
+    /// API.
+    #[doc(hidden)]
+    type Seed: Bytes + Kept;
+
+    /// A leaf commitment: $`3\lambda`$ bits. Hidden: not part of the API.
+    #[doc(hidden)]
+    type LeafCom: Bytes + Kept;
+
+    /// An output of H1, the commitment of the vector commitment: $`2\lambda`$ bits. Hidden: not
+    /// part of the API.
+    #[doc(hidden)]
+    type Com: Bytes;
+
+    /// The $`4\lambda`$ bits of a leaf's PRG: its seed, then the bits that LeafHash adds to its
+    /// product. Hidden: not part of the API.
+    #[doc(hidden)]
+    type LeafBits: Bytes;
+
+    /// The XOF of the random oracles. Hidden: not part of the API.
+    #[doc(hidden)]
+    type Xof: Xof;
+
+    /// The schedules of the leaves that the VOLE expands together. Hidden: not part of the API.
+    #[doc(hidden)]
+    type Expansion: Expansion<Self::Seed>;
+
+    /// The two children of each of `N` nodes: the PRG of key `keys[n]` with the tweak
+    /// `tweaks[n]`. Hidden: not part of the API.
+    #[doc(hidden)]
+    fn node_children<const N: usize>(
+        keys: &[Self::Seed; N],
+        iv: &Iv,
+        tweaks: &[u32; N],
+    ) -> [[Self::Seed; 2]; N];
+
+    /// The PRG of each of `N` leaves, all with the tweak `tweak`. Hidden: not part of the API.
+    #[doc(hidden)]
+    fn leaf_bits<const N: usize>(
+        keys: &[Self::Seed; N],
+        iv: &Iv,
+        tweak: u32,
+    ) -> [Self::LeafBits; N];
+
+    /// `LeafHash(uhash, x)` of the bits of a leaf. Hidden: not part of the API.
+    #[doc(hidden)]
+    fn leaf_hash(uhash: &Self::LeafCom, x: &Self::LeafBits) -> Self::LeafCom;
+
+    /// `LeafHash` of the leaves of an instance at once: `coms[k]`, the $`3\lambda`$ bits after the
+    /// seed `seeds[k]`, becomes the leaf's commitment. Hidden: not part of the API.
+    #[doc(hidden)]
+    fn leaf_hashes(uhash: &Self::LeafCom, seeds: &[Self::Seed], coms: &mut [Self::LeafCom]);
+
+    /// The XOF of `msgs[k] ‖ sep` for each message, of the same length, into `out[k]`, as many in
+    /// step as the processor allows. Hidden: not part of the API.
+    #[doc(hidden)]
+    fn hash_many(msgs: &[&[u8]], sep: u8, out: &mut [Self::Com]);
 }
 
 /// $`\lambda = 128`$: $`\mathrm{GF}(2^{128})`$ ([`Gf128`]), AES-128 and SHAKE128, with the
@@ -79,6 +237,46 @@ impl Level for L128 {
     type Field = Gf128;
     type ChallengeBytes = [u8; crate::uhash::ZK_HASH_SEED_BYTES];
     const PROFILES: [Params; 2] = [Params::FAEST_128S, Params::FAEST_128F];
+    type Seed = [u8; 16];
+    type LeafCom = [u8; 48];
+    type Com = [u8; 32];
+    type LeafBits = [[u8; 16]; 4];
+    type Xof = shake::Shake128;
+    type Expansion = Expansion128;
+
+    #[inline]
+    fn node_children<const N: usize>(
+        keys: &[[u8; 16]; N],
+        iv: &Iv,
+        tweaks: &[u32; N],
+    ) -> [[[u8; 16]; 2]; N] {
+        let bases = tweaks.map(|tweak| crate::prg::first_block(iv, tweak));
+        aes::blocks(aes::Backend::detect(), keys, &bases)
+    }
+
+    #[inline]
+    fn leaf_bits<const N: usize>(keys: &[[u8; 16]; N], iv: &Iv, tweak: u32) -> [[[u8; 16]; 4]; N] {
+        aes::blocks(
+            aes::Backend::detect(),
+            keys,
+            &[crate::prg::first_block(iv, tweak); N],
+        )
+    }
+
+    #[inline]
+    fn leaf_hash(uhash: &[u8; 48], x: &[[u8; 16]; 4]) -> [u8; 48] {
+        crate::uhash::leaf_hash(uhash, x.as_flattened().try_into().expect("64 bytes"))
+    }
+
+    #[inline]
+    fn leaf_hashes(uhash: &[u8; 48], seeds: &[[u8; 16]], coms: &mut [[u8; 48]]) {
+        crate::uhash::leaf_hashes(uhash, seeds, coms);
+    }
+
+    #[inline]
+    fn hash_many(msgs: &[&[u8]], sep: u8, out: &mut [[u8; 32]]) {
+        crate::sponge::hash_many(msgs, sep, out);
+    }
 
     #[inline]
     fn challenge_bytes(bytes: &[u8]) -> Option<Self::ChallengeBytes> {

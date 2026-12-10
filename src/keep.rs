@@ -78,6 +78,10 @@ kept!(
     bool => FLAGS, false;
     [u8; 16] => BLOCKS, [0; 16];
     [u8; 48] => COMMITMENTS, [0; 48];
+    [u8; 24] => SEEDS_192, [0; 24];
+    [u8; 32] => SEEDS_256, [0; 32];
+    [u8; 72] => COMMITMENTS_192, [0; 72];
+    [u8; 96] => COMMITMENTS_256, [0; 96];
 );
 
 impl<F: Field> Kept for F {
@@ -284,7 +288,13 @@ pub fn release_buffers() {
     release::<bool>();
     release::<[u8; 16]>();
     release::<[u8; 48]>();
+    release::<[u8; 24]>();
+    release::<[u8; 32]>();
+    release::<[u8; 72]>();
+    release::<[u8; 96]>();
     release::<Gf128>();
+    release::<crate::field::Gf192>();
+    release::<crate::field::Gf256>();
     release::<Val<Gf128>>();
     release::<Val<L4>>();
     release_from(&ENCODINGS);
@@ -315,7 +325,13 @@ pub fn inspect(mut f: impl FnMut(&'static str, *const u8, usize)) {
     of::<bool>("bool", &mut f);
     of::<[u8; 16]>("[u8; 16]", &mut f);
     of::<[u8; 48]>("[u8; 48]", &mut f);
+    of::<[u8; 24]>("[u8; 24]", &mut f);
+    of::<[u8; 32]>("[u8; 32]", &mut f);
+    of::<[u8; 72]>("[u8; 72]", &mut f);
+    of::<[u8; 96]>("[u8; 96]", &mut f);
     of::<Gf128>("Gf128", &mut f);
+    of::<crate::field::Gf192>("Gf192", &mut f);
+    of::<crate::field::Gf256>("Gf256", &mut f);
     of::<Val<Gf128>>("Val<Gf128>", &mut f);
     of::<Val<L4>>("Val<L4>", &mut f);
     of_slots(&ENCODINGS, "encoding", &mut f);

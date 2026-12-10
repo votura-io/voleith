@@ -25,8 +25,6 @@
 
 use side_channel_toolkit::wipe;
 
-// unused until the PRG of the levels λ = 192 and 256 takes them (0.3.1, in progress)
-#[allow(dead_code)]
 pub(crate) mod wide;
 
 /// A 128-bit block.

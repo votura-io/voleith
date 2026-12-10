@@ -50,6 +50,50 @@ impl Params {
         t_open: 110,
         w_grind: 8,
     };
+
+    /// The VOLE parameters of FAEST-192s v2: $`\tau = 16`$ instances, 4 of 12 bits and 12 of 11
+    /// bits, `w_grind = 12`, `T_open = 162`, 40,960 leaves (faest-rs `Tau192Small`).
+    pub(crate) const FAEST_192S: Self = Self {
+        name: "faest-v2-192s",
+        tau: 16,
+        k: 12,
+        tau1: 4,
+        t_open: 162,
+        w_grind: 12,
+    };
+
+    /// The VOLE parameters of FAEST-192f v2: $`\tau = 24`$ instances, 16 of 8 bits and 8 of 7
+    /// bits, `w_grind = 8`, `T_open = 163`, 5,120 leaves (faest-rs `Tau192Fast`).
+    pub(crate) const FAEST_192F: Self = Self {
+        name: "faest-v2-192f",
+        tau: 24,
+        k: 8,
+        tau1: 16,
+        t_open: 163,
+        w_grind: 8,
+    };
+
+    /// The VOLE parameters of FAEST-256s v2: $`\tau = 22`$ instances, 8 of 12 bits and 14 of 11
+    /// bits, `w_grind = 6`, `T_open = 245`, 61,440 leaves (faest-rs `Tau256Small`).
+    pub(crate) const FAEST_256S: Self = Self {
+        name: "faest-v2-256s",
+        tau: 22,
+        k: 12,
+        tau1: 8,
+        t_open: 245,
+        w_grind: 6,
+    };
+
+    /// The VOLE parameters of FAEST-256f v2: $`\tau = 32`$ instances, 24 of 8 bits and 8 of 7
+    /// bits, `w_grind = 8`, `T_open = 246`, 7,168 leaves (faest-rs `Tau256Fast`).
+    pub(crate) const FAEST_256F: Self = Self {
+        name: "faest-v2-256f",
+        tau: 32,
+        k: 8,
+        tau1: 24,
+        t_open: 246,
+        w_grind: 8,
+    };
 }
 
 /// The parameters of the VOLE commitment of a proof at the level `L`: [`Profile::SMALL`] for

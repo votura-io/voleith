@@ -188,6 +188,8 @@ pub(crate) fn blocks<K: WideKey, const N: usize, const B: usize>(
 }
 
 /// The stream of `key` from the counter block `block` into `out`, as the parent module's `stream`.
+// for the tests now, and for the PRG's streams of the levels 192 and 256 with their proofs
+#[allow(dead_code)]
 pub(crate) fn stream<K: WideKey>(backend: Backend, key: &K, block: &Block, out: &mut [u8]) {
     if backend == Backend::Crate {
         let c = key.soft();
