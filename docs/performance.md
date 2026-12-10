@@ -1,7 +1,8 @@
 # Performance
 
-All numbers are for voleith 0.3.0, with one thread but in the section on threads. Times are given
-as small / fast, for `Profile::<L128>::SMALL` and `Profile::<L128>::FAST`.
+All numbers are for voleith 0.3.0 at λ = 128, with one thread but in the section on threads, but
+those of the levels λ = 192 and 256 and of 0.3.1 against 0.3.0, which are for 0.3.1. Times are
+given as small / fast, for `Profile::<L>::SMALL` and `Profile::<L>::FAST`.
 
 ## Proof sizes
 
@@ -43,6 +44,54 @@ Against 0.2.2 in the same runs:
   degree 16 under the fast profile take 1.02 times the time, as they did before the buffers below
   were kept: the passes over the constraints take a few percent more there (the building blocks
   below).
+
+voleith 0.3.1 against 0.3.0 at λ = 128, the same harness built against both, 12 runs alternated,
+2026-12-10: on the EPYC (one idle core, load average 100 on the others), proofs and verifications
+take 0.997 to 1.013 times the time, most of them 1.004 to 1.009, and the VOLE commitment under the
+small profile 1.012 times; on the M4 (load average 3), 0.988 to 1.016 times. `VOLEHash` took 1.04
+times the time on the M4 and 0.995 on the EPYC: its code at λ = 128 is that of 0.3.0, inlined into
+the harness's own loop, so that we take it for the placement of code, unverified, as is the
+verifier's pass over the constraints, 1.06 times on the M4 (faster in 6 runs of 12) and 1.006 on the
+EPYC.
+
+## The levels λ = 192 and 256
+
+voleith 0.3.1, the statements of the tables above with the UOV parameters of the level (uov-III at
+192, uov-V at 256), one thread, the median of 6 runs, 2026-12-10. The sizes of the proofs:
+
+| statement | 192 | 256 |
+|---|---|---|
+| SHAKE256 preimage, degree 2 | 80,124 / 118,244 B | 113,536 / 161,588 B |
+| SHAKE256 preimage, degree 16 | 24,700 / 35,108 B | 39,792 / 54,324 B |
+| UOV signature on a secret message, degree 16 | 27,916 / 39,932 B | 45,666 / 62,868 B |
+
+**Apple M4**, the desktop in use (load average 3):
+
+| statement | 192: prove | 192: verify | 256: prove | 256: verify |
+|---|---|---|---|---|
+| SHAKE256 preimage, degree 2 | 25.3 / 5.36 ms | 23.6 / 4.30 ms | 43.5 / 9.09 ms | 41.6 / 7.08 ms |
+| SHAKE256 preimage, degree 16 | 16.5 / 6.64 ms | 9.61 / 1.70 ms | 29.4 / 12.7 ms | 19.5 / 3.15 ms |
+| UOV signature on a secret message, degree 16 | 22.2 / 11.6 ms | 13.0 / 4.30 ms | 42.5 / 24.5 ms | 26.7 / 8.93 ms |
+
+**AMD EPYC**, one idle core of the shared machine (load average 100 on the others):
+
+| statement | 192: prove | 192: verify | 256: prove | 256: verify |
+|---|---|---|---|---|
+| SHAKE256 preimage, degree 2 | 59.1 / 15.5 ms | 53.2 / 11.1 ms | 98.9 / 23.2 ms | 92.9 / 17.0 ms |
+| SHAKE256 preimage, degree 16 | 46.5 / 26.4 ms | 21.1 / 4.40 ms | 73.1 / 38.8 ms | 41.9 / 7.37 ms |
+| UOV signature on a secret message, degree 16 | 63.0 / 40.7 ms | 29.4 / 10.7 ms | 113 / 75.3 ms | 60.4 / 22.5 ms |
+
+The vector commitments have 1.8 and 2.7 times the leaves of λ = 128 under the small profile and 1.7
+and 2.3 times under the fast one, each leaf's PRG gives 1.5 and 2 times the blocks of AES, of 12
+and 14 rounds, and a product in GF(2¹⁹²) or GF(2²⁵⁶) takes 6 or 9 carry-less products of 64 bits,
+against 3 by Karatsuba in GF(2¹²⁸). Those products run one at a time, each detecting the
+instructions, without the batched kernels of GF(2¹²⁸) and without passes compiled with the
+instructions. On the M4, whose target has PMULL, they inline all the same. On x86-64, whose
+default target does not have PCLMULQDQ, each one is a call: the EPYC takes 2.5 to 4.0 times the
+M4's time for the statements of degree 16 at 192 and 256, against 2.0 to 2.4 times at 128. Passes
+of the larger fields compiled with the instructions, as those of GF(2¹²⁸), would close part of
+that gap, and a build with them enabled (below) lets them inline, which this page has not measured
+at these levels.
 
 ### Memory and the allocator
 
