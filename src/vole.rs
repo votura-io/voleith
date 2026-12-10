@@ -16,14 +16,14 @@ use side_channel_toolkit::wipe::Scratch;
 use side_channel_toolkit::wipe::Secret;
 
 use crate::{
-    aes::{Backend, Ciphers},
-    bavc::{self, Commitment, Decommitment, LeafCommitment, Seed},
+    bavc::{self, Commitment, Decommitment},
     field::Gf128,
     keep::Buf,
     level::L128,
+    level::{Bytes, Expansion, Level},
     par,
     prg::{Iv, first_block},
-    profile::{LAMBDA, LAMBDA_BYTES, Profile},
+    profile::Profile,
 };
 
 /// The tweak offset of the VOLE expansion.
@@ -31,12 +31,14 @@ const TWEAK_OFFSET: u32 = 1 << 31;
 
 /// Leaves whose key schedules are made together. It divides the leaves of every instance, and
 /// it is even, for the pairs of leaves.
-const LEAVES: usize = 8;
+use crate::level::LEAVES;
 
 /// $`\lambda`$ rows of $`\hat\ell / 8`$ bytes, in a buffer that the process keeps (`keep`): the
 /// prover's, secret, wiped when it goes back, the verifier's not.
 pub struct Rows {
     lhat_bytes: usize,
+    /// The rows: $`\lambda`$.
+    rows: usize,
     /// The rows one after the other, then [`SLACK`] zero bytes.
     data: Buf<u8>,
 }
@@ -47,12 +49,18 @@ pub struct Rows {
 const SLACK: usize = 32;
 
 impl Rows {
-    /// Zero rows, secret ones if `secret`.
-    fn zero(lhat_bytes: usize, secret: bool) -> Self {
+    /// `rows` zero rows, secret ones if `secret`.
+    fn zero(lhat_bytes: usize, rows: usize, secret: bool) -> Self {
         Self {
             lhat_bytes,
-            data: Buf::zeroed(LAMBDA * lhat_bytes + SLACK, secret),
+            rows,
+            data: Buf::zeroed(rows * lhat_bytes + SLACK, secret),
         }
+    }
+
+    /// The number of rows, $`\lambda`$.
+    pub fn rows(&self) -> usize {
+        self.rows
     }
 
     /// Row `b`.
@@ -84,17 +92,16 @@ fn xor_into(acc: &mut [u8], x: &[u8]) {
 /// lies beside the hashing of the leaf commitments rather than above it, which kept the prover's
 /// deepest stack below that of 0.2.0 once H1 hashed four instances at once.
 #[inline(never)]
-fn convert_to_vole<'a>(
-    profile: &Profile<L128>,
+fn convert_to_vole<'a, L: Level>(
+    profile: &Profile<L>,
     round: usize,
-    mut seeds: impl Iterator<Item = Option<&'a Seed>>,
+    mut seeds: impl Iterator<Item = Option<&'a L::Seed>>,
     iv: &Iv,
     rows: &mut [u8],
     lhat_bytes: usize,
     u: Option<&mut [u8]>,
 ) {
     let block = first_block(iv, round as u32 + TWEAK_OFFSET);
-    let backend = Backend::detect();
     let n = profile.leaves_of(round);
     let depth = profile.depth(round);
     let l = lhat_bytes;
@@ -108,14 +115,14 @@ fn convert_to_vole<'a>(
     let mut slots = Buf::<u8>::zeroed(depth.max(1) * l, u.is_some());
     let mut right = Scratch::zeroed(l);
     let mut top = 0;
-    let mut batch: [Option<&Seed>; LEAVES] = [None; LEAVES];
+    let mut batch: [Option<&L::Seed>; LEAVES] = [None; LEAVES];
     // the schedules of the leaves at hand, replaced in place and wiped on return
-    let mut ciphers = Ciphers::<LEAVES>::new(backend, &[[0; 16]; LEAVES]);
+    let mut ciphers = L::Expansion::new(&[L::Seed::ZERO; LEAVES]);
     for i in 0..n / 2 {
         if (2 * i).is_multiple_of(LEAVES) {
             // the next leaves' schedules, a missing seed's from a zero key, unused
             batch = core::array::from_fn(|_| seeds.next().expect("N_i seeds"));
-            ciphers.rekey(&batch.map(|sd| sd.copied().unwrap_or_default()));
+            ciphers.rekey(&batch.map(|sd| sd.copied().unwrap_or(L::Seed::ZERO)));
         }
         let expand = |k: usize, out: &mut [u8]| match batch[k] {
             Some(_) => ciphers.ctr(k, &block, out),
@@ -148,11 +155,11 @@ fn convert_to_vole<'a>(
 }
 
 /// The prover's VOLE commitment (`VOLECommit`).
-pub struct VoleCommitment {
+pub struct VoleCommitment<L: Level = L128> {
     /// The commitment of the vector commitment.
-    pub com: [u8; 2 * LAMBDA_BYTES],
+    pub com: L::Com,
     /// What the opening needs.
-    pub decom: Decommitment,
+    pub decom: Decommitment<L>,
     /// $`u = u_0`$, $`\hat\ell`$ bits, which mask the witness: wiped on drop.
     pub u: Secret<Vec<u8>>,
     /// The rows of $`V`$.
@@ -163,10 +170,15 @@ pub struct VoleCommitment {
 }
 
 /// $`\mathrm{VOLECommit}(r, \mathit{iv}, \hat\ell)`$.
-pub fn commit(profile: &Profile<L128>, r: &Seed, iv: &Iv, lhat_bytes: usize) -> VoleCommitment {
+pub fn commit<L: Level>(
+    profile: &Profile<L>,
+    r: &L::Seed,
+    iv: &Iv,
+    lhat_bytes: usize,
+) -> VoleCommitment<L> {
     let Commitment { com, decom, seeds } = bavc::commit(profile, r, iv);
     let (l, tau, tau1) = (lhat_bytes, profile.tau(), profile.tau1());
-    let mut v = Rows::zero(l, true);
+    let mut v = Rows::zero(l, L::LAMBDA, true);
     // every `u_i` in place: as secret as `u`, since `u_i ⊕ c_i = u`, and wiped when it goes back
     let mut us = Buf::<u8>::zeroed(tau * l, true);
     {
@@ -182,7 +194,7 @@ pub fn commit(profile: &Profile<L128>, r: &Seed, iv: &Iv, lhat_bytes: usize) -> 
             par::for_each_chunk2(par::Data::Secret, rows, depth * l, us, l, |k, rows, u| {
                 let start = profile.leaf_offset(first + k);
                 let seeds_i = seeds[start..start + n].iter().map(Some);
-                convert_to_vole(profile, first + k, seeds_i, iv, rows, l, Some(u));
+                convert_to_vole::<L>(profile, first + k, seeds_i, iv, rows, l, Some(u));
             });
         };
         par::join(
@@ -213,18 +225,18 @@ pub fn commit(profile: &Profile<L128>, r: &Seed, iv: &Iv, lhat_bytes: usize) -> 
 
 /// $`\mathrm{VOLEReconstruct}(\mathit{chall}_3, \mathit{decom}_I, c, \mathit{iv}, \hat\ell)`$:
 /// the commitment and the rows of $`Q`$. `None` for a malformed opening.
-pub fn reconstruct(
-    profile: &Profile<L128>,
+pub fn reconstruct<L: Level>(
+    profile: &Profile<L>,
     i_delta: &[usize],
-    coms: &[LeafCommitment],
-    nodes: &[Seed],
+    coms: &[L::LeafCom],
+    nodes: &[L::Seed],
     c: &[u8],
     iv: &Iv,
     lhat_bytes: usize,
-) -> Option<([u8; 2 * LAMBDA_BYTES], Rows)> {
+) -> Option<(L::Com, Rows)> {
     let (com, seeds) = bavc::reconstruct(profile, coms, nodes, i_delta, iv)?;
     let (l, tau, tau1) = (lhat_bytes, profile.tau(), profile.tau1());
-    let mut q = Rows::zero(l, false);
+    let mut q = Rows::zero(l, L::LAMBDA, false);
     {
         // the rows of the instances of k bits, then those of k - 1 bits
         let rows = q.rows_mut(0, profile.bit_offset(tau));
@@ -249,7 +261,7 @@ pub fn reconstruct(
                         Some(&seeds_i[if j < delta_i { j } else { j - 1 }])
                     }
                 });
-                convert_to_vole(profile, i, ordered, iv, rows, l, None);
+                convert_to_vole::<L>(profile, i, ordered, iv, rows, l, None);
                 if i != 0 {
                     let ci = &c[(i - 1) * l..i * l];
                     for (b, row) in rows.chunks_mut(l).enumerate() {
@@ -286,6 +298,8 @@ pub fn transpose(rows: &Rows, start: usize, count: usize) -> Buf<Gf128> {
 #[inline(never)]
 pub(crate) fn transpose_as(kind: par::Data, rows: &Rows, start: usize, count: usize) -> Buf<Gf128> {
     assert!(start.is_multiple_of(8) && start / 8 + count.div_ceil(8) <= rows.lhat_bytes);
+    // the rows of λ = 128 (the other levels' come with their proofs)
+    assert_eq!(rows.rows, 128, "128 rows");
     // whole groups, the last one's positions beyond `count` dropped (from the length: the buffer
     // goes back whole, wiped if the rows are the prover's), in a buffer that the process keeps
     let mut out = Buf::zeroed(
@@ -474,6 +488,7 @@ mod tests {
     use rand::{RngExt, SeedableRng, rngs::StdRng};
 
     use super::*;
+    use crate::profile::LAMBDA;
 
     #[test]
     fn transpose_reads_the_columns() {
@@ -481,7 +496,7 @@ mod tests {
         // rows shorter than a group, a group and a part, several groups, and the length of a row
         // of a proof of degree 16
         for lhat_bytes in [7, 33, 100, 1098] {
-            let mut rows = Rows::zero(lhat_bytes, false);
+            let mut rows = Rows::zero(lhat_bytes, LAMBDA, false);
             rng.fill(&mut rows.data[..LAMBDA * lhat_bytes]);
             let all = transpose(&rows, 0, 8 * lhat_bytes);
             for (c, value) in all.iter().enumerate() {

@@ -44,14 +44,6 @@ fn hash_array(data: &[u8]) -> Vec<u8> {
     out
 }
 
-fn profile_of(mode: &str) -> Profile<L128> {
-    match mode {
-        "s" => Profile::<L128>::SMALL,
-        "f" => Profile::<L128>::FAST,
-        other => panic!("mode {other}"),
-    }
-}
-
 /// The products of one level's entry of `LargeFieldMul.json`, in the field `F`.
 fn products_of<F: Copy + PartialEq + core::fmt::Debug + core::ops::Mul<Output = F>>(
     lambda: u64,
@@ -343,37 +335,63 @@ fn batch_vector_commitment() {
 
 /// faest-rs `vole::test::vole_test` at λ = 128 with the witness length of FAEST-128 v2
 /// (`ℓ = 1280`, `ℓ̂ = ℓ + 3λ + B` = 210 bytes) and a zero IV.
-#[test]
-fn vole_commit_and_reconstruct() {
-    let r: [u8; 16] = core::array::from_fn(|i| i as u8);
+/// `VOLECommit` and `VOLEReconstruct` of one level's entries of `vole.json`: faest-rs's root seed,
+/// a zero IV, and rows of the length that FAEST's AES witness of the level gives,
+/// $`\hat\ell = \ell + 3\lambda + B`$ bits with `l_bytes` the bytes of $`\ell`$.
+fn vole_of<L: Level>(lambda: u64, l_bytes: usize) -> usize {
+    let r = bytes_of::<L::Seed>(&(0..(L::LAMBDA / 8) as u8).collect::<Vec<u8>>());
     let iv = [0u8; 16];
-    let lhat_bytes = 160 + 3 * 16 + 2;
+    let lhat_bytes = l_bytes + 3 * L::LAMBDA / 8 + 2;
     let mut n = 0;
     for entry in data("vole.json").as_array().unwrap() {
-        if entry["lambda"] != 128 {
+        if entry["lambda"] != lambda {
             continue;
         }
-        let profile = profile_of(entry["mode"].as_str().unwrap());
+        let profile = match entry["mode"].as_str().unwrap() {
+            "s" => Profile::<L>::SMALL,
+            "f" => Profile::<L>::FAST,
+            other => panic!("mode {other}"),
+        };
         let vc = vole::commit(&profile, &r, &iv, lhat_bytes);
-        assert_eq!(vc.com.to_vec(), bytes(&entry["h"]), "{}", profile.name());
-        assert_eq!(hash_array(&vc.c), bytes(&entry["hashedC"]));
-        assert_eq!(hash_array(&vc.u), bytes(&entry["hashedU"]));
-        let v: Vec<u8> = (0..128).flat_map(|b| vc.v.row(b).to_vec()).collect();
-        assert_eq!(hash_array(&v), bytes(&entry["hashedV"]));
+        assert_eq!(vc.com.as_bytes(), bytes(&entry["h"]), "{}", profile.name());
+        assert_eq!(
+            hash_array(&vc.c),
+            bytes(&entry["hashedC"]),
+            "{}",
+            profile.name()
+        );
+        assert_eq!(
+            hash_array(&vc.u),
+            bytes(&entry["hashedU"]),
+            "{}",
+            profile.name()
+        );
+        let v: Vec<u8> = (0..L::LAMBDA).flat_map(|b| vc.v.row(b).to_vec()).collect();
+        assert_eq!(
+            hash_array(&v),
+            bytes(&entry["hashedV"]),
+            "{}",
+            profile.name()
+        );
 
-        let chall: [u8; 16] = bytes(&entry["chall"]).try_into().unwrap();
+        let chall = bytes(&entry["chall"]);
         let i_delta = profile.decode_challenge(&chall);
         let opening = bavc::open(&profile, &vc.decom, &i_delta).expect("within T_open");
-        let coms: Vec<[u8; 48]> = opening.coms.iter().map(|c| **c).collect();
-        let mut nodes: Vec<[u8; 16]> = opening.nodes.iter().map(|n| **n).collect();
-        nodes.resize(profile.t_open(), [0; 16]);
+        let coms: Vec<L::LeafCom> = opening.coms.iter().map(|c| **c).collect();
+        let mut nodes: Vec<L::Seed> = opening.nodes.iter().map(|n| **n).collect();
+        nodes.resize(profile.t_open(), L::Seed::ZERO);
         let (com, q) = vole::reconstruct(&profile, &i_delta, &coms, &nodes, &vc.c, &iv, lhat_bytes)
             .expect("reconstruct");
         assert_eq!(com, vc.com);
-        let q_rows: Vec<u8> = (0..128).flat_map(|b| q.row(b).to_vec()).collect();
-        assert_eq!(hash_array(&q_rows), bytes(&entry["hashedQ"]));
+        let q_rows: Vec<u8> = (0..L::LAMBDA).flat_map(|b| q.row(b).to_vec()).collect();
+        assert_eq!(
+            hash_array(&q_rows),
+            bytes(&entry["hashedQ"]),
+            "{}",
+            profile.name()
+        );
         // and the VOLE relation holds row by row: Q_b = V_b ⊕ Δ_b u
-        for b in 0..128 {
+        for b in 0..L::LAMBDA {
             let delta_b = (chall[b / 8] >> (b % 8)) & 1;
             let expected: Vec<u8> =
                 vc.v.row(b)
@@ -385,5 +403,13 @@ fn vole_commit_and_reconstruct() {
         }
         n += 1;
     }
-    assert_eq!(n, 2);
+    n
+}
+
+#[test]
+fn vole_commit_and_reconstruct() {
+    // faest-rs `OWF128`, `OWF192` and `OWF256`: the bytes of the AES witness, `LBytes`
+    assert_eq!(vole_of::<L128>(128, 160), 2);
+    assert_eq!(vole_of::<L192>(192, 312), 2);
+    assert_eq!(vole_of::<L256>(256, 388), 2);
 }
