@@ -232,10 +232,12 @@ How the wiping is checked:
   pointers to jobs in them: the test makes fewer than 63 entries in all, about 35, so that no such
   block falls in a watch.
 * `examples/stack_depth.rs` measures the stack that a proof uses at each level. At λ = 128, at most
-  11,864 bytes on x86-64 Linux (an AMD EPYC) and 9,000 on AArch64 macOS (an Apple M4) for 0.3.1 on
+  11,848 bytes on x86-64 Linux (an AMD EPYC) and 8,984 on AArch64 macOS (an Apple M4) for 0.3.1 on
   2026-12-10, against 10,152, 8,776 on AArch64 Linux and 8,328 for 0.3.0 (CI, 2026-12-09): the code
-  over the levels made the frames of 128 deeper by up to 1.7 KB, which this page has not traced. At
-  192 and 256, at most 13,800 and 16,480 bytes on the EPYC and 15,128 and 17,864 on the M4. With the
+  over the levels made the frames of 128 deeper by up to 1.7 KB, spread over its parts (on the M4,
+  the commitments over the level added 464 bytes, the evaluators, the sponge and AES 160 more, the
+  proof 48, and the rest took 16 off). At 192 and 256, at most 13,800 and 16,472 bytes on the EPYC
+  and 15,112 and 17,848 on the M4. With the
   feature `parallel` the proof runs as a task on a thread of the pool, and the calling thread uses
   at most 3,960 bytes (an Apple M4, 0.3.0). It also checks that nothing is left in the bytes that
   `prove` overwrites. CI runs it on x86-64 and arm64 Linux and on macOS. It does not measure the
