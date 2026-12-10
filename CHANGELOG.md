@@ -49,10 +49,10 @@ proves at every level as it is. Proofs at λ = 128 are those of 0.3.0 byte for b
 At λ = 128, against 0.3.0 in 12 rounds alternated on the same machines (`docs/performance.md`):
 proofs and verifications take 0.997 to 1.013 times the time on an AMD EPYC (Zen 3), most of them
 0.5 % to 1 % more, and 0.988 to 1.016 times on an Apple M4. At 192 and 256, on the M4, the SHAKE256
-preimage of degree 16 proves in 16.5 / 6.6 ms and 29.4 / 12.7 ms (small / fast), against
-5.9 / 2.7 ms at 128. On x86-64 the products of GF(2¹⁹²) and GF(2²⁵⁶) are calls, without the passes
-compiled with the instructions that GF(2¹²⁸) has: the EPYC takes 2.5 to 4.0 times the M4's time
-for the statements of degree 16 at 192 and 256, against 2.0 to 2.4 times at 128.
+preimage of degree 16 proves in 16.1 / 6.4 ms and 28.5 / 12.2 ms (small / fast), against
+5.6 / 2.6 ms at 128 in the same runs. The products of GF(2¹⁹²) and GF(2²⁵⁶) run in passes compiled
+with the instructions, as those of GF(2¹²⁸), but one at a time, without its batched kernels: the
+EPYC takes 2.2 to 3.0 times the M4's time at 192 and 256, against 1.9 to 2.4 times at 128.
 
 ## [0.3.0] - 2026-12-10
 

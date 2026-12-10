@@ -47,7 +47,7 @@ use voleith::{
 #[cfg(not(voleith_portable))]
 use voleith::{
     L192, L256, Level,
-    field::{PlainProducts, Products},
+    field::{Products, WithProducts},
     prg::{stream_192, stream_256},
 };
 #[cfg(not(voleith_portable))]
@@ -314,11 +314,11 @@ pub extern "C" fn voleith_probe_fold_failure_256(values: &[Gf256; 8], out: &mut 
     *out = leading;
 }
 
-/// `ZKHash`'s absorption of eight secret values of GF(2¹⁹²) with the plain products of the
-/// larger fields (`field::PlainProducts`). Not with the portable products, for the reason of
-/// `voleith_probe_zk_absorb`: the product is then a call, after which the loop reloads the slices
-/// of powers and their lengths from stack slots that the checker takes for secret (Apple M4,
-/// 2026-12-10). Memcheck checks that build.
+/// `ZKHash`'s absorption of eight secret values of GF(2¹⁹²) with the products that the passes of
+/// a proof use (`Field::with_products`), one product at a time. Not with the portable products,
+/// for the reason of `voleith_probe_zk_absorb`: the product is then a call, after which the loop
+/// reloads the slices of powers and their lengths from stack slots that the checker takes for
+/// secret (Apple M4, 2026-12-10). Memcheck checks that build.
 #[cfg(not(voleith_portable))]
 #[unsafe(no_mangle)]
 pub extern "C" fn voleith_probe_zk_absorb_192(
@@ -328,7 +328,23 @@ pub extern "C" fn voleith_probe_zk_absorb_192(
     t: &[Gf192; 9],
     out: &mut [Gf192; 2],
 ) {
-    *out = Products::<Gf192>::zk_absorb(PlainProducts, *h, xs, [s, t]);
+    struct Absorb<'a> {
+        h: [Gf192; 2],
+        xs: &'a [Gf192],
+        pows: [&'a [Gf192]; 2],
+    }
+    impl WithProducts<Gf192> for Absorb<'_> {
+        type Output = [Gf192; 2];
+        #[inline(always)]
+        fn run<P: Products<Gf192>>(self, p: P) -> [Gf192; 2] {
+            p.zk_absorb(self.h, self.xs, self.pows)
+        }
+    }
+    *out = <Gf192 as Field>::with_products(Absorb {
+        h: *h,
+        xs,
+        pows: [s, t],
+    });
 }
 
 /// `VOLEHash` over GF(2²⁵⁶) of a row of a proof with 8,616 committed bits, for `u` a secret.

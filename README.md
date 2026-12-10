@@ -100,7 +100,7 @@ and `Profile::<L>::FAST` for faster ones. A statement proves at every level as i
 | SHAKE256 preimage, degree 2 | 53.6 / 77.3 kB | 11.0 / 2.46 ms | 10.3 / 1.89 ms |
 
 At the 192- and 256-bit levels, proofs are 1.5 to 1.8 and 2.1 to 2.9 times larger, and on the
-M4 take 2.2 to 3.3 and 3.8 to 7.0 times as long to prove.
+M4 take 2.1 to 3.2 and 3.7 to 6.6 times as long to prove.
 
 With the feature `parallel` and 4 threads, `prove` proves the first two in 2.59 / 1.29 ms and
 3.11 / 1.76 ms on the desktop in use, whose runs vary by about 10 %. A proof keeps its large

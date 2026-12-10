@@ -108,9 +108,10 @@ many constraints into one, derives it from the challenge `chall2` in `Statement:
 Products in GF(2¹²⁸) use PMULL on AArch64 and PCLMULQDQ on x86-64, with VPCLMULQDQ for four
 products at once where the processor has it. Other processors get a portable carry-less
 multiplication built from integer products. Products in GF(2¹⁹²) and GF(2²⁵⁶) use the same
-instructions on 64-bit limbs by Karatsuba (six and nine carry-less products of 64 bits), one product
-at a time, each detecting the instructions (`field::PlainProducts`): the batched kernels of four
-products, of `ZKHash` and of `VOLEHash` are those of GF(2¹²⁸) only. AES uses `AESE` and `AESMC`
+instructions on 64-bit limbs by Karatsuba (six and nine carry-less products of 64 bits), on the
+backend that a proof chooses once, with the passes over the constraints compiled with the
+instructions as for GF(2¹²⁸), one product at a time: the batched kernels of four products, of
+`ZKHash` and of `VOLEHash` are those of GF(2¹²⁸) only. AES uses `AESE` and `AESMC`
 on AArch64 and AES-NI on x86-64, with VAES for the expansion of the leaves at λ = 128, and the
 `aes` crate elsewhere.
 

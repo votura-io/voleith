@@ -189,9 +189,10 @@ pub trait Field:
     #[doc(hidden)]
     fn sum_poly(v: &[Self]) -> Self;
 
-    /// Runs `w` with the products of this field, their backend chosen once (`with_products`
-    /// for $`\mathrm{GF}(2^{128})`$, [`PlainProducts`] for the others). Hidden: not part of the
-    /// API.
+    /// Runs `w` with the products of this field, their backend chosen once: that of
+    /// `with_products` for $`\mathrm{GF}(2^{128})`$, whose passes are compiled with the
+    /// instructions, and for the larger fields the same backends with their products of
+    /// `field::large`, one at a time. Hidden: not part of the API.
     #[doc(hidden)]
     fn with_products<W: WithProducts<Self>>(w: W) -> W::Output;
 
