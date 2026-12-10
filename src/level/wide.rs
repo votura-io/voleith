@@ -74,7 +74,7 @@ macro_rules! wide_level {
             #[inline]
             fn transpose(secret: bool, rows: &Rows, start: usize, count: usize) -> Buf<$field> {
                 let kind = if secret {
-                    crate::par::Data::Secret
+                    crate::par::Data::SecretWide
                 } else {
                     crate::par::Data::Public
                 };

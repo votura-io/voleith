@@ -1,7 +1,7 @@
-//! The stack of a proof, for each statement of the tests under both profiles, and of
+//! The stack of a proof, for each statement of the tests under both profiles of every level, and of
 //! `Layout::write_witness`, against the bytes that they overwrite afterwards with the feature
-//! `zeroize`: 16 KiB below the caller's frame for `prove` (`src/proof.rs`) and 4 KiB for
-//! `write_witness` (`src/gadgets/keccak.rs`).
+//! `zeroize`: 16 KiB below the caller's frame for `prove` at λ = 128 and 32 KiB at 192 and 256
+//! (`src/proof.rs`), and 4 KiB for `write_witness` (`src/gadgets/keccak.rs`).
 //!
 //! ```text
 //! cargo run --release --no-default-features --example stack_depth   # the depth used
@@ -33,13 +33,15 @@ use common::{
 };
 use side_channel_toolkit::wipe::ENABLED as WIPES;
 use voleith::{
-    L128, Profile, Statement,
+    L128, L192, L256, Level, Profile, Statement,
     gadgets::keccak::{Layout, shake256_block},
     prove,
 };
 
-/// The bytes of stack that `prove` overwrites after a proof (`PROVER_STACK_WIPE`).
+/// The bytes of stack that `prove` overwrites after a proof at λ = 128 (`PROVER_STACK_WIPE`).
 const PROVE_WIPE: usize = 16 * 1024;
+/// At 192 and 256 (`WIDE_STACK_WIPE`).
+const WIDE_PROVE_WIPE: usize = 32 * 1024;
 /// The bytes of stack that `Layout::write_witness` overwrites (`WITNESS_STACK_WIPE`).
 const WITNESS_WIPE: usize = 4 * 1024;
 /// With the wipes on, the most that the frames of the call itself may hold: those of `prove` or
@@ -90,27 +92,36 @@ fn deepest(window: usize, work: impl FnOnce()) -> (usize, Option<usize>) {
 struct Largest {
     depth: usize,
     left_in_window: bool,
+    /// Whether a depth reached its wipe.
+    over: bool,
 }
 
 impl Largest {
-    fn add(&mut self, what: &str, (depth, within): (usize, Option<usize>)) {
+    /// The report of `what`, whose wipe is `wipe` bytes.
+    fn add(&mut self, what: &str, (depth, within): (usize, Option<usize>), wipe: usize) {
         match within {
             Some(d) if WIPES => println!("{what}: {depth} bytes, DATA LEFT {d} bytes deep"),
-            _ => println!("{what}: {depth} bytes"),
+            _ => println!("{what}: {depth} bytes of {wipe}"),
         }
         self.depth = self.depth.max(depth);
         self.left_in_window |= WIPES && within.is_some();
+        self.over |= depth >= wipe;
     }
 }
 
-/// The report for a proof of `st` under each profile, printed.
-fn proofs<S: Statement>(name: &str, st: &S, w: &[u8], largest: &mut Largest) {
-    for profile in Profile::<L128>::ALL {
+/// The report for a proof of `st` under each profile of the level `L`, printed.
+fn proofs<L: Level, S: Statement>(name: &str, st: &S, w: &[u8], largest: &mut Largest) {
+    let wipe = if L::LAMBDA == 128 {
+        PROVE_WIPE
+    } else {
+        WIDE_PROVE_WIPE
+    };
+    for profile in Profile::<L>::ALL {
         let mut rng = ShakeRng::new("stack depth");
-        let report = deepest(PROVE_WIPE, || {
+        let report = deepest(wipe, || {
             black_box(prove(&profile, st, w, b"", &mut rng).expect("a proof"));
         });
-        largest.add(&format!("prove, {name}, {}", profile.name()), report);
+        largest.add(&format!("prove, {name}, {}", profile.name()), report, wipe);
     }
 }
 
@@ -124,33 +135,10 @@ fn main() -> ExitCode {
         }
     );
     let mut largest = Largest::default();
-    for degree in [2, 3, 5, 16] {
-        let st = Products { degree, groups: 7 };
-        let w = st.witness(&mut ShakeRng::new("stack products"));
-        proofs(
-            &format!("products of degree {degree}"),
-            &st,
-            &w,
-            &mut largest,
-        );
-    }
-    let st = ByteProducts { n: 20 };
-    let w = st.witness(&mut ShakeRng::new("stack byte products"));
-    proofs("byte products", &st, &w, &mut largest);
+    statements::<L128>(&uov::Params::IP, &mut largest);
+    statements::<L192>(&uov::Params::III, &mut largest);
+    statements::<L256>(&uov::Params::V, &mut largest);
     let x = ShakeRng::new("stack preimage").bytes::<X_BYTES>();
-    for layout in [Layout::DEGREE_2, Layout::DEGREE_16] {
-        let (st, w) = Preimage::new(layout, &x);
-        let name = format!("shake256 preimage, degree {}", layout.degree());
-        proofs(&name, &st, &w, &mut largest);
-    }
-    let f = UovFixture::new("stack uov");
-    let (st, w) = UovEquation::new(&f);
-    proofs("uov equation", &st, &w, &mut largest);
-    for layout in [Layout::DEGREE_2, Layout::DEGREE_16] {
-        let (st, w) = UovCircuit::new(&f, layout);
-        let name = format!("uov circuit, degree {}", layout.degree());
-        proofs(&name, &st, &w, &mut largest);
-    }
     let mut witness_largest = Largest::default();
     for layout in [Layout::DEGREE_2, Layout::DEGREE_16] {
         let input = shake256_block(&x);
@@ -159,6 +147,7 @@ fn main() -> ExitCode {
         witness_largest.add(
             &format!("write_witness, degree {}", layout.degree()),
             report,
+            WITNESS_WIPE,
         );
     }
     let ok = if WIPES {
@@ -173,14 +162,41 @@ fn main() -> ExitCode {
         !largest.left_in_window && !witness_largest.left_in_window
     } else {
         println!(
-            "largest: prove {} of {PROVE_WIPE} bytes wiped, write_witness {} of {WITNESS_WIPE}",
+            "largest: prove {} bytes (wipes of {PROVE_WIPE} at 128, {WIDE_PROVE_WIPE} at 192 and \
+             256), write_witness {} of {WITNESS_WIPE}",
             largest.depth, witness_largest.depth
         );
-        largest.depth < PROVE_WIPE && witness_largest.depth < WITNESS_WIPE
+        !largest.over && !witness_largest.over
     };
     if ok {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+/// The reports for the statements of the tests at the level `L`, with the UOV parameters `uov`.
+fn statements<L: Level>(uov: &uov::Params, largest: &mut Largest) {
+    for degree in [2, 3, 5, 16] {
+        let st = Products { degree, groups: 7 };
+        let w = st.witness(&mut ShakeRng::new("stack products"));
+        proofs::<L, _>(&format!("products of degree {degree}"), &st, &w, largest);
+    }
+    let st = ByteProducts { n: 20 };
+    let w = st.witness(&mut ShakeRng::new("stack byte products"));
+    proofs::<L, _>("byte products", &st, &w, largest);
+    let x = ShakeRng::new("stack preimage").bytes::<X_BYTES>();
+    for layout in [Layout::DEGREE_2, Layout::DEGREE_16] {
+        let (st, w) = Preimage::new(layout, &x);
+        let name = format!("shake256 preimage, degree {}", layout.degree());
+        proofs::<L, _>(&name, &st, &w, largest);
+    }
+    let f = UovFixture::with_params("stack uov", uov);
+    let (st, w) = UovEquation::new(&f);
+    proofs::<L, _>("uov equation", &st, &w, largest);
+    for layout in [Layout::DEGREE_2, Layout::DEGREE_16] {
+        let (st, w) = UovCircuit::new(&f, layout);
+        let name = format!("uov circuit, degree {}", layout.degree());
+        proofs::<L, _>(&name, &st, &w, largest);
     }
 }

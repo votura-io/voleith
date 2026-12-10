@@ -160,7 +160,7 @@ fn construct_keys<L: Level>(profile: &Profile<L>, r: &L::Seed, iv: &Iv) -> Buf<L
     let mut keys = Buf::zeroed(2 * l - 1, true);
     keys[0] = *r;
     for level in levels(l) {
-        expand_level::<L>(par::Data::Secret, &mut keys, iv, level, &|_| true);
+        expand_level::<L>(par::Data::secret::<L>(), &mut keys, iv, level, &|_| true);
     }
     keys
 }
@@ -211,7 +211,7 @@ pub fn commit<L: Level>(profile: &Profile<L>, r: &L::Seed, iv: &Iv) -> Commitmen
             commit_run::<L>(profile, &keys, iv, &uhash, first, seeds, coms, hashes);
         };
         par::join(
-            par::Data::Secret,
+            par::Data::secret::<L>(),
             || run(0, seeds0, coms0, hashes0),
             || run(tau1, seeds1, coms1, hashes1),
         );
@@ -255,7 +255,7 @@ fn commit_run<L: Level>(
     }
     let n = profile.leaves_of(first);
     par::for_each_chunk3(
-        par::Data::Secret,
+        par::Data::secret::<L>(),
         seeds,
         4 * n,
         coms,
@@ -264,10 +264,17 @@ fn commit_run<L: Level>(
         4,
         |g, seeds, coms, hashes| {
             let first = first + 4 * g;
-            par::for_each_chunk2(par::Data::Secret, seeds, n, coms, n, |k, seeds, coms| {
-                let inst = first + k;
-                commit_leaves::<L>(profile, keys, iv, &uhash[inst], inst, seeds, coms);
-            });
+            par::for_each_chunk2(
+                par::Data::secret::<L>(),
+                seeds,
+                n,
+                coms,
+                n,
+                |k, seeds, coms| {
+                    let inst = first + k;
+                    commit_leaves::<L>(profile, keys, iv, &uhash[inst], inst, seeds, coms);
+                },
+            );
             let msgs: [&[u8]; 4] = core::array::from_fn(|k| {
                 as_bytes::<L::LeafCom>(&coms[n * k.min(hashes.len() - 1)..][..n])
             });

@@ -22,14 +22,39 @@
 #[cfg(feature = "parallel")]
 const TASK_STACK_WIPE: usize = crate::proof::PROVER_STACK_WIPE;
 
+/// The same at $`\lambda = 192`$ and $`256`$ (`proof::WIDE_STACK_WIPE`).
+#[cfg(feature = "parallel")]
+const WIDE_TASK_STACK_WIPE: usize = crate::proof::WIDE_STACK_WIPE;
+
 /// Whether a task works on secrets, the prover's, or on public data only, the verifier's: only the
 /// first overwrite the stack they used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Data {
-    /// The prover's data, derived from the witness or its randomness.
+    /// The prover's data, derived from the witness or its randomness, at $`\lambda = 128`$.
     Secret,
+    /// The prover's data at $`\lambda = 192`$ and $`256`$, whose frames go deeper: their tasks
+    /// overwrite more stack.
+    SecretWide,
     /// The verifier's data, all public.
     Public,
+}
+
+impl Data {
+    /// The prover's data at the level `L`.
+    #[inline(always)]
+    pub(crate) fn secret<L: crate::Level>() -> Self {
+        if L::LAMBDA == 128 {
+            Self::Secret
+        } else {
+            Self::SecretWide
+        }
+    }
+
+    /// Whether the data is the prover's.
+    #[inline(always)]
+    pub(crate) fn is_secret(self) -> bool {
+        self != Self::Public
+    }
 }
 
 /// Runs `f` below a frame that wipes the stack it used if `data` is secret, on whichever thread
@@ -38,8 +63,10 @@ pub(crate) enum Data {
 #[inline(always)]
 fn task<R>(data: Data, f: impl FnOnce() -> R) -> R {
     let r = below(f);
-    if data == Data::Secret {
-        side_channel_toolkit::wipe::wipe_stack_after::<TASK_STACK_WIPE>();
+    match data {
+        Data::Secret => side_channel_toolkit::wipe::wipe_stack_after::<TASK_STACK_WIPE>(),
+        Data::SecretWide => side_channel_toolkit::wipe::wipe_stack_after::<WIDE_TASK_STACK_WIPE>(),
+        Data::Public => {}
     }
     r
 }

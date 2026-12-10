@@ -169,6 +169,23 @@ pub struct VoleCommitment<L: Level = L128> {
     pub c: Buf<u8>,
 }
 
+/// [`commit`] as one task of the pool (`par::whole`), as `prove` makes it: for the tests, which call
+/// it from a thread outside the pool, so that its parts enter the pool from a thread of it rather
+/// than each from outside. Each entry from outside takes a slot of rayon's queue of injected jobs,
+/// whose blocks of 63 slots, freed once used, hold pointers to jobs, which the test of wiping would
+/// see. Hidden: not part of the API.
+#[doc(hidden)]
+pub fn commit_in_pool<L: Level>(
+    profile: &Profile<L>,
+    r: &L::Seed,
+    iv: &Iv,
+    lhat_bytes: usize,
+) -> VoleCommitment<L> {
+    par::whole(par::Data::secret::<L>(), || {
+        commit(profile, r, iv, lhat_bytes)
+    })
+}
+
 /// $`\mathrm{VOLECommit}(r, \mathit{iv}, \hat\ell)`$.
 pub fn commit<L: Level>(
     profile: &Profile<L>,
@@ -191,14 +208,21 @@ pub fn commit<L: Level>(
                 return;
             }
             let (depth, n) = (profile.depth(first), profile.leaves_of(first));
-            par::for_each_chunk2(par::Data::Secret, rows, depth * l, us, l, |k, rows, u| {
-                let start = profile.leaf_offset(first + k);
-                let seeds_i = seeds[start..start + n].iter().map(Some);
-                convert_to_vole::<L>(profile, first + k, seeds_i, iv, rows, l, Some(u));
-            });
+            par::for_each_chunk2(
+                par::Data::secret::<L>(),
+                rows,
+                depth * l,
+                us,
+                l,
+                |k, rows, u| {
+                    let start = profile.leaf_offset(first + k);
+                    let seeds_i = seeds[start..start + n].iter().map(Some);
+                    convert_to_vole::<L>(profile, first + k, seeds_i, iv, rows, l, Some(u));
+                },
+            );
         };
         par::join(
-            par::Data::Secret,
+            par::Data::secret::<L>(),
             || run(0, rows0, us0),
             || run(tau1, rows1, us1),
         );
@@ -302,10 +326,7 @@ pub(crate) fn transpose_as(kind: par::Data, rows: &Rows, start: usize, count: us
     assert_eq!(rows.rows, 128, "128 rows");
     // whole groups, the last one's positions beyond `count` dropped (from the length: the buffer
     // goes back whole, wiped if the rows are the prover's), in a buffer that the process keeps
-    let mut out = Buf::zeroed(
-        count.next_multiple_of(GROUP),
-        matches!(kind, par::Data::Secret),
-    );
+    let mut out = Buf::zeroed(count.next_multiple_of(GROUP), kind.is_secret());
     // the groups in tasks of TASK_GROUPS, each task's scratch zeroed once rather than in each
     // group (a call of `memset`)
     par::for_each_chunk(kind, &mut out, TASK_GROUPS * GROUP, |t, groups| {
@@ -337,10 +358,7 @@ pub(crate) fn transpose_wide<F: Wide<R>, const R: usize>(
     assert!(
         rows.data.len() >= (64 * R - 1) * rows.lhat_bytes + start / 8 + 32 * count.div_ceil(GROUP)
     );
-    let mut out = Buf::zeroed(
-        count.next_multiple_of(GROUP),
-        matches!(kind, par::Data::Secret),
-    );
+    let mut out = Buf::zeroed(count.next_multiple_of(GROUP), kind.is_secret());
     par::for_each_chunk(kind, &mut out, TASK_GROUPS * GROUP, |t, groups| {
         let mut m = [[0u64; 4]; 64];
         let mut limbs = [[0u64; R]; GROUP];
@@ -351,7 +369,7 @@ pub(crate) fn transpose_wide<F: Wide<R>, const R: usize>(
                 *o = F::from_limbs(*l);
             }
         }
-        if side_channel_toolkit::wipe::ENABLED && matches!(kind, par::Data::Secret) {
+        if side_channel_toolkit::wipe::ENABLED && kind.is_secret() {
             zeroize::Zeroize::zeroize(&mut limbs);
         }
     });

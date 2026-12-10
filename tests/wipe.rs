@@ -412,7 +412,12 @@ fn vole_commitment_at<L: Level>() {
         let lhat_bytes = 1_500;
         let mut commitment = None;
         let during = watch(|| {
-            commitment = Some(vole::commit(&profile, &seed, &[0x22; 16], lhat_bytes));
+            commitment = Some(vole::commit_in_pool(
+                &profile,
+                &seed,
+                &[0x22; 16],
+                lhat_bytes,
+            ));
         });
         let vc = commitment.expect("a commitment");
         if zeroize {
@@ -489,16 +494,24 @@ fn proofs_of<L: Level, S: Statement>(name: &str, st: &S, w: &[u8]) {
     }
 }
 
+/// Every statement at λ = 128, and at 192 and 256 those that run the kernels of the wider fields,
+/// AES and hashes: the products, the SHAKE256 preimage and the UOV circuit at the degree 16.
+///
+/// With the feature `parallel`, each proof enters rayon's pool once from this thread, which takes a
+/// slot of the pool's queue of injected jobs (`par::whole`). The queue frees each block of 63
+/// slots once they are used, with pointers to jobs in it, which a watch that it fell in would count
+/// as data: so this binary makes fewer than 63 entries in all, about 35.
 #[test]
 fn a_proof_frees_no_secret() {
     let _serial = serial();
-    proofs_at::<L128>(&uov::Params::IP);
-    proofs_at::<L192>(&uov::Params::III);
-    proofs_at::<L256>(&uov::Params::V);
+    proofs_at::<L128>(&uov::Params::IP, true);
+    proofs_at::<L192>(&uov::Params::III, false);
+    proofs_at::<L256>(&uov::Params::V, false);
 }
 
-/// [`a_proof_frees_no_secret`] at the level `L`, with the UOV parameters `uov`.
-fn proofs_at<L: Level>(uov: &uov::Params) {
+/// [`a_proof_frees_no_secret`] at the level `L`, with the UOV parameters `uov`: every statement if
+/// `all`, else those of degree 16.
+fn proofs_at<L: Level>(uov: &uov::Params, all: bool) {
     let st = Products {
         degree: 16,
         groups: 7,
@@ -519,18 +532,27 @@ fn proofs_at<L: Level>(uov: &uov::Params) {
         assert!(proof.is_ok(), "a proof");
     });
     proofs_of::<L, _>("products", &st, &w);
-    let st = ByteProducts { n: 20 };
-    let w = st.witness(&mut ShakeRng::new("wipe byte products"));
-    proofs_of::<L, _>("byte products", &st, &w);
+    let layouts: &[Layout] = if all {
+        &[Layout::DEGREE_2, Layout::DEGREE_16]
+    } else {
+        &[Layout::DEGREE_16]
+    };
+    if all {
+        let st = ByteProducts { n: 20 };
+        let w = st.witness(&mut ShakeRng::new("wipe byte products"));
+        proofs_of::<L, _>("byte products", &st, &w);
+    }
     let x = ShakeRng::new("wipe preimage").bytes::<X_BYTES>();
-    for layout in [Layout::DEGREE_2, Layout::DEGREE_16] {
+    for &layout in layouts {
         let (st, w) = Preimage::new(layout, &x);
         proofs_of::<L, _>("shake256 preimage", &st, &w);
     }
     let f = UovFixture::with_params("wipe uov", uov);
-    let (st, w) = UovEquation::new(&f);
-    proofs_of::<L, _>("uov equation", &st, &w);
-    for layout in [Layout::DEGREE_2, Layout::DEGREE_16] {
+    if all {
+        let (st, w) = UovEquation::new(&f);
+        proofs_of::<L, _>("uov equation", &st, &w);
+    }
+    for &layout in layouts {
         let (st, w) = UovCircuit::new(&f, layout);
         proofs_of::<L, _>("uov circuit", &st, &w);
     }

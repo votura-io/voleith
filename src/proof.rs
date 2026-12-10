@@ -578,14 +578,19 @@ impl<Lv: Level, S: Statement> TaskPasses<'_, Lv, S> {
         let full = d / 4;
         let (fours, ones) = z.split_at_mut(4 * full);
         crate::par::join(
-            crate::par::Data::Secret,
+            crate::par::Data::secret::<Lv>(),
             || {
-                crate::par::for_each_chunk(crate::par::Data::Secret, fours, 4, |pass, out| {
-                    passes.four::<P, FORMS>(p, at, pass, out);
-                });
+                crate::par::for_each_chunk(
+                    crate::par::Data::secret::<Lv>(),
+                    fours,
+                    4,
+                    |pass, out| {
+                        passes.four::<P, FORMS>(p, at, pass, out);
+                    },
+                );
             },
             || {
-                crate::par::for_each_chunk(crate::par::Data::Secret, ones, 1, |k, out| {
+                crate::par::for_each_chunk(crate::par::Data::secret::<Lv>(), ones, 1, |k, out| {
                     passes.one::<P, FORMS>(p, at, 4 * full + k, out);
                 });
             },
@@ -692,7 +697,7 @@ pub fn prove<L: Level, S: Statement, R: CryptoRng + ?Sized>(
 ) -> Result<Vec<u8>, Error> {
     let proof =
         prove_inner::<L, S, R, ProverPassesRun>(profile, statement, witness, ctx, rng, true);
-    side_channel_toolkit::wipe::wipe_stack_after::<PROVER_STACK_WIPE>();
+    wipe_stack_of::<L>();
     proof
 }
 
@@ -703,18 +708,33 @@ type ProverPassesRun = AsTasks;
 #[cfg(not(feature = "parallel"))]
 type ProverPassesRun = InOrder;
 
-/// The bytes of stack that [`prove`] overwrites after the proof: the round keys that the AES
-/// kernels of the tree and of the leaves made as they went, and the other copies of secrets that
-/// the prover's frames held (`side_channel_toolkit::wipe::wipe_stack`). 1.6 times what a proof of
-/// the statements of the tests uses in an optimized build: at most 10,152 bytes on x86-64 Linux,
-/// 8,776 on AArch64 Linux and 8,328 on AArch64 macOS, measured on 2026-12-09 for 0.3.0 by
-/// `examples/stack_depth.rs` in CI, which also checks that no byte with data is left in the wiped
-/// area after a proof. The code of a statement's constraints runs inside the proof and counts
-/// toward it. A larger wipe would only cost stack, which a thread that proves then needs. With the
-/// feature `parallel` the proof runs as a task on a thread of the pool, and each task, a proof or a
-/// part of one, overwrites as many bytes after it (`par`): the calling thread then uses at most
-/// 3,960 bytes (an Apple M4).
+/// The bytes of stack that [`prove`] overwrites after a proof at $`\lambda = 128`$: the round keys
+/// that the AES kernels of the tree and of the leaves made as they went, and the other copies of
+/// secrets that the prover's frames held (`side_channel_toolkit::wipe::wipe_stack`). A proof of the
+/// statements of the tests uses at most 11,864 bytes on x86-64 Linux (an AMD EPYC) and 9,000 on
+/// AArch64 macOS (an Apple M4), measured on 2026-12-10 for 0.3.1 by `examples/stack_depth.rs`, which
+/// in CI also checks that no byte with data is left in the wiped area after a proof: 1.38 and 1.82
+/// times less (0.3.0 used 10,152 and 8,328 bytes). The code of a statement's constraints runs inside
+/// the proof and counts toward it. A larger wipe would only cost stack, which a thread that proves
+/// then needs, and time in each task of the feature `parallel`. With that feature the proof runs as
+/// a task on a thread of the pool, and each task, a proof or a part of one, overwrites as many
+/// bytes after it (`par`): the calling thread then uses at most 3,960 bytes (an Apple M4, 0.3.0).
 pub(crate) const PROVER_STACK_WIPE: usize = 16 * 1024;
+
+/// [`PROVER_STACK_WIPE`] at $`\lambda = 192`$ and $`256`$, whose elements and AES states are wider:
+/// a proof of the statements of the tests uses at most 13,800 and 16,480 bytes on x86-64 Linux and
+/// 15,128 and 17,864 on AArch64 macOS, measured as above: at least 1.83 times less.
+pub(crate) const WIDE_STACK_WIPE: usize = 32 * 1024;
+
+/// The stack wipe after a proof at the level `L`.
+#[inline(always)]
+fn wipe_stack_of<L: Level>() {
+    if L::LAMBDA == 128 {
+        side_channel_toolkit::wipe::wipe_stack_after::<PROVER_STACK_WIPE>();
+    } else {
+        side_channel_toolkit::wipe::wipe_stack_after::<WIDE_STACK_WIPE>();
+    }
+}
 
 /// [`prove`] without the checks of the witness: a cheating prover, for the tests that a proof of
 /// a false statement is rejected. Never use it otherwise.
@@ -728,7 +748,7 @@ pub fn prove_unchecked<L: Level, S: Statement, R: CryptoRng + ?Sized>(
 ) -> Result<Vec<u8>, Error> {
     let proof =
         prove_inner::<L, S, R, ProverPassesRun>(profile, statement, witness, ctx, rng, false);
-    side_channel_toolkit::wipe::wipe_stack_after::<PROVER_STACK_WIPE>();
+    wipe_stack_of::<L>();
     proof
 }
 
@@ -754,7 +774,7 @@ fn prove_inner<L: Level, S: Statement, R: CryptoRng + ?Sized, T: Passes<L, S>>(
     // the pool from a thread of the pool (`par::whole`)
     let mut rho = Secret::new([0u8; 32]);
     rng.fill_bytes(rho.as_mut());
-    par::whole(par::Data::Secret, || {
+    par::whole(par::Data::secret::<L>(), || {
         prove_body::<L, S, T>(profile, statement, witness, ctx, &shape, &rho, check)
     })
 }
@@ -818,7 +838,7 @@ fn prove_body<L: Level, S: Statement, T: Passes<L, S>>(
         }
     };
     let kernels = if par::PARALLEL {
-        par::beside(par::Data::Secret, commit, plain)
+        par::beside(par::Data::secret::<L>(), commit, plain)
     } else {
         plain().inspect(|_| commit())
     }?;
@@ -834,7 +854,7 @@ fn prove_body<L: Level, S: Statement, T: Passes<L, S>>(
     // in a buffer that the process keeps, wiped when it goes back
     let mut columns = None;
     let (u_tilde, d_masked, chall2, prepared) = par::beside(
-        par::Data::Secret,
+        par::Data::secret::<L>(),
         || columns = Some(L::transpose(true, &vc.v, 0, ell + (d - 1) * L::LAMBDA)),
         || {
             let mut chall1 = [0u8; MAX_CHALL1_BYTES];
@@ -1012,7 +1032,7 @@ fn prover_chall2<L: Level>(
     // the hashes of the rows of V, then ũ: secret, in a buffer that the process keeps, wiped when
     // it goes back
     let mut hashes = Buf::<u8>::zeroed((L::LAMBDA + 1) * hb, true);
-    vole_hashes::<L>(par::Data::Secret, chall1, v, Some(u), &mut hashes);
+    vole_hashes::<L>(par::Data::secret::<L>(), chall1, v, Some(u), &mut hashes);
     let mut u_tilde = [0u8; MAX_LAMBDA_BYTES + B_BITS / 8];
     u_tilde[..hb].copy_from_slice(&hashes[L::LAMBDA * hb..]);
     let mut h = XofHasher::<L::Xof>::new(Oracle::H2_2);
