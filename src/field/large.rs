@@ -360,6 +360,11 @@ macro_rules! large_field {
                 w.run(super::PlainProducts)
             }
 
+            #[inline]
+            fn sum_poly(v: &[Self]) -> Self {
+                <$name>::sum_poly(v)
+            }
+
             #[inline(always)]
             fn masked(self, mask: u128) -> Self {
                 Self(self.0.map(|l| l & mask as u64))

@@ -33,9 +33,10 @@ use side_channel_toolkit::{ct::Mask, wipe::SecretVec};
 
 use crate::{
     field::{Field, Gf128, Products},
+    level::Bytes,
     level::Level,
     sealed::Sealed,
-    uhash::{ZK_HASH_SEED_BYTES, ZkHasher},
+    uhash::ZkHasher,
 };
 
 /// A field element per evaluation point: what a [`Val`] holds, one per point at which an
@@ -585,59 +586,47 @@ pub struct Challenge<L: Level>(L::ChallengeBytes);
 impl<L: Level> Challenge<L> {
     /// The challenge of `bytes`, if they have the length of a challenge of the level.
     pub fn from_slice(bytes: &[u8]) -> Option<Self> {
-        L::challenge_bytes(bytes).map(Self)
+        (bytes.len() == L::ChallengeBytes::ZERO.as_bytes().len())
+            .then(|| Self(L::ChallengeBytes::from_slice(bytes)))
+    }
+
+    /// The challenge of `bytes`.
+    pub(crate) const fn of(bytes: L::ChallengeBytes) -> Self {
+        Self(bytes)
     }
 
     /// The bytes of the challenge.
     pub fn as_bytes(&self) -> &[u8] {
-        self.0.as_ref()
-    }
-
-    /// The bytes of the challenge, in the form of the level.
-    pub(crate) fn bytes(&self) -> &L::ChallengeBytes {
-        &self.0
+        self.0.as_bytes()
     }
 
     /// `n` uniform field elements derived from the challenge under `label`, for instance
-    /// coefficients that combine many constraints into one: at $`\lambda = 128`$, SHAKE128 of a
-    /// domain string, the label, the challenge and the separator byte `0x20`, which no oracle of
-    /// FAEST uses, read 16 bytes per element.
+    /// coefficients that combine many constraints into one: the XOF of the level's oracles
+    /// (SHAKE128 at $`\lambda = 128`$, SHAKE256 at $`192`$ and $`256`$) of a domain string, the
+    /// label, the challenge and the separator byte `0x20`, which no oracle of FAEST uses, read
+    /// $`\lambda/8`$ bytes per element.
     pub fn coefficients(&self, label: &[u8], n: usize) -> Vec<L::Field> {
-        L::coefficients(self, label, n)
+        challenge_coefficients::<L>(self.as_bytes(), label, n)
     }
 }
 
-impl Challenge<crate::level::L128> {
-    /// The challenge of the bytes of $`\lambda = 128`$.
-    pub(crate) const fn new(bytes: [u8; ZK_HASH_SEED_BYTES]) -> Self {
-        Self(bytes)
-    }
-}
-
-/// `n` uniform field elements derived from `chall2` under `label`: SHAKE128 of a domain string,
-/// the label, `chall2` and the separator byte `0x20`, which no oracle of FAEST uses
+/// `n` uniform field elements of the level `L` derived from `chall2` under `label`
 /// ([`Challenge::coefficients`]).
-pub(crate) fn challenge_coefficients(
-    chall2: &[u8; ZK_HASH_SEED_BYTES],
-    label: &[u8],
-    n: usize,
-) -> Vec<Gf128> {
-    use shake::{
-        Shake128,
-        digest::{ExtendableOutput, Update, XofReader},
-    };
-    let mut h = Shake128::default();
+fn challenge_coefficients<L: Level>(chall2: &[u8], label: &[u8], n: usize) -> Vec<L::Field> {
+    use shake::digest::{ExtendableOutput, Update, XofReader};
+    let mut h = L::Xof::default();
     h.update(b"voleith/challenge-coefficients");
     h.update(&(label.len() as u64).to_le_bytes());
     h.update(label);
     h.update(chall2);
     h.update(&[0x20]);
     let mut reader = h.finalize_xof();
+    let mut b = [0u8; 32];
+    let b = &mut b[..<L::Field as Field>::BYTES];
     (0..n)
         .map(|_| {
-            let mut b = [0u8; 16];
-            reader.read(&mut b);
-            Gf128::from_le_bytes(b)
+            reader.read(b);
+            <L::Field as Field>::from_le_slice(b)
         })
         .collect()
 }
@@ -2172,7 +2161,7 @@ impl<F: Field, P: Products<F>> Eval for VerifierKernel<'_, F, P> {
 mod tests {
     use super::*;
     use crate::level::L128;
-    use crate::uhash::ZkHashKey;
+    use crate::uhash::{ZK_HASH_SEED_BYTES, ZkHashKey};
 
     /// The first violated constraint, found without a branch: none, the first, a later one, the
     /// first of several, and values whose only bit is the top one.

@@ -7,12 +7,12 @@ use shake::Shake256;
 use super::{Expansion, LEAVES, Level};
 use crate::{
     aes::{self, wide::WideCiphers},
-    cs::{Challenge, Statement},
     field::{Gf192, Gf256},
+    keep::Buf,
     prg::{Iv, first_block},
-    profile::{Params, Profile},
-    proof::Error,
+    profile::Params,
     sealed::Sealed,
+    vole::Rows,
 };
 
 /// $`\lambda = 192`$: $`\mathrm{GF}(2^{192})`$ ([`Gf192`]), AES-192 and SHAKE256, with the
@@ -72,32 +72,27 @@ macro_rules! wide_level {
             type LeafBits = [u8; 4 * $n];
             type Xof = Shake256;
             type Expansion = $expansion;
+            type VoleHasher = crate::uhash::wide::VoleHasher<$field>;
 
-            fn challenge_bytes(bytes: &[u8]) -> Option<Self::ChallengeBytes> {
-                bytes.try_into().ok()
+            #[inline]
+            fn transpose(secret: bool, rows: &Rows, start: usize, count: usize) -> Buf<$field> {
+                let kind = if secret {
+                    crate::par::Data::Secret
+                } else {
+                    crate::par::Data::Public
+                };
+                crate::vole::transpose_wide::<$field, { $n / 8 }>(kind, rows, start, count)
             }
 
-            fn coefficients(_: &Challenge<Self>, _: &[u8], _: usize) -> Vec<$field> {
-                unimplemented!("the proofs of λ = {} are in progress (0.3.1)", $lambda)
-            }
-
-            fn prove<S: Statement, R: rand_core::CryptoRng + ?Sized>(
-                _: &Profile<Self>,
-                _: &S,
-                _: &[u8],
-                _: &[u8],
-                _: &mut R,
-            ) -> Result<Vec<u8>, Error> {
-                unimplemented!("the proofs of λ = {} are in progress (0.3.1)", $lambda)
-            }
-
-            fn verify<S: Statement>(
-                _: &Profile<Self>,
-                _: &S,
-                _: &[u8],
-                _: &[u8],
-            ) -> Result<(), Error> {
-                unimplemented!("the proofs of λ = {} are in progress (0.3.1)", $lambda)
+            #[inline]
+            fn grind<T>(
+                prefix: &[&[u8]],
+                sep: u8,
+                mut accept: impl FnMut(u32, &[u8]) -> Option<T>,
+            ) -> Option<T> {
+                crate::sponge::grind::<{ crate::sponge::RATE_256 }, $n, T>(prefix, sep, |ctr, h| {
+                    accept(ctr, &h)
+                })
             }
 
             fn node_children<const N: usize>(

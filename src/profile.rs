@@ -9,12 +9,7 @@
 
 use core::marker::PhantomData;
 
-use crate::level::{L128, Level};
-
-/// $`\lambda`$ of the code of [`L128`], in bits.
-pub(crate) const LAMBDA: usize = L128::LAMBDA;
-/// $`\lambda`$ in bytes.
-pub(crate) const LAMBDA_BYTES: usize = LAMBDA / 8;
+use crate::level::Level;
 
 /// The parameters of a profile of a level. Hidden: not part of the API.
 #[doc(hidden)]
@@ -261,6 +256,7 @@ impl<L: Level> Profile<L> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::level::L128;
 
     #[test]
     fn the_instances_cover_delta_and_the_leaves() {

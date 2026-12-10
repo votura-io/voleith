@@ -184,6 +184,11 @@ pub trait Field:
     #[doc(hidden)]
     fn from_u64(x: u64) -> Self;
 
+    /// $`\sum_i v_i x^i`$ (FAEST's `sum_poly`): $`\lambda`$ elements combined into one. Hidden:
+    /// not part of the API.
+    #[doc(hidden)]
+    fn sum_poly(v: &[Self]) -> Self;
+
     /// Runs `w` with the products of this field, their backend chosen once (`with_products`
     /// for $`\mathrm{GF}(2^{128})`$, [`PlainProducts`] for the others). Hidden: not part of the
     /// API.
@@ -410,6 +415,11 @@ impl Field for Gf128 {
     #[inline]
     fn with_products<W: WithProducts<Self>>(w: W) -> W::Output {
         with_products(w)
+    }
+
+    #[inline]
+    fn sum_poly(v: &[Self]) -> Self {
+        Gf128::sum_poly(v)
     }
 
     #[inline(always)]

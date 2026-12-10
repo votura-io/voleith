@@ -9,18 +9,16 @@
 
 use core::{fmt::Debug, hash::Hash};
 
-use rand_core::CryptoRng;
-
 use crate::{
     aes,
-    cs::{Challenge, Statement},
     field::{Field, Gf128},
-    keep::Kept,
+    keep::{Buf, Kept},
     oracle::Xof,
     prg::Iv,
-    profile::{Params, Profile},
-    proof::Error,
+    profile::Params,
     sealed::Sealed,
+    uhash::VoleHash,
+    vole::Rows,
 };
 
 mod wide;
@@ -40,6 +38,27 @@ pub trait Bytes: Copy + Send + Sync + Debug + PartialEq + Eq + 'static {
     fn as_bytes_mut(&mut self) -> &mut [u8];
     /// The bytes of `v`, one array after the other.
     fn slice_bytes(v: &[Self]) -> &[u8];
+    /// The array of `bytes`.
+    ///
+    /// # Panics
+    /// If `bytes` does not have its length.
+    #[inline]
+    fn from_slice(bytes: &[u8]) -> Self {
+        let mut out = Self::ZERO;
+        out.as_bytes_mut().copy_from_slice(bytes);
+        out
+    }
+}
+
+/// Bytes of a level wiped when dropped, with the feature `zeroize`: a secret seed.
+pub(crate) struct Wiped<B: Bytes>(pub(crate) B);
+
+impl<B: Bytes> Drop for Wiped<B> {
+    fn drop(&mut self) {
+        if side_channel_toolkit::wipe::ENABLED {
+            side_channel_toolkit::wipe::wipe(self.0.as_bytes_mut());
+        }
+    }
 }
 
 macro_rules! bytes {
@@ -64,7 +83,7 @@ macro_rules! bytes {
     };
 }
 
-bytes!(16, 24, 32, 48, 64, 72, 96, 128);
+bytes!(16, 24, 32, 48, 56, 64, 72, 80, 96, 104, 128);
 
 /// The four blocks of a leaf's PRG at $`\lambda = 128`$, as AES-128's kernels give them.
 impl Bytes for [[u8; 16]; 4] {
@@ -131,40 +150,33 @@ pub trait Level:
     /// $`\mathrm{GF}(2^\lambda)`$, the field of the constraints.
     type Field: Field;
 
-    /// The bytes of the challenge `chall2` ([`Challenge`]). Hidden: not part of the API.
+    /// The bytes of the challenge `chall2` ([`Challenge`](crate::Challenge)),
+    /// $`3\lambda + 64`$ bits. Hidden: not part of the API.
     #[doc(hidden)]
-    type ChallengeBytes: Copy + Debug + PartialEq + Eq + Send + Sync + AsRef<[u8]> + 'static;
+    type ChallengeBytes: Bytes;
 
     /// The parameters of the small profile, then the fast one. Hidden: not part of the API.
     #[doc(hidden)]
     const PROFILES: [Params; 2];
 
-    /// The challenge of `bytes`, if they have its length. Hidden: not part of the API.
+    /// `VOLEHash` at this level. Hidden: not part of the API.
     #[doc(hidden)]
-    fn challenge_bytes(bytes: &[u8]) -> Option<Self::ChallengeBytes>;
+    type VoleHasher: VoleHash;
 
-    /// [`Challenge::coefficients`]. Hidden: not part of the API.
+    /// The columns of the $`\lambda`$ rows `rows` from bit `start`, `count` of them, as field
+    /// elements, in tasks whose stacks are wiped if `secret` (the prover's). Hidden: not part of
+    /// the API.
     #[doc(hidden)]
-    fn coefficients(chall2: &Challenge<Self>, label: &[u8], n: usize) -> Vec<Self::Field>;
+    fn transpose(secret: bool, rows: &Rows, start: usize, count: usize) -> Buf<Self::Field>;
 
-    /// [`prove`](crate::prove) at this level. Hidden: not part of the API.
+    /// The first $`\lambda`$ bits of the XOF of `prefix ‖ ctr ‖ sep` for the counters from 0 up,
+    /// until `accept` takes one (`sponge::grind`). Hidden: not part of the API.
     #[doc(hidden)]
-    fn prove<S: Statement, R: CryptoRng + ?Sized>(
-        profile: &Profile<Self>,
-        statement: &S,
-        witness: &[u8],
-        ctx: &[u8],
-        rng: &mut R,
-    ) -> Result<Vec<u8>, Error>;
-
-    /// [`verify`](crate::verify) at this level. Hidden: not part of the API.
-    #[doc(hidden)]
-    fn verify<S: Statement>(
-        profile: &Profile<Self>,
-        statement: &S,
-        ctx: &[u8],
-        proof: &[u8],
-    ) -> Result<(), Error>;
+    fn grind<T>(
+        prefix: &[&[u8]],
+        sep: u8,
+        accept: impl FnMut(u32, &[u8]) -> Option<T>,
+    ) -> Option<T>;
 
     /// A seed of the vector commitment, or a node key: $`\lambda`$ bits. Hidden: not part of the
     /// API.
@@ -243,6 +255,28 @@ impl Level for L128 {
     type LeafBits = [[u8; 16]; 4];
     type Xof = shake::Shake128;
     type Expansion = Expansion128;
+    type VoleHasher = crate::uhash::VoleHasher;
+
+    #[inline]
+    fn transpose(secret: bool, rows: &Rows, start: usize, count: usize) -> Buf<Gf128> {
+        let kind = if secret {
+            crate::par::Data::Secret
+        } else {
+            crate::par::Data::Public
+        };
+        crate::vole::transpose_as(kind, rows, start, count)
+    }
+
+    #[inline]
+    fn grind<T>(
+        prefix: &[&[u8]],
+        sep: u8,
+        mut accept: impl FnMut(u32, &[u8]) -> Option<T>,
+    ) -> Option<T> {
+        crate::sponge::grind::<{ crate::sponge::RATE_128 }, 16, T>(prefix, sep, |ctr, h| {
+            accept(ctr, &h)
+        })
+    }
 
     #[inline]
     fn node_children<const N: usize>(
@@ -276,35 +310,5 @@ impl Level for L128 {
     #[inline]
     fn hash_many(msgs: &[&[u8]], sep: u8, out: &mut [[u8; 32]]) {
         crate::sponge::hash_many::<{ crate::sponge::RATE_128 }, 32>(msgs, sep, out);
-    }
-
-    #[inline]
-    fn challenge_bytes(bytes: &[u8]) -> Option<Self::ChallengeBytes> {
-        bytes.try_into().ok()
-    }
-
-    fn coefficients(chall2: &Challenge<Self>, label: &[u8], n: usize) -> Vec<Gf128> {
-        crate::cs::challenge_coefficients(chall2.bytes(), label, n)
-    }
-
-    #[inline]
-    fn prove<S: Statement, R: CryptoRng + ?Sized>(
-        profile: &Profile<Self>,
-        statement: &S,
-        witness: &[u8],
-        ctx: &[u8],
-        rng: &mut R,
-    ) -> Result<Vec<u8>, Error> {
-        crate::proof::prove_128(profile, statement, witness, ctx, rng)
-    }
-
-    #[inline]
-    fn verify<S: Statement>(
-        profile: &Profile<Self>,
-        statement: &S,
-        ctx: &[u8],
-        proof: &[u8],
-    ) -> Result<(), Error> {
-        crate::proof::verify_128(profile, statement, ctx, proof)
     }
 }

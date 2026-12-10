@@ -325,8 +325,6 @@ pub(crate) fn transpose_as(kind: par::Data, rows: &Rows, start: usize, count: us
 ///
 /// # Panics
 /// As [`transpose`], and if the rows are not $`64 R`$.
-// the proofs of the levels 192 and 256 take it (0.3.1, in progress)
-#[allow(dead_code)]
 pub(crate) fn transpose_wide<F: Wide<R>, const R: usize>(
     kind: par::Data,
     rows: &Rows,
@@ -358,8 +356,6 @@ pub(crate) fn transpose_wide<F: Wide<R>, const R: usize>(
 }
 
 /// The elements of a level of $`64 R`$ bits as `R` little-endian 64-bit limbs.
-// the proofs of the levels 192 and 256 take it (0.3.1, in progress)
-#[allow(dead_code)]
 pub(crate) trait Wide<const R: usize>: crate::keep::Kept {
     /// The element of `limbs`.
     fn from_limbs(limbs: [u64; R]) -> Self;
@@ -382,8 +378,6 @@ impl Wide<4> for crate::field::Gf256 {
 /// The 256 bit positions from byte `offset` of $`64 R`$ rows of `stride` bytes into `out`, limb
 /// `h` of each position from the rows $`64 h, \dots, 64 h + 63`$: the portable kernel of
 /// [`transpose_group`], over `R` halves.
-// the proofs of the levels 192 and 256 take it (0.3.1, in progress)
-#[allow(dead_code)]
 // `half` picks both the rows that a half reads and the limb that it writes
 #[allow(clippy::needless_range_loop)]
 fn transpose_halves<const R: usize>(
@@ -589,7 +583,6 @@ mod tests {
     use rand::{RngExt, SeedableRng, rngs::StdRng};
 
     use super::*;
-    use crate::profile::LAMBDA;
 
     /// The columns of 192 and 256 rows, against their definition, bit by bit.
     #[test]
@@ -628,12 +621,12 @@ mod tests {
         // rows shorter than a group, a group and a part, several groups, and the length of a row
         // of a proof of degree 16
         for lhat_bytes in [7, 33, 100, 1098] {
-            let mut rows = Rows::zero(lhat_bytes, LAMBDA, false);
-            rng.fill(&mut rows.data[..LAMBDA * lhat_bytes]);
+            let mut rows = Rows::zero(lhat_bytes, L128::LAMBDA, false);
+            rng.fill(&mut rows.data[..L128::LAMBDA * lhat_bytes]);
             let all = transpose(&rows, 0, 8 * lhat_bytes);
             for (c, value) in all.iter().enumerate() {
                 let mut expected = 0u128;
-                for b in 0..LAMBDA {
+                for b in 0..L128::LAMBDA {
                     expected |= (((rows.row(b)[c / 8] >> (c % 8)) & 1) as u128) << b;
                 }
                 assert_eq!(

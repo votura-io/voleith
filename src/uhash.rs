@@ -56,6 +56,42 @@ impl VoleHasher {
     }
 }
 
+/// `VOLEHash` of a level: its seed `chall1` of $`5\lambda + 64`$ bits, its output of
+/// $`\lambda + B`$ bits. The batched kernels at $`\lambda = 128`$ ([`VoleHasher`]),
+/// [`wide::VoleHasher`] at the others. Hidden: not part of the API.
+#[doc(hidden)]
+pub trait VoleHash: Sync + Sized {
+    /// The hash function of the seed `sd`.
+    ///
+    /// # Panics
+    /// If `sd` does not have the length of the level's seed.
+    fn new(sd: &[u8]) -> Self;
+    /// The hash of `x` into `out`, of the length of the level's output.
+    fn hash_into(&self, x: &[u8], out: &mut [u8]);
+}
+
+impl VoleHash for VoleHasher {
+    #[inline]
+    fn new(sd: &[u8]) -> Self {
+        VoleHasher::new(sd.try_into().expect("the seed of VOLEHash"))
+    }
+    #[inline]
+    fn hash_into(&self, x: &[u8], out: &mut [u8]) {
+        out.copy_from_slice(&self.hash(x));
+    }
+}
+
+impl<F: Field> VoleHash for wide::VoleHasher<F> {
+    #[inline]
+    fn new(sd: &[u8]) -> Self {
+        wide::VoleHasher::new(sd)
+    }
+    #[inline]
+    fn hash_into(&self, x: &[u8], out: &mut [u8]) {
+        wide::VoleHasher::hash_into(self, x, out);
+    }
+}
+
 /// The key of `ZKHash(sd, ·)` over the field `F` of a level, $`\mathrm{GF}(2^{128})`$ by default:
 /// $`h_0 = \sum s^{n-1-i} x_i`$, $`h_1 = \sum t^{n-1-i} x_i`$ with $`t`$ of degree below 64, and the
 /// output $`r_0 h_0 + r_1 h_1 + x_1`$.

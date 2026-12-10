@@ -1,14 +1,20 @@
-//! End-to-end proofs of small statements under both profiles: completeness at the degrees 2, 3,
-//! 5, 8 and 16, embedded GF(2⁸) products, and the rejections that carry the weight of the tests
-//! of a proof system: a false statement proved by a prover that skips its own checks, a tampered
-//! proof (every field), another context, another statement, another profile, a proof of the
-//! wrong length, a challenge that is not ground and a malformed opening.
+//! End-to-end proofs of small statements under both profiles of every level: completeness at the
+//! degrees 2, 3, 5, 8 and 16, embedded GF(2⁸) products, and the rejections that carry the weight
+//! of the tests of a proof system: a false statement proved by a prover that skips its own
+//! checks, a tampered proof (every field), another context, another statement, another profile,
+//! another level, a proof of the wrong length, a challenge that is not ground and a malformed
+//! opening.
 
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use voleith::{
-    Challenge, Error, Eval, Field, L128, Level, Profile, Shape, Statement, proof::prove_unchecked,
+    Challenge, Error, Eval, Field, L128, Level, Profile, Shape, Statement,
+    level::{L192, L256},
+    proof::prove_unchecked,
     prove, verify,
 };
+
+/// The bytes of `iv_pre` and the counter at the end of every proof.
+const TAIL: usize = 16 + 4;
 
 /// `groups` products of `degree` bits: witness group `g` is `x_{g,1}, …, x_{g,d}, y_g`, and the
 /// constraint `Π_j x_{g,j} + y_g = 0`, plus one constraint with NOT and a public bit per group:
@@ -139,10 +145,9 @@ fn byte_witness<R: RngExt>(n: usize, rng: &mut R) -> Vec<u8> {
         .collect()
 }
 
-#[test]
-fn completeness_at_several_degrees() {
+fn completeness_at_several_degrees_at<L: Level>() {
     let mut rng = StdRng::seed_from_u64(0x636f_6d70);
-    for profile in Profile::<L128>::ALL {
+    for profile in Profile::<L>::ALL {
         for degree in [2, 3, 5, 8, 16] {
             let st = Products { degree, groups: 7 };
             let w = st.witness(&mut rng);
@@ -160,22 +165,34 @@ fn completeness_at_several_degrees() {
 }
 
 #[test]
-fn embedded_bytes_and_challenge_coefficients() {
+fn completeness_at_several_degrees() {
+    completeness_at_several_degrees_at::<L128>();
+    completeness_at_several_degrees_at::<L192>();
+    completeness_at_several_degrees_at::<L256>();
+}
+
+fn embedded_bytes_and_challenge_coefficients_at<L: Level>() {
     let mut rng = StdRng::seed_from_u64(0x6279_7465);
     let st = ByteProducts { n: 20 };
-    for profile in Profile::<L128>::ALL {
+    for profile in Profile::<L>::ALL {
         let w = byte_witness(st.n, &mut rng);
         let proof = prove(&profile, &st, &w, b"", &mut rng).expect("prove");
         assert_eq!(verify(&profile, &st, b"", &proof), Ok(()));
     }
 }
 
+#[test]
+fn embedded_bytes_and_challenge_coefficients() {
+    embedded_bytes_and_challenge_coefficients_at::<L128>();
+    embedded_bytes_and_challenge_coefficients_at::<L192>();
+    embedded_bytes_and_challenge_coefficients_at::<L256>();
+}
+
 /// A false witness: the honest prover refuses it, and a prover that skips its checks produces a
 /// proof that the verifier rejects, for every degree, in a few positions of the violation.
-#[test]
-fn false_statements_are_rejected() {
+fn false_statements_are_rejected_at<L: Level>() {
     let mut rng = StdRng::seed_from_u64(0x6661_6c73);
-    for profile in Profile::<L128>::ALL {
+    for profile in Profile::<L>::ALL {
         for degree in [2, 3, 16] {
             let st = Products { degree, groups: 5 };
             // output bits only: flipping an input of a product can leave it satisfied
@@ -195,7 +212,8 @@ fn false_statements_are_rejected() {
                 assert_eq!(
                     verify(&profile, &st, b"ctx", &forged),
                     Err(Error::Rejected),
-                    "d = {degree}, bit {flip}"
+                    "{} d = {degree}, bit {flip}",
+                    profile.name()
                 );
             }
         }
@@ -209,12 +227,19 @@ fn false_statements_are_rejected() {
     }
 }
 
+#[test]
+fn false_statements_are_rejected() {
+    false_statements_are_rejected_at::<L128>();
+    false_statements_are_rejected_at::<L192>();
+    false_statements_are_rejected_at::<L256>();
+}
+
 /// Every byte position class of the proof, flipped, is rejected: corrections, `ũ`, `d`, the
 /// `ã_k`, the leaf commitments, the nodes, `chall3`, `iv_pre` and the counter.
-#[test]
-fn tampered_proofs_are_rejected() {
+fn tampered_proofs_are_rejected_at<L: Level>() {
     let mut rng = StdRng::seed_from_u64(0x7461_6d70);
-    for profile in Profile::<L128>::ALL {
+    let lb = L::LAMBDA / 8;
+    for profile in Profile::<L>::ALL {
         let st = Products {
             degree: 3,
             groups: 9,
@@ -224,7 +249,16 @@ fn tampered_proofs_are_rejected() {
         let n = proof.len();
         // a sample of positions in every field, and the last byte of each field boundary
         let mut positions: Vec<usize> = (0..n).step_by(97).collect();
-        positions.extend([0, n - 1, n - 4, n - 5, n - 20, n - 21, n - 36, n - 37]);
+        positions.extend([
+            0,
+            n - 1,
+            n - 4,
+            n - 5,
+            n - TAIL,
+            n - TAIL - 1,
+            n - TAIL - lb,
+            n - TAIL - lb - 1,
+        ]);
         for pos in positions {
             for flip in [1u8, 0x80] {
                 let mut t = proof.clone();
@@ -239,9 +273,17 @@ fn tampered_proofs_are_rejected() {
     }
 }
 
+#[test]
+fn tampered_proofs_are_rejected() {
+    tampered_proofs_are_rejected_at::<L128>();
+    tampered_proofs_are_rejected_at::<L192>();
+    tampered_proofs_are_rejected_at::<L256>();
+}
+
 /// Every bit of a proof, flipped alone, is refused: no bit of the encoding is left unbound, under
 /// both profiles. Ignored by default, as it verifies tens of thousands of proofs:
-/// `cargo test --release --test proofs -- --ignored every_bit`.
+/// `cargo test --release --test proofs -- --ignored every_bit`. At $`\lambda = 128`$: the encoding
+/// is the same code at every level, which `tampered_proofs_are_rejected` samples at each.
 #[test]
 #[ignore]
 fn every_bit_of_a_proof_is_bound() {
@@ -266,25 +308,24 @@ fn every_bit_of_a_proof_is_bound() {
     }
 }
 
-#[test]
-fn proofs_are_bound_to_context_statement_and_profile() {
+fn proofs_are_bound_to_context_statement_and_profile_at<L: Level>() {
     let mut rng = StdRng::seed_from_u64(0x6269_6e64);
     let st = Products {
         degree: 2,
         groups: 4,
     };
     let w = st.witness(&mut rng);
-    let proof = prove(&Profile::<L128>::FAST, &st, &w, b"session 1", &mut rng).unwrap();
+    let proof = prove(&Profile::<L>::FAST, &st, &w, b"session 1", &mut rng).unwrap();
     assert_eq!(
-        verify(&Profile::<L128>::FAST, &st, b"session 1", &proof),
+        verify(&Profile::<L>::FAST, &st, b"session 1", &proof),
         Ok(())
     );
     assert_eq!(
-        verify(&Profile::<L128>::FAST, &st, b"session 2", &proof),
+        verify(&Profile::<L>::FAST, &st, b"session 2", &proof),
         Err(Error::Rejected)
     );
     assert_eq!(
-        verify(&Profile::<L128>::FAST, &st, b"", &proof),
+        verify(&Profile::<L>::FAST, &st, b"", &proof),
         Err(Error::Rejected)
     );
     // the same constraints under another public description
@@ -307,20 +348,48 @@ fn proofs_are_bound_to_context_statement_and_profile() {
         }
     }
     assert_eq!(
-        verify(&Profile::<L128>::FAST, &Renamed(&st), b"session 1", &proof),
+        verify(&Profile::<L>::FAST, &Renamed(&st), b"session 1", &proof),
         Err(Error::Rejected)
     );
     // another profile: another length
     assert!(matches!(
-        verify(&Profile::<L128>::SMALL, &st, b"session 1", &proof),
+        verify(&Profile::<L>::SMALL, &st, b"session 1", &proof),
         Err(Error::ProofLength { .. })
     ));
 }
 
 #[test]
-fn malformed_encodings_are_rejected() {
+fn proofs_are_bound_to_context_statement_and_profile() {
+    proofs_are_bound_to_context_statement_and_profile_at::<L128>();
+    proofs_are_bound_to_context_statement_and_profile_at::<L192>();
+    proofs_are_bound_to_context_statement_and_profile_at::<L256>();
+}
+
+/// A proof of one level does not verify at another: its length differs under every profile.
+#[test]
+fn proofs_are_bound_to_their_level() {
+    let mut rng = StdRng::seed_from_u64(0x6c65_766c);
+    let st = Products {
+        degree: 2,
+        groups: 4,
+    };
+    let w = st.witness(&mut rng);
+    let proof = prove(&Profile::<L192>::FAST, &st, &w, b"", &mut rng).unwrap();
+    assert_eq!(verify(&Profile::<L192>::FAST, &st, b"", &proof), Ok(()));
+    for result in [
+        verify(&Profile::<L128>::FAST, &st, b"", &proof),
+        verify(&Profile::<L128>::SMALL, &st, b"", &proof),
+        verify(&Profile::<L256>::FAST, &st, b"", &proof),
+        verify(&Profile::<L256>::SMALL, &st, b"", &proof),
+    ] {
+        assert!(matches!(result, Err(Error::ProofLength { .. })));
+    }
+}
+
+fn malformed_encodings_are_rejected_at<L: Level>() {
     let mut rng = StdRng::seed_from_u64(0x6d61_6c66);
-    let profile = Profile::<L128>::FAST;
+    let profile = Profile::<L>::FAST;
+    let lb = L::LAMBDA / 8;
     let st = Products {
         degree: 2,
         groups: 4,
@@ -338,18 +407,18 @@ fn malformed_encodings_are_rejected() {
         verify(&profile, &st, b"", &longer),
         Err(Error::ProofLength { .. })
     ));
-    // chall3 is the 16 bytes before iv_pre and the counter, and its top bits must be zero
+    // chall3 is the λ/8 bytes before iv_pre and the counter, and its top bits must be zero
     let mut t = proof.clone();
-    t[n - 21] |= 0x80;
+    t[n - TAIL - 1] |= 0x80;
     assert_eq!(
         verify(&profile, &st, b"", &t),
         Err(Error::ChallengeNotGround)
     );
     // the last node of the encoding is zero padding unless the opening uses all T_open nodes, as
     // about a third of honest openings do under the small profile and an eighth under the fast
-    // one (counted over 20,000 openings each): a changed byte there is refused, as malformed
-    // padding or as a changed node
-    let nodes_end = n - 36;
+    // one at λ = 128 (counted over 20,000 openings each): a changed byte there is refused, as
+    // malformed padding or as a changed node
+    let nodes_end = n - TAIL - lb;
     let mut t = proof.clone();
     t[nodes_end - 1] ^= 1;
     assert!(matches!(
@@ -363,18 +432,31 @@ fn malformed_encodings_are_rejected() {
     ));
 }
 
-/// Two proofs of one statement differ (fresh randomness) and both verify.
 #[test]
-fn proofs_are_randomized() {
+fn malformed_encodings_are_rejected() {
+    malformed_encodings_are_rejected_at::<L128>();
+    malformed_encodings_are_rejected_at::<L192>();
+    malformed_encodings_are_rejected_at::<L256>();
+}
+
+/// Two proofs of one statement differ (fresh randomness) and both verify.
+fn proofs_are_randomized_at<L: Level>() {
     let mut rng = StdRng::seed_from_u64(0x7261_6e64);
     let st = Products {
         degree: 2,
         groups: 3,
     };
     let w = st.witness(&mut rng);
-    let a = prove(&Profile::<L128>::FAST, &st, &w, b"", &mut rng).unwrap();
-    let b = prove(&Profile::<L128>::FAST, &st, &w, b"", &mut rng).unwrap();
+    let a = prove(&Profile::<L>::FAST, &st, &w, b"", &mut rng).unwrap();
+    let b = prove(&Profile::<L>::FAST, &st, &w, b"", &mut rng).unwrap();
     assert_ne!(a, b);
-    assert!(verify(&Profile::<L128>::FAST, &st, b"", &a).is_ok());
-    assert!(verify(&Profile::<L128>::FAST, &st, b"", &b).is_ok());
+    assert!(verify(&Profile::<L>::FAST, &st, b"", &a).is_ok());
+    assert!(verify(&Profile::<L>::FAST, &st, b"", &b).is_ok());
+}
+
+#[test]
+fn proofs_are_randomized() {
+    proofs_are_randomized_at::<L128>();
+    proofs_are_randomized_at::<L192>();
+    proofs_are_randomized_at::<L256>();
 }

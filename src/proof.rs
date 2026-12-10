@@ -38,25 +38,40 @@
 //! and accepts iff the hash of the transcript is `chall3`.
 
 use rand_core::CryptoRng;
-use side_channel_toolkit::wipe::Secret;
+use side_channel_toolkit::wipe::{Secret, SecretVec};
 
 use crate::{
-    bavc::{self, LeafCommitment, Seed},
+    bavc,
     cs::{
         Challenge, CheckPass, Eval, Kernel, L4, Lanes, ProverPass, Statement, VerifierEval,
         VerifierPass, batch_inverse,
     },
-    field::{self, Gf128, Products, WithProducts},
+    field::{Field, Gf128, Products, WithProducts},
     keep::{Buf, Encoding},
-    level::{L128, Level},
-    oracle::{Hasher, Oracle},
+    level::{Bytes, L128, Level, Wiped},
+    oracle::{Oracle, XofHasher},
     par,
-    profile::{LAMBDA, LAMBDA_BYTES, Profile},
-    uhash::{
-        B_BITS, VOLE_HASH_BYTES, VOLE_HASH_SEED_BYTES, VoleHasher, ZK_HASH_SEED_BYTES, ZkHashKey,
-    },
+    profile::Profile,
+    uhash::{B_BITS, VoleHash, ZkHashKey},
     vole,
 };
+
+/// $`\lambda/8`$ of the largest level: the buffers of values of $`\lambda`$ bits have this many
+/// bytes, of which a level uses its own.
+const MAX_LAMBDA_BYTES: usize = 32;
+
+/// The bytes of `chall1` at the largest level.
+const MAX_CHALL1_BYTES: usize = 5 * MAX_LAMBDA_BYTES + 8;
+
+/// The bytes of `chall1` at the level `L`: $`5\lambda + 64`$ bits, the seed of `VOLEHash`.
+const fn chall1_bytes<L: Level>() -> usize {
+    5 * L::LAMBDA / 8 + 8
+}
+
+/// The bytes of a `VOLEHash` output at the level `L`: $`\lambda + B`$ bits.
+const fn vole_hash_bytes<L: Level>() -> usize {
+    (L::LAMBDA + B_BITS) / 8
+}
 
 /// Phase timings on standard error when the environment variable `VOLEITH_TRACE` is set (a
 /// probe for the report, off by default, and then a check of one cached flag per phase). The
@@ -195,15 +210,16 @@ struct Parts<'a> {
 }
 
 impl<'a> Parts<'a> {
-    fn split(shape: &Shape<L128>, proof: &'a [u8]) -> Self {
+    fn split<L: Level>(shape: &Shape<L>, proof: &'a [u8]) -> Self {
         let p = &shape.profile;
+        let lb = L::LAMBDA / 8;
         let (c, rest) = proof.split_at((p.tau() - 1) * shape.lhat_bytes());
-        let (u_tilde, rest) = rest.split_at(VOLE_HASH_BYTES);
+        let (u_tilde, rest) = rest.split_at(vole_hash_bytes::<L>());
         let (d, rest) = rest.split_at(shape.witness_bits / 8);
-        let (a_tilde, rest) = rest.split_at((shape.degree - 1) * LAMBDA_BYTES);
-        let (coms, rest) = rest.split_at(p.tau() * 3 * LAMBDA_BYTES);
-        let (nodes, rest) = rest.split_at(p.t_open() * LAMBDA_BYTES);
-        let (chall3, rest) = rest.split_at(LAMBDA_BYTES);
+        let (a_tilde, rest) = rest.split_at((shape.degree - 1) * lb);
+        let (coms, rest) = rest.split_at(p.tau() * 3 * lb);
+        let (nodes, rest) = rest.split_at(p.t_open() * lb);
+        let (chall3, rest) = rest.split_at(lb);
         let (iv_pre, ctr) = rest.split_at(16);
         Self {
             c,
@@ -226,10 +242,10 @@ fn public_of<S: Statement>(statement: &S) -> Encoding {
     public
 }
 
-/// `µ = H2^0(…)`: the domain, the profile, the shape, the statement's public encoding `public`
-/// and the context, each with its length, so that the encoding is injective.
-fn hash_mu(shape: &Shape<L128>, public: &[u8], ctx: &[u8]) -> [u8; 2 * LAMBDA_BYTES] {
-    let mut h = Hasher::new(Oracle::H2_0);
+/// `µ = H2^0(…)`, $`2\lambda`$ bits: the domain, the profile, the shape, the statement's public
+/// encoding `public` and the context, each with its length, so that the encoding is injective.
+fn hash_mu<L: Level>(shape: &Shape<L>, public: &[u8], ctx: &[u8]) -> L::Com {
+    let mut h = XofHasher::<L::Xof>::new(Oracle::H2_0);
     for item in [
         b"voleith-v1".as_slice(),
         shape.profile.name().as_bytes(),
@@ -241,28 +257,38 @@ fn hash_mu(shape: &Shape<L128>, public: &[u8], ctx: &[u8]) -> [u8; 2 * LAMBDA_BY
         h.update(&(item.len() as u64).to_le_bytes());
         h.update(item);
     }
-    h.finish_array()
+    let mut mu = L::Com::ZERO;
+    h.finish().read(mu.as_bytes_mut());
+    mu
 }
 
 /// The masks $`(u^*_k)`$ or $`(v^*_k)`$ of the $`d - 1`$ blocks of $`\lambda`$ positions after
 /// the witness.
-fn mask_elements(columns: &[Gf128], witness_bits: usize, degree: usize) -> Vec<Gf128> {
+fn mask_elements<L: Level>(
+    columns: &[L::Field],
+    witness_bits: usize,
+    degree: usize,
+) -> Vec<L::Field> {
+    let lambda = L::LAMBDA;
     (0..degree - 1)
         .map(|k| {
-            Gf128::sum_poly(&columns[witness_bits + k * LAMBDA..witness_bits + (k + 1) * LAMBDA])
+            <L::Field as Field>::sum_poly(
+                &columns[witness_bits + k * lambda..witness_bits + (k + 1) * lambda],
+            )
         })
         .collect()
 }
 
-/// The plain check of [`prove`]: the index of the first constraint that `witness` violates, if
-/// any. Public for the tests of wiping and for benchmarks, not part of the API.
+/// The plain check of [`prove`] at $`\lambda = 128`$: the index of the first constraint that
+/// `witness` violates, if any. Public for the tests of wiping and for benchmarks, not part of the
+/// API.
 #[doc(hidden)]
 pub fn plain_check<S: Statement>(
     statement: &S,
     prepared: &S::Prepared<L128>,
     witness: &[u8],
 ) -> Option<usize> {
-    plain_check_and_kernels(statement, prepared, witness).0
+    plain_check_and_kernels::<L128, S>(statement, prepared, witness).0
 }
 
 /// Whether the plain check of [`prove`] runs a kernel, as voleith's gadgets do, which chooses the
@@ -274,15 +300,15 @@ pub fn runs_kernels<S: Statement>(
     prepared: &S::Prepared<L128>,
     witness: &[u8],
 ) -> bool {
-    plain_check_and_kernels(statement, prepared, witness).1
+    plain_check_and_kernels::<L128, S>(statement, prepared, witness).1
 }
 
-fn plain_check_and_kernels<S: Statement>(
+fn plain_check_and_kernels<L: Level, S: Statement>(
     statement: &S,
-    prepared: &S::Prepared<L128>,
+    prepared: &S::Prepared<L>,
     witness: &[u8],
 ) -> (Option<usize>, bool) {
-    field::with_products(PlainCheck {
+    <L::Field as Field>::with_products(PlainCheck::<L, S> {
         statement,
         prepared,
         witness,
@@ -290,9 +316,10 @@ fn plain_check_and_kernels<S: Statement>(
     })
 }
 
-/// The prover's hashes of the constraints at the points $`1, \dots, d`$, for the tags `tags` of
-/// the witness bits: the passes of [`prove`], for a statement that runs kernels or not
-/// ([`runs_kernels`]). Public for the tests of wiping and for benchmarks, not part of the API.
+/// The prover's hashes of the constraints at the points $`1, \dots, d`$ at $`\lambda = 128`$, for
+/// the tags `tags` of the witness bits: the passes of [`prove`], for a statement that runs kernels
+/// or not ([`runs_kernels`]). Public for the tests of wiping and for benchmarks, not part of the
+/// API.
 #[doc(hidden)]
 pub fn prover_hashes<S: Statement>(
     statement: &S,
@@ -301,8 +328,8 @@ pub fn prover_hashes<S: Statement>(
     witness: &[u8],
     key: &ZkHashKey,
     kernels: bool,
-) -> Secret<Vec<Gf128>> {
-    field::with_products(ProverPasses {
+) -> SecretVec<Gf128> {
+    Gf128::with_products(ProverPasses::<L128, S> {
         statement,
         prepared,
         tags,
@@ -313,8 +340,8 @@ pub fn prover_hashes<S: Statement>(
     })
 }
 
-/// The verifier's hash of the constraints at `delta` for the keys `keys` of the witness bits:
-/// the pass of [`verify`]. Public for benchmarks, not part of the API.
+/// The verifier's hash of the constraints at `delta` at $`\lambda = 128`$, for the keys `keys` of
+/// the witness bits: the pass of [`verify`]. Public for benchmarks, not part of the API.
 #[doc(hidden)]
 pub fn verifier_hash<S: Statement>(
     statement: &S,
@@ -323,7 +350,7 @@ pub fn verifier_hash<S: Statement>(
     delta: Gf128,
     key: &ZkHashKey,
 ) -> Gf128 {
-    field::with_products(VerifierPasses {
+    Gf128::with_products(VerifierPasses::<L128, S> {
         statement,
         prepared,
         keys,
@@ -333,35 +360,35 @@ pub fn verifier_hash<S: Statement>(
     })
 }
 
-/// A statement's constraints as one kernel, which a pass of [`prove`] or [`verify`] runs compiled
-/// with the instructions of its products where these are detected at run time
-/// (`Products::run_kernel`, not `Eval::run_kernel`, which would run them in a kernel's form): a
-/// statement whose `constraints` is `#[inline(always)]` then has its products inline. Others call
-/// them.
-struct Constraints<'a, S: Statement> {
+/// A statement's constraints at the level `Lv` as one kernel, which a pass of [`prove`] or
+/// [`verify`] runs compiled with the instructions of its products where these are detected at run
+/// time (`Products::run_kernel`, not `Eval::run_kernel`, which would run them in a kernel's form):
+/// a statement whose `constraints` is `#[inline(always)]` then has its products inline. Others
+/// call them.
+struct Constraints<'a, Lv: Level, S: Statement> {
     statement: &'a S,
-    prepared: &'a S::Prepared<L128>,
+    prepared: &'a S::Prepared<Lv>,
 }
 
-impl<S: Statement, L: Lanes<F = Gf128>> Kernel<L> for Constraints<'_, S> {
+impl<Lv: Level, S: Statement, L: Lanes<F = Lv::Field>> Kernel<L> for Constraints<'_, Lv, S> {
     type Output = ();
     #[inline(always)]
     fn run<E: Eval<F = L::F, L = L>>(self, e: &mut E) {
-        self.statement.constraints::<L128, _>(self.prepared, e);
+        self.statement.constraints::<Lv, _>(self.prepared, e);
     }
 }
 
 /// The plain check of `witness` ([`CheckPass`]): the index of the first constraint that it
 /// violates, if any, and whether a kernel ran.
-struct PlainCheck<'a, S: Statement> {
+struct PlainCheck<'a, Lv: Level, S: Statement> {
     statement: &'a S,
-    prepared: &'a S::Prepared<L128>,
+    prepared: &'a S::Prepared<Lv>,
     witness: &'a [u8],
     degree: usize,
 }
 
-impl<'a, S: Statement> PlainCheck<'a, S> {
-    fn constraints(&self) -> Constraints<'a, S> {
+impl<'a, Lv: Level, S: Statement> PlainCheck<'a, Lv, S> {
+    fn constraints(&self) -> Constraints<'a, Lv, S> {
         Constraints {
             statement: self.statement,
             prepared: self.prepared,
@@ -369,10 +396,10 @@ impl<'a, S: Statement> PlainCheck<'a, S> {
     }
 }
 
-impl<S: Statement> WithProducts for PlainCheck<'_, S> {
+impl<Lv: Level, S: Statement> WithProducts<Lv::Field> for PlainCheck<'_, Lv, S> {
     type Output = (Option<usize>, bool);
-    fn run<P: Products>(self, p: P) -> (Option<usize>, bool) {
-        let mut check = CheckPass::new(self.witness, self.degree as u32, p);
+    fn run<P: Products<Lv::Field>>(self, p: P) -> (Option<usize>, bool) {
+        let mut check = CheckPass::<Lv::Field, P>::new(self.witness, self.degree as u32, p);
         p.run_kernel(self.constraints(), &mut check);
         (check.first_failure(), check.ran_kernels())
     }
@@ -381,18 +408,18 @@ impl<S: Statement> WithProducts for PlainCheck<'_, S> {
 /// The prover's hashes of the constraints at the points $`1, \dots, d`$ ([`ProverPass`]): four
 /// points per pass, the remainder one per pass. With the values of kernels dehomogenized where the
 /// statement runs kernels, else homogeneous only.
-struct ProverPasses<'a, S: Statement> {
+struct ProverPasses<'a, Lv: Level, S: Statement> {
     statement: &'a S,
-    prepared: &'a S::Prepared<L128>,
-    tags: &'a [Gf128],
+    prepared: &'a S::Prepared<Lv>,
+    tags: &'a [Lv::Field],
     witness: &'a [u8],
     degree: usize,
-    key: &'a ZkHashKey,
+    key: &'a ZkHashKey<Lv::Field>,
     kernels: bool,
 }
 
-impl<'a, S: Statement> ProverPasses<'a, S> {
-    fn constraints(&self) -> Constraints<'a, S> {
+impl<'a, Lv: Level, S: Statement> ProverPasses<'a, Lv, S> {
+    fn constraints(&self) -> Constraints<'a, Lv, S> {
         Constraints {
             statement: self.statement,
             prepared: self.prepared,
@@ -400,9 +427,9 @@ impl<'a, S: Statement> ProverPasses<'a, S> {
     }
 }
 
-impl<S: Statement> WithProducts for ProverPasses<'_, S> {
-    type Output = Secret<Vec<Gf128>>;
-    fn run<P: Products>(self, p: P) -> Secret<Vec<Gf128>> {
+impl<Lv: Level, S: Statement> WithProducts<Lv::Field> for ProverPasses<'_, Lv, S> {
+    type Output = SecretVec<Lv::Field>;
+    fn run<P: Products<Lv::Field>>(self, p: P) -> SecretVec<Lv::Field> {
         if self.kernels {
             self.passes::<P, true>(p)
         } else {
@@ -411,22 +438,24 @@ impl<S: Statement> WithProducts for ProverPasses<'_, S> {
     }
 }
 
-impl<S: Statement> ProverPasses<'_, S> {
+impl<Lv: Level, S: Statement> ProverPasses<'_, Lv, S> {
     /// The points $`1, \dots, d`$ and their inverses, with one inversion.
-    fn points<P: Products>(&self, p: P) -> (Vec<Gf128>, Vec<Gf128>) {
-        let points: Vec<Gf128> = (1..=self.degree as u128).map(Gf128).collect();
-        let inverses = batch_inverse(&points, p);
+    fn points<P: Products<Lv::Field>>(&self, p: P) -> (Vec<Lv::Field>, Vec<Lv::Field>) {
+        let points: Vec<Lv::Field> = (1..=self.degree as u64)
+            .map(<Lv::Field as Field>::from_u64)
+            .collect();
+        let inverses = batch_inverse::<Lv::Field, P>(&points, p);
         (points, inverses)
     }
 
     /// The hashes at the four points from `4 pass` into `out`.
     #[inline(always)]
-    fn four<P: Products, const FORMS: bool>(
+    fn four<P: Products<Lv::Field>, const FORMS: bool>(
         &self,
         p: P,
-        (points, inverses): (&[Gf128], &[Gf128]),
+        (points, inverses): (&[Lv::Field], &[Lv::Field]),
         pass: usize,
-        out: &mut [Gf128],
+        out: &mut [Lv::Field],
     ) {
         let x = L4(core::array::from_fn(|i| points[4 * pass + i]));
         let x_inv = L4(core::array::from_fn(|i| inverses[4 * pass + i]));
@@ -445,12 +474,12 @@ impl<S: Statement> ProverPasses<'_, S> {
 
     /// The hash at the point of index `point` into `out`.
     #[inline(always)]
-    fn one<P: Products, const FORMS: bool>(
+    fn one<P: Products<Lv::Field>, const FORMS: bool>(
         &self,
         p: P,
-        (points, inverses): (&[Gf128], &[Gf128]),
+        (points, inverses): (&[Lv::Field], &[Lv::Field]),
         point: usize,
-        out: &mut [Gf128],
+        out: &mut [Lv::Field],
     ) {
         let mut eval = ProverPass::<_, _, FORMS>::with_inverses(
             self.tags,
@@ -465,11 +494,11 @@ impl<S: Statement> ProverPasses<'_, S> {
         out.copy_from_slice(&eval.hashes());
     }
 
-    fn passes<P: Products, const FORMS: bool>(&self, p: P) -> Secret<Vec<Gf128>> {
+    fn passes<P: Products<Lv::Field>, const FORMS: bool>(&self, p: P) -> SecretVec<Lv::Field> {
         let d = self.degree;
         let (mut points, mut inverses) = self.points(p);
         let at = (points.as_slice(), inverses.as_slice());
-        let mut z = Secret::new(vec![Gf128::ZERO; d]);
+        let mut z = SecretVec::from_vec(vec![<Lv::Field as Field>::ZERO; d]);
         let full = d / 4;
         let (fours, ones) = z.split_at_mut(4 * full);
         for (pass, out) in fours.chunks_mut(4).enumerate() {
@@ -485,7 +514,7 @@ impl<S: Statement> ProverPasses<'_, S> {
 
 /// The points and their inverses, public values, wiped so that nothing that the prover allocated
 /// goes back with data in it.
-fn wipe_points(points: &mut Vec<Gf128>, inverses: &mut Vec<Gf128>) {
+fn wipe_points<F: Field>(points: &mut Vec<F>, inverses: &mut Vec<F>) {
     if cfg!(feature = "zeroize") {
         side_channel_toolkit::wipe::wipe_vec(points);
         side_channel_toolkit::wipe::wipe_vec(inverses);
@@ -494,9 +523,9 @@ fn wipe_points(points: &mut Vec<Gf128>, inverses: &mut Vec<Gf128>) {
 
 /// How the prover runs the passes of the constraints: one after the other on the calling thread
 /// ([`InOrder`]), or as tasks ([`AsTasks`], with the feature `parallel`).
-trait Passes<S: Statement> {
+trait Passes<Lv: Level, S: Statement> {
     /// The hashes at the points $`1, \dots, d`$.
-    fn run(passes: ProverPasses<'_, S>) -> Secret<Vec<Gf128>>;
+    fn run(passes: ProverPasses<'_, Lv, S>) -> SecretVec<Lv::Field>;
 }
 
 /// The passes one after the other, on the calling thread: four points per pass, the remainder
@@ -505,9 +534,9 @@ trait Passes<S: Statement> {
 struct InOrder;
 
 #[cfg(not(feature = "parallel"))]
-impl<S: Statement> Passes<S> for InOrder {
-    fn run(passes: ProverPasses<'_, S>) -> Secret<Vec<Gf128>> {
-        field::with_products(passes)
+impl<Lv: Level, S: Statement> Passes<Lv, S> for InOrder {
+    fn run(passes: ProverPasses<'_, Lv, S>) -> SecretVec<Lv::Field> {
+        <Lv::Field as Field>::with_products(passes)
     }
 }
 
@@ -516,20 +545,20 @@ impl<S: Statement> Passes<S> for InOrder {
 struct AsTasks;
 
 #[cfg(feature = "parallel")]
-impl<S: Statement> Passes<S> for AsTasks {
-    fn run(passes: ProverPasses<'_, S>) -> Secret<Vec<Gf128>> {
-        field::with_products(TaskPasses(passes))
+impl<Lv: Level, S: Statement> Passes<Lv, S> for AsTasks {
+    fn run(passes: ProverPasses<'_, Lv, S>) -> SecretVec<Lv::Field> {
+        <Lv::Field as Field>::with_products(TaskPasses(passes))
     }
 }
 
 /// [`ProverPasses`] with its passes as tasks.
 #[cfg(feature = "parallel")]
-struct TaskPasses<'a, S: Statement>(ProverPasses<'a, S>);
+struct TaskPasses<'a, Lv: Level, S: Statement>(ProverPasses<'a, Lv, S>);
 
 #[cfg(feature = "parallel")]
-impl<S: Statement> WithProducts for TaskPasses<'_, S> {
-    type Output = Secret<Vec<Gf128>>;
-    fn run<P: Products>(self, p: P) -> Secret<Vec<Gf128>> {
+impl<Lv: Level, S: Statement> WithProducts<Lv::Field> for TaskPasses<'_, Lv, S> {
+    type Output = SecretVec<Lv::Field>;
+    fn run<P: Products<Lv::Field>>(self, p: P) -> SecretVec<Lv::Field> {
         if self.0.kernels {
             self.passes::<P, true>(p)
         } else {
@@ -539,13 +568,13 @@ impl<S: Statement> WithProducts for TaskPasses<'_, S> {
 }
 
 #[cfg(feature = "parallel")]
-impl<S: Statement> TaskPasses<'_, S> {
-    fn passes<P: Products, const FORMS: bool>(&self, p: P) -> Secret<Vec<Gf128>> {
+impl<Lv: Level, S: Statement> TaskPasses<'_, Lv, S> {
+    fn passes<P: Products<Lv::Field>, const FORMS: bool>(&self, p: P) -> SecretVec<Lv::Field> {
         let passes = &self.0;
         let d = passes.degree;
         let (mut points, mut inverses) = passes.points(p);
         let at = (points.as_slice(), inverses.as_slice());
-        let mut z = Secret::new(vec![Gf128::ZERO; d]);
+        let mut z = SecretVec::from_vec(vec![<Lv::Field as Field>::ZERO; d]);
         let full = d / 4;
         let (fours, ones) = z.split_at_mut(4 * full);
         crate::par::join(
@@ -568,23 +597,23 @@ impl<S: Statement> TaskPasses<'_, S> {
 
 /// The verifier's hash of the constraints at $`\Delta`$ ([`VerifierPass`], or [`VerifierEval`]
 /// where $`\Delta = 0`$).
-struct VerifierPasses<'a, S: Statement> {
+struct VerifierPasses<'a, Lv: Level, S: Statement> {
     statement: &'a S,
-    prepared: &'a S::Prepared<L128>,
-    keys: &'a [Gf128],
-    delta: Gf128,
+    prepared: &'a S::Prepared<Lv>,
+    keys: &'a [Lv::Field],
+    delta: Lv::Field,
     degree: usize,
-    key: &'a ZkHashKey,
+    key: &'a ZkHashKey<Lv::Field>,
 }
 
-impl<S: Statement> WithProducts for VerifierPasses<'_, S> {
-    type Output = Gf128;
-    fn run<P: Products>(self, p: P) -> Gf128 {
+impl<Lv: Level, S: Statement> WithProducts<Lv::Field> for VerifierPasses<'_, Lv, S> {
+    type Output = Lv::Field;
+    fn run<P: Products<Lv::Field>>(self, p: P) -> Lv::Field {
         let d = self.degree as u32;
-        match VerifierPass::new(self.keys, self.delta, d, self.key.start(), p) {
+        match VerifierPass::<Lv::Field, P>::new(self.keys, self.delta, d, self.key.start(), p) {
             Some(mut eval) => {
                 p.run_kernel(
-                    Constraints {
+                    Constraints::<Lv, S> {
                         statement: self.statement,
                         prepared: self.prepared,
                     },
@@ -593,8 +622,10 @@ impl<S: Statement> WithProducts for VerifierPasses<'_, S> {
                 eval.hash()
             }
             None => {
-                let mut eval = VerifierEval::new(self.keys, self.delta, d, self.key.start());
-                self.statement.constraints(self.prepared, &mut eval);
+                let mut eval =
+                    VerifierEval::<Lv::Field>::new(self.keys, self.delta, d, self.key.start());
+                self.statement
+                    .constraints::<Lv, _>(self.prepared, &mut eval);
                 eval.hash()
             }
         }
@@ -604,22 +635,22 @@ impl<S: Statement> WithProducts for VerifierPasses<'_, S> {
 /// The coefficients $`A_0, \dots, A_{n-1}`$ of the polynomial of degree at most $`n - 1`$ through
 /// the $`n`$ points $`(x_j, z_j) = (j + 1, z_j)`$, $`j = 0, \dots, n - 1`$, the prover's points
 /// (Lagrange interpolation).
-fn interpolate(z: &[Gf128]) -> Vec<Gf128> {
+fn interpolate<F: Field>(z: &[F]) -> Vec<F> {
     let n = z.len();
     // the points x_m = m + 1
-    let x = |m: usize| Gf128(m as u128 + 1);
-    let mut coeffs = vec![Gf128::ZERO; n];
+    let x = |m: usize| F::from_u64(m as u64 + 1);
+    let mut coeffs = vec![F::ZERO; n];
     // the numerator of each basis polynomial, built in place in one buffer: public, as it depends
     // on the points only, and wiped after
     let mut basis = Vec::with_capacity(n);
     for (j, &zj) in z.iter().enumerate() {
         // the numerator Π_{m ≠ j} (X − x_m) as coefficients, and the denominator
         basis.clear();
-        basis.push(Gf128::ONE);
-        let mut denom = Gf128::ONE;
+        basis.push(F::ONE);
+        let mut denom = F::ONE;
         for m in (0..n).filter(|&m| m != j) {
             // times X + x_m: coefficient k becomes b_{k−1} + b_k x_m, from the top down
-            basis.push(Gf128::ZERO);
+            basis.push(F::ZERO);
             for k in (1..basis.len()).rev() {
                 basis[k] = basis[k - 1] + basis[k] * x(m);
             }
@@ -636,10 +667,10 @@ fn interpolate(z: &[Gf128]) -> Vec<Gf128> {
 }
 
 /// Proves `statement` for `witness` (its bits, least significant first) under the context
-/// `ctx`, with the VOLE parameters of `profile`. `rng` gives 32 bytes of fresh randomness $`\rho`$
-/// in one request, before anything else: a [`CryptoRng`] of `rand_core` 0.10 (re-exported as
-/// `voleith::rand_core`), such as `rand::rng()`, or the operating system's generator in
-/// `rand_core::UnwrapErr`. The same 32 bytes give the same proof.
+/// `ctx`, with the VOLE parameters of `profile`, at its level. `rng` gives 32 bytes of fresh
+/// randomness $`\rho`$ in one request, before anything else: a [`CryptoRng`] of `rand_core` 0.10
+/// (re-exported as `voleith::rand_core`), such as `rand::rng()`, or the operating system's
+/// generator in `rand_core::UnwrapErr`. The same 32 bytes give the same proof.
 ///
 /// With the feature `parallel`, the proof runs as a task on rayon's threads while the calling
 /// thread waits, and its parts as tasks within it: the VOLE commitment, the VOLE check, the
@@ -659,7 +690,10 @@ pub fn prove<L: Level, S: Statement, R: CryptoRng + ?Sized>(
     ctx: &[u8],
     rng: &mut R,
 ) -> Result<Vec<u8>, Error> {
-    L::prove(profile, statement, witness, ctx, rng)
+    let proof =
+        prove_inner::<L, S, R, ProverPassesRun>(profile, statement, witness, ctx, rng, true);
+    side_channel_toolkit::wipe::wipe_stack_after::<PROVER_STACK_WIPE>();
+    proof
 }
 
 /// How [`prove`] runs the passes of the constraints: as tasks with the feature `parallel`.
@@ -668,19 +702,6 @@ type ProverPassesRun = AsTasks;
 /// How [`prove`] runs the passes of the constraints: in order on the calling thread.
 #[cfg(not(feature = "parallel"))]
 type ProverPassesRun = InOrder;
-
-/// [`prove`] at $`\lambda = 128`$ ([`Level::prove`]).
-pub(crate) fn prove_128<S: Statement, R: CryptoRng + ?Sized>(
-    profile: &Profile<L128>,
-    statement: &S,
-    witness: &[u8],
-    ctx: &[u8],
-    rng: &mut R,
-) -> Result<Vec<u8>, Error> {
-    let proof = prove_inner::<S, R, ProverPassesRun>(profile, statement, witness, ctx, rng, true);
-    side_channel_toolkit::wipe::wipe_stack_after::<PROVER_STACK_WIPE>();
-    proof
-}
 
 /// The bytes of stack that [`prove`] overwrites after the proof: the round keys that the AES
 /// kernels of the tree and of the leaves made as they went, and the other copies of secrets that
@@ -698,21 +719,22 @@ pub(crate) const PROVER_STACK_WIPE: usize = 16 * 1024;
 /// [`prove`] without the checks of the witness: a cheating prover, for the tests that a proof of
 /// a false statement is rejected. Never use it otherwise.
 #[doc(hidden)]
-pub fn prove_unchecked<S: Statement, R: CryptoRng + ?Sized>(
-    profile: &Profile<L128>,
+pub fn prove_unchecked<L: Level, S: Statement, R: CryptoRng + ?Sized>(
+    profile: &Profile<L>,
     statement: &S,
     witness: &[u8],
     ctx: &[u8],
     rng: &mut R,
 ) -> Result<Vec<u8>, Error> {
-    let proof = prove_inner::<S, R, ProverPassesRun>(profile, statement, witness, ctx, rng, false);
+    let proof =
+        prove_inner::<L, S, R, ProverPassesRun>(profile, statement, witness, ctx, rng, false);
     side_channel_toolkit::wipe::wipe_stack_after::<PROVER_STACK_WIPE>();
     proof
 }
 
 #[inline(never)]
-fn prove_inner<S: Statement, R: CryptoRng + ?Sized, T: Passes<S>>(
-    profile: &Profile<L128>,
+fn prove_inner<L: Level, S: Statement, R: CryptoRng + ?Sized, T: Passes<L, S>>(
+    profile: &Profile<L>,
     statement: &S,
     witness: &[u8],
     ctx: &[u8],
@@ -733,18 +755,18 @@ fn prove_inner<S: Statement, R: CryptoRng + ?Sized, T: Passes<S>>(
     let mut rho = Secret::new([0u8; 32]);
     rng.fill_bytes(rho.as_mut());
     par::whole(par::Data::Secret, || {
-        prove_body::<S, T>(profile, statement, witness, ctx, &shape, &rho, check)
+        prove_body::<L, S, T>(profile, statement, witness, ctx, &shape, &rho, check)
     })
 }
 
 /// The proof of [`prove_inner`] once its checks have passed and `rho` is drawn.
 #[inline(never)]
-fn prove_body<S: Statement, T: Passes<S>>(
-    profile: &Profile<L128>,
+fn prove_body<L: Level, S: Statement, T: Passes<L, S>>(
+    profile: &Profile<L>,
     statement: &S,
     witness: &[u8],
     ctx: &[u8],
-    shape: &Shape<L128>,
+    shape: &Shape<L>,
     rho: &Secret<[u8; 32]>,
     check: bool,
 ) -> Result<Vec<u8>, Error> {
@@ -752,6 +774,8 @@ fn prove_body<S: Statement, T: Passes<S>>(
     #[cfg(feature = "constant-time")]
     let _dit = side_channel_toolkit::dit::DitGuard::new();
     let (ell, d) = (shape.witness_bits, shape.degree);
+    let lb = L::LAMBDA / 8;
+    let hb = vole_hash_bytes::<L>();
     let mut trace = Trace::new("prove");
     let lhat = shape.lhat_bytes();
     let mut proof = vec![0u8; shape.proof_bytes()];
@@ -765,34 +789,30 @@ fn prove_body<S: Statement, T: Passes<S>>(
     let mut committed = None;
     let mut commit = || {
         let mu = hash_mu(shape, &public, ctx);
-        let mut h3 = Hasher::new(Oracle::H3);
+        let mut h3 = XofHasher::<L::Xof>::new(Oracle::H3);
         h3.update(witness);
-        h3.update(&mu);
+        h3.update(mu.as_bytes());
         h3.update(rho.as_ref());
-        let mut seeds = Secret::new([0u8; 32]);
-        h3.finish().read(seeds.as_mut());
-        let r: Secret<Seed> = Secret::new(seeds[..16].try_into().expect("16 bytes"));
-        let iv_pre: [u8; 16] = seeds[16..].try_into().expect("16 bytes");
+        // the root seed r, λ bits, then iv_pre, 128 bits
+        let mut seeds = h3.finish();
+        let mut r = Wiped(L::Seed::ZERO);
+        seeds.read(r.0.as_bytes_mut());
+        let mut iv_pre = [0u8; 16];
+        seeds.read(&mut iv_pre);
         let iv = {
-            let mut h4 = Hasher::new(Oracle::H4);
+            let mut h4 = XofHasher::<L::Xof>::new(Oracle::H4);
             h4.update(&iv_pre);
-            h4.update(&mu);
+            h4.update(mu.as_bytes());
             h4.finish_array::<16>()
         };
-        committed = Some((mu, iv_pre, vole::commit(profile, &r, &iv, lhat)));
+        committed = Some((mu, iv_pre, vole::commit(profile, &r.0, &iv, lhat)));
     };
     let plain = || {
         if !check {
             return Ok(true);
         }
-        let zero_chall = [0u8; ZK_HASH_SEED_BYTES];
-        let prepared = statement.prepare(&Challenge::new(zero_chall));
-        match field::with_products(PlainCheck {
-            statement,
-            prepared: &prepared,
-            witness,
-            degree: d,
-        }) {
+        let prepared = statement.prepare(&Challenge::<L>::of(L::ChallengeBytes::ZERO));
+        match plain_check_and_kernels::<L, S>(statement, &prepared, witness) {
             (Some(index), _) => Err(Error::WitnessDoesNotSatisfy(index)),
             (None, ran) => Ok(ran),
         }
@@ -815,24 +835,25 @@ fn prove_body<S: Statement, T: Passes<S>>(
     let mut columns = None;
     let (u_tilde, d_masked, chall2, prepared) = par::beside(
         par::Data::Secret,
-        || columns = Some(vole::transpose(&vc.v, 0, ell + (d - 1) * LAMBDA)),
+        || columns = Some(L::transpose(true, &vc.v, 0, ell + (d - 1) * L::LAMBDA)),
         || {
-            let chall1 = {
-                let mut h = Hasher::new(Oracle::H2_1);
-                h.update(&mu);
-                h.update(&vc.com);
-                h.update(&vc.c);
-                h.update(&iv_pre);
-                // a Fiat–Shamir challenge, public, although it hashes commitments to secrets
-                // (`ctgrind`)
-                side_channel_toolkit::ctgrind::declassify(h.finish_array::<VOLE_HASH_SEED_BYTES>())
-            };
+            let mut chall1 = [0u8; MAX_CHALL1_BYTES];
+            let chall1 = &mut chall1[..chall1_bytes::<L>()];
+            let mut h = XofHasher::<L::Xof>::new(Oracle::H2_1);
+            h.update(mu.as_bytes());
+            h.update(vc.com.as_bytes());
+            h.update(&vc.c);
+            h.update(&iv_pre);
+            h.finish().read(chall1);
+            // a Fiat–Shamir challenge, public, although it hashes commitments to secrets
+            // (`ctgrind`)
+            side_channel_toolkit::ctgrind::public(chall1);
             let mut d_masked = Secret::new(vec![0u8; ell / 8]);
             for ((m, w), u) in d_masked.iter_mut().zip(witness).zip(vc.u.iter()) {
                 *m = w ^ u;
             }
-            let (u_tilde, chall2) = prover_chall2(&chall1, &vc.v, &vc.u, &d_masked);
-            let prepared = statement.prepare(&Challenge::new(chall2));
+            let (u_tilde, chall2) = prover_chall2::<L>(chall1, &vc.v, &vc.u, &d_masked);
+            let prepared = statement.prepare(&Challenge::<L>::of(chall2));
             (u_tilde, d_masked, chall2, prepared)
         },
     );
@@ -840,22 +861,22 @@ fn prove_body<S: Statement, T: Passes<S>>(
     let columns = columns.expect("the columns");
 
     // 4. QuickSilver: the constraints at the points 1, …, d, interpolated, then masked
-    let u_cols: Secret<Vec<Gf128>> = Secret::new(
+    let u_cols = SecretVec::from_vec(
         (0..d - 1)
             .map(|k| {
-                let start = (ell + k * LAMBDA) / 8;
-                Gf128::from_slice(&vc.u[start..start + LAMBDA_BYTES])
+                let start = (ell + k * L::LAMBDA) / 8;
+                <L::Field as Field>::from_le_slice(&vc.u[start..start + lb])
             })
             .collect(),
     );
-    let v_masks = Secret::new(mask_elements(&columns, ell, d));
-    let key = ZkHashKey::new(&chall2);
+    let v_masks = SecretVec::from_vec(mask_elements::<L>(&columns, ell, d));
+    let key = ZkHashKey::<L::Field>::new(chall2.as_bytes());
     // The combined polynomial has degree at most d − 1: its X^d coefficient is the combination
     // of the constraints' values, which the plain check found zero one by one (a cheating
     // prover that skips the check sends a polynomial that the verifier's check at Δ refuses).
     // So d points suffice, the points 1, …, d (none zero, `cs::ProverPass`): four per pass, the
     // remainder one per pass.
-    let z = T::run(ProverPasses {
+    let z = T::run(ProverPasses::<L, S> {
         statement,
         prepared: &prepared,
         tags: &columns[..ell],
@@ -866,8 +887,8 @@ fn prove_body<S: Statement, T: Passes<S>>(
     });
     debug_assert_eq!(z.len(), d);
     trace.phase("constraints at d points");
-    let a = Secret::new(interpolate(&z));
-    let mut a_tilde = vec![Gf128::ZERO; d];
+    let a = SecretVec::from_vec(interpolate(&z));
+    let mut a_tilde = vec![<L::Field as Field>::ZERO; d];
     for (k, at) in a_tilde.iter_mut().enumerate() {
         let mask = if k == 0 {
             v_masks[0]
@@ -881,17 +902,17 @@ fn prove_body<S: Statement, T: Passes<S>>(
 
     // the fields of the proof known so far
     let off_u = n_c;
-    let off_d = off_u + VOLE_HASH_BYTES;
+    let off_d = off_u + hb;
     let off_a = off_d + ell / 8;
-    let off_coms = off_a + (d - 1) * LAMBDA_BYTES;
-    let off_nodes = off_coms + profile.tau() * 3 * LAMBDA_BYTES;
-    let off_chall3 = off_nodes + profile.t_open() * LAMBDA_BYTES;
-    let off_iv = off_chall3 + LAMBDA_BYTES;
+    let off_coms = off_a + (d - 1) * lb;
+    let off_nodes = off_coms + profile.tau() * 3 * lb;
+    let off_chall3 = off_nodes + profile.t_open() * lb;
+    let off_iv = off_chall3 + lb;
     let off_ctr = off_iv + 16;
-    proof[off_u..off_d].copy_from_slice(&u_tilde);
+    proof[off_u..off_d].copy_from_slice(&u_tilde[..hb]);
     proof[off_d..off_a].copy_from_slice(&d_masked);
     for (k, at) in a_tilde[1..].iter().enumerate() {
-        proof[off_a + 16 * k..off_a + 16 * (k + 1)].copy_from_slice(&at.to_le_bytes());
+        at.write_le(&mut proof[off_a + lb * k..off_a + lb * (k + 1)]);
     }
     proof[off_iv..off_ctr].copy_from_slice(&iv_pre);
 
@@ -899,24 +920,26 @@ fn prove_body<S: Statement, T: Passes<S>>(
     // several hashed at once and tried in order, until the last w_grind bits are zero and the
     // opening keeps within T_open nodes
     trace.phase("interpolation, masks");
-    let mut a_bytes = Vec::with_capacity(d * LAMBDA_BYTES);
-    for at in &a_tilde {
-        a_bytes.extend_from_slice(&at.to_le_bytes());
+    let mut a_bytes = vec![0u8; d * lb];
+    for (at, out) in a_tilde.iter().zip(a_bytes.chunks_exact_mut(lb)) {
+        at.write_le(out);
     }
     // public buffers, reused across the counters and wiped after, as every buffer of a proof (the
     // marks in a buffer that the process keeps, wiped when it goes back)
     let mut marked = Buf::zeroed(2 * profile.leaves() - 1, true);
     let mut i_delta = Vec::with_capacity(profile.tau());
-    let found = crate::sponge::grind::<{ crate::sponge::RATE_128 }, 16, _>(
-        &[&chall2, &a_bytes],
+    let found = L::grind(
+        &[chall2.as_bytes(), &a_bytes],
         Oracle::H2_3 as u8,
         |ctr, h| {
+            let mut chall3 = [0u8; MAX_LAMBDA_BYTES];
+            chall3[..lb].copy_from_slice(h);
             // a Fiat–Shamir challenge, public (`ctgrind`)
-            let chall3 = side_channel_toolkit::ctgrind::declassify(h);
-            if !profile.challenge_is_ground(&chall3) {
+            side_channel_toolkit::ctgrind::public(&mut chall3);
+            if !profile.challenge_is_ground(&chall3[..lb]) {
                 return None;
             }
-            profile.decode_challenge_into(&chall3, &mut i_delta);
+            profile.decode_challenge_into(&chall3[..lb], &mut i_delta);
             if !bavc::opening_fits(profile, &mut marked, &i_delta) {
                 return None;
             }
@@ -932,14 +955,14 @@ fn prove_body<S: Statement, T: Passes<S>>(
         return Err(Error::GrindingFailed);
     };
     for (i, com) in opening.coms.iter().enumerate() {
-        proof[off_coms + 48 * i..off_coms + 48 * (i + 1)].copy_from_slice(&com[..]);
+        proof[off_coms + 3 * lb * i..off_coms + 3 * lb * (i + 1)].copy_from_slice(com.as_bytes());
     }
     for (i, node) in opening.nodes.iter().enumerate() {
-        proof[off_nodes + 16 * i..off_nodes + 16 * (i + 1)].copy_from_slice(&node[..]);
+        proof[off_nodes + lb * i..off_nodes + lb * (i + 1)].copy_from_slice(node.as_bytes());
     }
     crate::wipe_public(&mut opening.coms);
     crate::wipe_public(&mut opening.nodes);
-    proof[off_chall3..off_iv].copy_from_slice(&chall3);
+    proof[off_chall3..off_iv].copy_from_slice(&chall3[..lb]);
     proof[off_ctr..].copy_from_slice(&ctr.to_le_bytes());
     trace.phase("grinding, opening");
     trace.done();
@@ -951,48 +974,57 @@ fn prove_body<S: Statement, T: Passes<S>>(
 const ROWS_PER_TASK: usize = 16;
 
 /// `VOLEHash(chall1, ·)` of the $`\lambda`$ rows of `rows` and, after them, of `u` if given, into
-/// `out`, in tasks of [`ROWS_PER_TASK`].
-fn vole_hashes(
+/// `out`, one output of [`vole_hash_bytes`] after the other, in tasks of [`ROWS_PER_TASK`].
+fn vole_hashes<L: Level>(
     kind: par::Data,
-    chall1: &[u8; VOLE_HASH_SEED_BYTES],
+    chall1: &[u8],
     rows: &vole::Rows,
     u: Option<&[u8]>,
-    out: &mut [[u8; VOLE_HASH_BYTES]],
+    out: &mut [u8],
 ) {
-    let hasher = VoleHasher::new(chall1);
-    par::for_each_chunk(kind, out, ROWS_PER_TASK, |t, hashes| {
-        for (k, h) in hashes.iter_mut().enumerate() {
+    let hb = vole_hash_bytes::<L>();
+    let hasher = L::VoleHasher::new(chall1);
+    par::for_each_chunk(kind, out, ROWS_PER_TASK * hb, |t, hashes| {
+        for (k, h) in hashes.chunks_exact_mut(hb).enumerate() {
             let b = ROWS_PER_TASK * t + k;
-            *h = hasher.hash(match u {
-                Some(u) if b == LAMBDA => u,
-                _ => rows.row(b),
-            });
+            hasher.hash_into(
+                match u {
+                    Some(u) if b == L::LAMBDA => u,
+                    _ => rows.row(b),
+                },
+                h,
+            );
         }
     });
 }
 
-/// The prover's `ũ = VOLEHash(chall1, u)` and
-/// `chall2 = H2^2(chall1 ‖ ũ ‖ VOLEHash(chall1, V_b)_b ‖ d)`. Not inlined, so that the 2.3 KiB of
-/// the hashes lie beside the frames of the passes rather than above them.
+/// The prover's `ũ = VOLEHash(chall1, u)` (in the first bytes of an array as long as the largest
+/// level's) and `chall2 = H2^2(chall1 ‖ ũ ‖ VOLEHash(chall1, V_b)_b ‖ d)`. Not inlined, so that
+/// its frame lies beside those of the passes rather than above them.
 #[inline(never)]
-fn prover_chall2(
-    chall1: &[u8; VOLE_HASH_SEED_BYTES],
+fn prover_chall2<L: Level>(
+    chall1: &[u8],
     v: &vole::Rows,
     u: &[u8],
     d: &[u8],
-) -> ([u8; VOLE_HASH_BYTES], [u8; ZK_HASH_SEED_BYTES]) {
-    let mut hashes = [[0u8; VOLE_HASH_BYTES]; LAMBDA + 1];
-    vole_hashes(par::Data::Secret, chall1, v, Some(u), &mut hashes);
-    let u_tilde = hashes[LAMBDA];
-    let mut h = Hasher::new(Oracle::H2_2);
+) -> ([u8; MAX_LAMBDA_BYTES + B_BITS / 8], L::ChallengeBytes) {
+    let hb = vole_hash_bytes::<L>();
+    // the hashes of the rows of V, then ũ: secret, in a buffer that the process keeps, wiped when
+    // it goes back
+    let mut hashes = Buf::<u8>::zeroed((L::LAMBDA + 1) * hb, true);
+    vole_hashes::<L>(par::Data::Secret, chall1, v, Some(u), &mut hashes);
+    let mut u_tilde = [0u8; MAX_LAMBDA_BYTES + B_BITS / 8];
+    u_tilde[..hb].copy_from_slice(&hashes[L::LAMBDA * hb..]);
+    let mut h = XofHasher::<L::Xof>::new(Oracle::H2_2);
     h.update(chall1);
-    h.update(&u_tilde);
-    for row in &hashes[..LAMBDA] {
-        h.update(row);
-    }
+    h.update(&u_tilde[..hb]);
+    // the rows' hashes one after the other, as absorbed row by row
+    h.update(&hashes[..L::LAMBDA * hb]);
     h.update(d);
+    let mut chall2 = L::ChallengeBytes::ZERO;
+    h.finish().read(chall2.as_bytes_mut());
     // a Fiat–Shamir challenge, public (`ctgrind`)
-    let chall2 = side_channel_toolkit::ctgrind::declassify(h.finish_array::<ZK_HASH_SEED_BYTES>());
+    side_channel_toolkit::ctgrind::public(chall2.as_bytes_mut());
     (u_tilde, chall2)
 }
 
@@ -1000,19 +1032,21 @@ fn prover_chall2(
 /// $`\mathrm{VOLEHash}(Q_b) \oplus \Delta_b \tilde u`$ for $`V_b`$, with the bits $`\Delta_b`$
 /// of `chall3`. Not inlined, as [`prover_chall2`].
 #[inline(never)]
-fn verifier_chall2(
-    chall1: &[u8; VOLE_HASH_SEED_BYTES],
+fn verifier_chall2<L: Level>(
+    chall1: &[u8],
     q: &vole::Rows,
     u_tilde: &[u8],
-    chall3: &[u8; LAMBDA_BYTES],
+    chall3: &[u8],
     d: &[u8],
-) -> [u8; ZK_HASH_SEED_BYTES] {
-    let mut hashes = [[0u8; VOLE_HASH_BYTES]; LAMBDA];
-    vole_hashes(par::Data::Public, chall1, q, None, &mut hashes);
-    let mut h = Hasher::new(Oracle::H2_2);
+) -> L::ChallengeBytes {
+    let hb = vole_hash_bytes::<L>();
+    // public, in a buffer that the process keeps
+    let mut hashes = Buf::<u8>::zeroed(L::LAMBDA * hb, false);
+    vole_hashes::<L>(par::Data::Public, chall1, q, None, &mut hashes);
+    let mut h = XofHasher::<L::Xof>::new(Oracle::H2_2);
     h.update(chall1);
     h.update(u_tilde);
-    for (b, q_tilde) in hashes.iter_mut().enumerate() {
+    for (b, q_tilde) in hashes.chunks_exact_mut(hb).enumerate() {
         if (chall3[b / 8] >> (b % 8)) & 1 == 1 {
             for (x, u) in q_tilde.iter_mut().zip(u_tilde) {
                 *x ^= u;
@@ -1021,12 +1055,15 @@ fn verifier_chall2(
         h.update(q_tilde);
     }
     h.update(d);
-    h.finish_array::<ZK_HASH_SEED_BYTES>()
+    let mut chall2 = L::ChallengeBytes::ZERO;
+    h.finish().read(chall2.as_bytes_mut());
+    chall2
 }
 
-/// Verifies `proof` for `statement` under the context `ctx` and `profile`. With the feature
-/// `parallel`, the VOLE reconstruction, the VOLE check and the transposition run as tasks, as in
-/// [`prove`].
+/// Verifies `proof` for `statement` under the context `ctx` and `profile`, at its level. With the
+/// feature `parallel`, the VOLE reconstruction, the VOLE check and the transposition run as tasks,
+/// as in [`prove`], and the verification as one task of the pool, so that each of its parts
+/// enters the pool from a thread of the pool (`par::whole`).
 ///
 /// # Errors
 /// [`Error::UnsupportedStatement`], [`Error::ProofLength`], [`Error::ChallengeNotGround`],
@@ -1037,26 +1074,15 @@ pub fn verify<L: Level, S: Statement>(
     ctx: &[u8],
     proof: &[u8],
 ) -> Result<(), Error> {
-    L::verify(profile, statement, ctx, proof)
-}
-
-/// [`verify`] at $`\lambda = 128`$ ([`Level::verify`]): with the feature `parallel`, as one task of
-/// the pool, so that each of its parts enters the pool from a thread of the pool (`par::whole`).
-pub(crate) fn verify_128<S: Statement>(
-    profile: &Profile<L128>,
-    statement: &S,
-    ctx: &[u8],
-    proof: &[u8],
-) -> Result<(), Error> {
     par::whole(par::Data::Public, || {
         verify_body(profile, statement, ctx, proof)
     })
 }
 
-/// The verification of [`verify_128`].
+/// The verification of [`verify`].
 #[inline(never)]
-fn verify_body<S: Statement>(
-    profile: &Profile<L128>,
+fn verify_body<L: Level, S: Statement>(
+    profile: &Profile<L>,
     statement: &S,
     ctx: &[u8],
     proof: &[u8],
@@ -1069,23 +1095,32 @@ fn verify_body<S: Statement>(
             actual: proof.len(),
         });
     }
+    let lb = L::LAMBDA / 8;
     let lhat = shape.lhat_bytes();
     let parts = Parts::split(&shape, proof);
     let mut trace = Trace::new("verify");
-    let chall3: [u8; LAMBDA_BYTES] = parts.chall3.try_into().expect("16 bytes");
-    if !profile.challenge_is_ground(&chall3) {
+    let chall3 = parts.chall3;
+    if !profile.challenge_is_ground(chall3) {
         return Err(Error::ChallengeNotGround);
     }
     let mu = hash_mu(&shape, &public_of(statement), ctx);
     let iv = {
-        let mut h4 = Hasher::new(Oracle::H4);
+        let mut h4 = XofHasher::<L::Xof>::new(Oracle::H4);
         h4.update(parts.iv_pre);
-        h4.update(&mu);
+        h4.update(mu.as_bytes());
         h4.finish_array::<16>()
     };
-    let i_delta = profile.decode_challenge(&chall3);
-    let coms: Vec<LeafCommitment> = parts.coms.as_chunks::<48>().0.to_vec();
-    let nodes: Vec<Seed> = parts.nodes.as_chunks::<16>().0.to_vec();
+    let i_delta = profile.decode_challenge(chall3);
+    let coms: Vec<L::LeafCom> = parts
+        .coms
+        .chunks_exact(3 * lb)
+        .map(L::LeafCom::from_slice)
+        .collect();
+    let nodes: Vec<L::Seed> = parts
+        .nodes
+        .chunks_exact(lb)
+        .map(L::Seed::from_slice)
+        .collect();
     let (com, q) = vole::reconstruct(profile, &i_delta, &coms, &nodes, parts.c, &iv, lhat)
         .ok_or(Error::MalformedOpening)?;
     trace.phase("VOLE reconstruction (tree, leaves, expansion)");
@@ -1093,12 +1128,12 @@ fn verify_body<S: Statement>(
     // chall1, the VOLE check, chall2 and the statement's preparation, with the transposition
     // beside them, as a task: Δ added to the columns of the bits of the masked witness that are
     // one
-    let delta = Gf128::from_le_bytes(chall3);
+    let delta = <L::Field as Field>::from_le_slice(chall3);
     let mut columns = None;
     let (chall2, prepared) = par::beside(
         par::Data::Public,
         || {
-            let mut c = vole::transpose_as(par::Data::Public, &q, 0, ell + (d - 1) * LAMBDA);
+            let mut c = L::transpose(false, &q, 0, ell + (d - 1) * L::LAMBDA);
             for (i, col) in c.iter_mut().enumerate().take(ell) {
                 if (parts.d[i / 8] >> (i % 8)) & 1 == 1 {
                     *col += delta;
@@ -1107,24 +1142,24 @@ fn verify_body<S: Statement>(
             columns = Some(c);
         },
         || {
-            let chall1 = {
-                let mut h = Hasher::new(Oracle::H2_1);
-                h.update(&mu);
-                h.update(&com);
-                h.update(parts.c);
-                h.update(parts.iv_pre);
-                h.finish_array::<VOLE_HASH_SEED_BYTES>()
-            };
-            let chall2 = verifier_chall2(&chall1, &q, parts.u_tilde, &chall3, parts.d);
-            let prepared = statement.prepare(&Challenge::new(chall2));
+            let mut chall1 = [0u8; MAX_CHALL1_BYTES];
+            let chall1 = &mut chall1[..chall1_bytes::<L>()];
+            let mut h = XofHasher::<L::Xof>::new(Oracle::H2_1);
+            h.update(mu.as_bytes());
+            h.update(com.as_bytes());
+            h.update(parts.c);
+            h.update(parts.iv_pre);
+            h.finish().read(chall1);
+            let chall2 = verifier_chall2::<L>(chall1, &q, parts.u_tilde, chall3, parts.d);
+            let prepared = statement.prepare(&Challenge::<L>::of(chall2));
             (chall2, prepared)
         },
     );
     let columns = columns.expect("the columns");
-    let q_masks = mask_elements(&columns, ell, d);
-    let key = ZkHashKey::new(&chall2);
+    let q_masks = mask_elements::<L>(&columns, ell, d);
+    let key = ZkHashKey::<L::Field>::new(chall2.as_bytes());
     trace.phase("VOLE check, chall2, prepare, transpose");
-    let mut a0 = field::with_products(VerifierPasses {
+    let mut a0 = <L::Field as Field>::with_products(VerifierPasses::<L, S> {
         statement,
         prepared: &prepared,
         keys: &columns[..ell],
@@ -1133,24 +1168,27 @@ fn verify_body<S: Statement>(
         key: &key,
     });
     trace.phase("constraints at Δ");
-    let mut power = Gf128::ONE;
+    let mut power = <L::Field as Field>::ONE;
     for q_k in &q_masks {
         a0 += *q_k * power;
         power *= delta;
     }
     let mut power = delta;
-    for chunk in parts.a_tilde.as_chunks::<16>().0 {
-        a0 += Gf128::from_le_bytes(*chunk) * power;
+    for chunk in parts.a_tilde.chunks_exact(lb) {
+        a0 += <L::Field as Field>::from_le_slice(chunk) * power;
         power *= delta;
     }
-    let mut h = Hasher::new(Oracle::H2_3);
-    h.update(&chall2);
-    h.update(&a0.to_le_bytes());
+    let mut a0_bytes = [0u8; MAX_LAMBDA_BYTES];
+    a0.write_le(&mut a0_bytes);
+    let mut h = XofHasher::<L::Xof>::new(Oracle::H2_3);
+    h.update(chall2.as_bytes());
+    h.update(&a0_bytes[..lb]);
     h.update(parts.a_tilde);
     h.update(parts.ctr);
-    let expected = h.finish_array::<LAMBDA_BYTES>();
+    let mut expected = [0u8; MAX_LAMBDA_BYTES];
+    h.finish().read(&mut expected[..lb]);
     trace.done();
-    if expected == chall3 {
+    if expected[..lb] == *chall3 {
         Ok(())
     } else {
         Err(Error::Rejected)
