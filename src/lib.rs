@@ -104,7 +104,7 @@ pub mod vole;
 
 pub use crate::{
     cs::{Challenge, Eval, Lanes, Statement, Val, Vals},
-    field::{Field, Gf128},
+    field::{Field, Gf128, Gf192, Gf256},
     keep::release_buffers,
     level::{L128, Level},
     profile::Profile,

@@ -1,0 +1,656 @@
+//! $`\mathrm{GF}(2^{192})`$ and $`\mathrm{GF}(2^{256})`$, the fields of the levels
+//! $`\lambda = 192`$ and $`256`$, as FAEST v2 defines them: modulo $`x^{192} + x^7 + x^2 + x + 1`$ and
+//! $`x^{256} + x^{10} + x^5 + x^2 + 1`$. An element is its little-endian 64-bit limbs, bit `i` of
+//! the integer they make the coefficient of $`x^i`$, so that its little-endian bytes are FAEST's
+//! encoding.
+//!
+//! A product is Karatsuba's over the limbs, six 64-bit carry-less products at 192 bits and nine at
+//! 256 (three over the halves of 128 bits, three each), on the carry-less multiplication of each
+//! backend ([`Clmul`]), then the reduction: the high half times the modulus's low terms, whose bits
+//! that overflow are folded in again. Every step is the same for every operand: constant time.
+
+use core::{
+    fmt,
+    hash::Hash,
+    ops::{Add, AddAssign, Mul, MulAssign, Sub, SubAssign},
+};
+
+use super::{Clmul, Field, Portable};
+use crate::sealed::Sealed;
+
+/// An element of $`\mathrm{GF}(2^{192})`$, the field of the level $`\lambda = 192`$: three
+/// little-endian 64-bit limbs, bit `i` of the 192-bit integer the coefficient of $`x^i`$.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, zeroize::Zeroize)]
+pub struct Gf192(pub [u64; 3]);
+
+/// An element of $`\mathrm{GF}(2^{256})`$, the field of the level $`\lambda = 256`$: four
+/// little-endian 64-bit limbs, bit `i` of the 256-bit integer the coefficient of $`x^i`$.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, zeroize::Zeroize)]
+pub struct Gf256(pub [u64; 4]);
+
+impl fmt::Debug for Gf192 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Gf192({:#018x}_{:016x}_{:016x})",
+            self.0[2], self.0[1], self.0[0]
+        )
+    }
+}
+
+impl fmt::Debug for Gf256 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Gf256({:#018x}_{:016x}_{:016x}_{:016x})",
+            self.0[3], self.0[2], self.0[1], self.0[0]
+        )
+    }
+}
+
+/// The low and high 64 bits of a 128-bit value.
+#[inline(always)]
+const fn halves(x: u128) -> (u64, u64) {
+    (x as u64, (x >> 64) as u64)
+}
+
+/// The 384-bit carry-less product of two 192-bit polynomials, six limbs, by Karatsuba over the
+/// three limbs: six 64-bit products.
+#[inline(always)]
+pub(super) fn clmul192<C: Clmul>(a: &[u64; 3], b: &[u64; 3]) -> [u64; 6] {
+    let d0 = C::clmul64(a[0], b[0]);
+    let d1 = C::clmul64(a[1], b[1]);
+    let d2 = C::clmul64(a[2], b[2]);
+    // the cross products a_i b_j + a_j b_i
+    let e01 = C::clmul64(a[0] ^ a[1], b[0] ^ b[1]) ^ d0 ^ d1;
+    let e02 = C::clmul64(a[0] ^ a[2], b[0] ^ b[2]) ^ d0 ^ d2;
+    let e12 = C::clmul64(a[1] ^ a[2], b[1] ^ b[2]) ^ d1 ^ d2;
+    // d0 + e01 X + (e02 + d1) X^2 + e12 X^3 + d2 X^4 with X = x^64, each term 128 bits
+    let c = [d0, e01, e02 ^ d1, e12, d2];
+    let mut r = [0u64; 6];
+    for (k, ck) in c.iter().enumerate() {
+        let (lo, hi) = halves(*ck);
+        r[k] ^= lo;
+        r[k + 1] ^= hi;
+    }
+    r
+}
+
+/// Reduces the 384-bit product `r`: $`x^{192} \equiv x^7 + x^2 + x + 1`$. The high 192 bits `h`
+/// times those four terms overflow by at most 7 bits, which are folded into `h` first: their
+/// product with the four terms is at most 14 bits and cannot overflow again.
+#[inline(always)]
+pub(super) const fn reduce192(r: &[u64; 6]) -> [u64; 3] {
+    let o = (r[5] >> 63) ^ (r[5] >> 62) ^ (r[5] >> 57);
+    let h = [r[3] ^ o, r[4], r[5]];
+    let mut out = [r[0] ^ h[0], r[1] ^ h[1], r[2] ^ h[2]];
+    let shifts = [1u32, 2, 7];
+    let mut i = 0;
+    while i < 3 {
+        let s = shifts[i];
+        out[0] ^= h[0] << s;
+        out[1] ^= (h[1] << s) | (h[0] >> (64 - s));
+        out[2] ^= (h[2] << s) | (h[1] >> (64 - s));
+        i += 1;
+    }
+    out
+}
+
+/// $`a \cdot b`$ in $`\mathrm{GF}(2^{192})`$.
+#[inline(always)]
+pub(super) fn mul192_k<C: Clmul>(a: &[u64; 3], b: &[u64; 3]) -> [u64; 3] {
+    reduce192(&clmul192::<C>(a, b))
+}
+
+/// The 512-bit carry-less product of two 256-bit polynomials, four 128-bit words, by Karatsuba
+/// over the halves of 128 bits, each product of halves Karatsuba's over 64 bits: nine 64-bit
+/// products.
+#[inline(always)]
+pub(super) fn clmul256<C: Clmul>(a: &[u64; 4], b: &[u64; 4]) -> [u128; 4] {
+    let join = |lo: u64, hi: u64| lo as u128 | (hi as u128) << 64;
+    let (a0, a1) = (join(a[0], a[1]), join(a[2], a[3]));
+    let (b0, b1) = (join(b[0], b[1]), join(b[2], b[3]));
+    let p0 = super::karatsuba(C::clmul64, a0, b0);
+    let p2 = super::karatsuba(C::clmul64, a1, b1);
+    let m = super::karatsuba(C::clmul64, a0 ^ a1, b0 ^ b1);
+    // the cross product a0 b1 + a1 b0
+    let p1 = (m.0 ^ p0.0 ^ p2.0, m.1 ^ p0.1 ^ p2.1);
+    [p0.0, p0.1 ^ p1.0, p1.1 ^ p2.0, p2.1]
+}
+
+/// Reduces the 512-bit product `r`: $`x^{256} \equiv x^{10} + x^5 + x^2 + 1`$. The high 256 bits
+/// `h` times those four terms overflow by at most 10 bits, which are folded into `h` first: their
+/// product with the four terms is at most 20 bits and cannot overflow again.
+#[inline(always)]
+pub(super) const fn reduce256(r: &[u128; 4]) -> [u64; 4] {
+    let o = (r[3] >> 126) ^ (r[3] >> 123) ^ (r[3] >> 118);
+    let h = [r[2] ^ o, r[3]];
+    let mut out = [r[0] ^ h[0], r[1] ^ h[1]];
+    let shifts = [2u32, 5, 10];
+    let mut i = 0;
+    while i < 3 {
+        let s = shifts[i];
+        out[0] ^= h[0] << s;
+        out[1] ^= (h[1] << s) | (h[0] >> (128 - s));
+        i += 1;
+    }
+    let (l0, l1) = halves(out[0]);
+    let (l2, l3) = halves(out[1]);
+    [l0, l1, l2, l3]
+}
+
+/// $`a \cdot b`$ in $`\mathrm{GF}(2^{256})`$.
+#[inline(always)]
+pub(super) fn mul256_k<C: Clmul>(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+    reduce256(&clmul256::<C>(a, b))
+}
+
+/// $`a \cdot b`$ in $`\mathrm{GF}(2^{192})`$, one call where the instructions are detected at run
+/// time.
+#[inline(always)]
+fn mul192(a: &[u64; 3], b: &[u64; 3]) -> [u64; 3] {
+    #[cfg(target_arch = "aarch64")]
+    if let Some(t) = super::arm::token() {
+        return super::arm::mul192(t, a, b);
+    }
+    #[cfg(target_arch = "x86_64")]
+    if let Some(t) = super::x86::token() {
+        return super::x86::mul192(t, a, b);
+    }
+    mul192_k::<Portable>(a, b)
+}
+
+/// $`a \cdot b`$ in $`\mathrm{GF}(2^{256})`$, one call where the instructions are detected at run
+/// time.
+#[inline(always)]
+fn mul256(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+    #[cfg(target_arch = "aarch64")]
+    if let Some(t) = super::arm::token() {
+        return super::arm::mul256(t, a, b);
+    }
+    #[cfg(target_arch = "x86_64")]
+    if let Some(t) = super::x86::token() {
+        return super::x86::mul256(t, a, b);
+    }
+    mul256_k::<Portable>(a, b)
+}
+
+/// The methods that the two fields share, written once: their bytes, $`x \cdot`$, powers, the
+/// inverse, `sum_poly` and the embedding.
+macro_rules! large_field {
+    ($name:ident, $limbs:literal, $bytes:literal, $bits:literal, $modulus:expr, $kernel:ident,
+     $mul:ident, $alpha:ident, $embed:ident, $level:literal) => {
+        impl $name {
+            /// `0`.
+            pub const ZERO: Self = Self([0; $limbs]);
+            /// `1`.
+            pub const ONE: Self = {
+                let mut l = [0; $limbs];
+                l[0] = 1;
+                Self(l)
+            };
+            /// The generator $`x`$.
+            pub const X: Self = {
+                let mut l = [0; $limbs];
+                l[0] = 2;
+                Self(l)
+            };
+
+            #[doc = concat!("The element of ", $bytes, " little-endian bytes (`ToField`).")]
+            #[inline]
+            pub fn from_le_bytes(bytes: [u8; $bytes]) -> Self {
+                Self(core::array::from_fn(|i| {
+                    u64::from_le_bytes(bytes[8 * i..8 * i + 8].try_into().expect("8 bytes"))
+                }))
+            }
+
+            #[doc = concat!("The element of the first ", $bytes, " bytes of `bytes`.")]
+            ///
+            /// # Panics
+            #[doc = concat!("If `bytes` has fewer than ", $bytes, " bytes.")]
+            #[inline]
+            pub fn from_slice(bytes: &[u8]) -> Self {
+                Self::from_le_bytes(bytes[..$bytes].try_into().expect("the bytes of an element"))
+            }
+
+            #[doc = concat!("The ", $bytes, " little-endian bytes (`ToBits`).")]
+            #[inline]
+            pub fn to_le_bytes(self) -> [u8; $bytes] {
+                let mut out = [0u8; $bytes];
+                for (chunk, limb) in out.chunks_exact_mut(8).zip(self.0) {
+                    chunk.copy_from_slice(&limb.to_le_bytes());
+                }
+                out
+            }
+
+            /// The bit `b` as `0` or `1`.
+            #[inline(always)]
+            pub const fn from_bit(b: u8) -> Self {
+                let mut l = [0; $limbs];
+                l[0] = (b & 1) as u64;
+                Self(l)
+            }
+
+            /// $`\mathit{self} \cdot x`$.
+            #[doc(hidden)]
+            #[inline(always)]
+            pub const fn double(self) -> Self {
+                let carry = 0u64.wrapping_sub(self.0[$limbs - 1] >> 63);
+                let mut l = [0u64; $limbs];
+                let mut i = $limbs - 1;
+                while i > 0 {
+                    l[i] = (self.0[i] << 1) | (self.0[i - 1] >> 63);
+                    i -= 1;
+                }
+                l[0] = (self.0[0] << 1) ^ (carry & $modulus);
+                Self(l)
+            }
+
+            /// $`\mathit{self} \cdot \mathit{rhs}`$ with the portable carry-less multiplication.
+            #[doc(hidden)]
+            #[inline]
+            pub fn mul_portable(self, rhs: Self) -> Self {
+                Self($kernel::<Portable>(&self.0, &rhs.0))
+            }
+
+            /// $`\mathit{self}^2`$.
+            #[inline(always)]
+            pub fn square(self) -> Self {
+                self * self
+            }
+
+            #[doc = concat!(
+                "$`\\mathit{self}^{-1} = \\mathit{self}^{2^{", $bits, "} - 2}`$, with ",
+                "$`0^{-1} = 0`$, by a fixed chain of squarings and products (Itoh and Tsujii's): ",
+                "its time does not depend on the element. Used for public values."
+            )]
+            pub fn inv(self) -> Self {
+                // t = self^(2^m - 1), from m = 1 along the bits of n = BITS - 1: m to 2m, then
+                // m + 1 where the bit is set, until m = n; then self^(2^(n + 1) - 2) = t^2
+                let n: u32 = $bits - 1;
+                let mut t = self;
+                let mut m = 1u32;
+                for bit in (0..u32::BITS - 1 - n.leading_zeros()).rev() {
+                    let mut s = t;
+                    for _ in 0..m {
+                        s = s.square();
+                    }
+                    t = s * t;
+                    m *= 2;
+                    if (n >> bit) & 1 == 1 {
+                        t = t.square() * self;
+                        m += 1;
+                    }
+                }
+                debug_assert_eq!(m, n);
+                t.square()
+            }
+
+            /// $`\sum_i v_i x^i`$ (FAEST's `sum_poly`): field elements combined into one.
+            #[doc(hidden)]
+            pub fn sum_poly(v: &[Self]) -> Self {
+                v.iter()
+                    .rev()
+                    .fold(Self::ZERO, |acc, &vi| acc.double() + vi)
+            }
+
+            /// The embedding of the $`\mathrm{GF}(2^8)`$ element `b` (FAEST's `ByteCombine` of its
+            /// bits): $`\sum_i \mathrm{bit}_i(b) \beta^i`$, where $`\beta`$ is the root of
+            /// $`x^8 + x^4 + x^3 + x + 1`$ that FAEST uses. For public bytes: a lookup.
+            #[inline(always)]
+            pub fn embed(b: u8) -> Self {
+                $embed[b as usize]
+            }
+        }
+
+        impl Sealed for $name {}
+
+        #[doc = concat!("An element of the field of ", $level, ".")]
+        impl Field for $name {
+            const ZERO: Self = Self::ZERO;
+            const ONE: Self = Self::ONE;
+            const ALPHA: [Self; 7] = $alpha;
+
+            #[inline(always)]
+            fn from_bit(b: u8) -> Self {
+                Self::from_bit(b)
+            }
+
+            #[inline(always)]
+            fn embed(b: u8) -> Self {
+                Self::embed(b)
+            }
+
+            #[inline(always)]
+            fn square(self) -> Self {
+                Self::square(self)
+            }
+
+            #[inline]
+            fn inv(self) -> Self {
+                Self::inv(self)
+            }
+
+            fn kept() -> &'static crate::keep::Slots<Self> {
+                static KEPT: crate::keep::Slots<$name> = crate::keep::Slots::new();
+                &KEPT
+            }
+        }
+
+        impl Add for $name {
+            type Output = Self;
+            #[inline(always)]
+            #[allow(clippy::suspicious_arithmetic_impl)] // addition in characteristic 2
+            fn add(self, rhs: Self) -> Self {
+                Self(core::array::from_fn(|i| self.0[i] ^ rhs.0[i]))
+            }
+        }
+
+        impl AddAssign for $name {
+            #[inline(always)]
+            fn add_assign(&mut self, rhs: Self) {
+                *self = *self + rhs;
+            }
+        }
+
+        impl Sub for $name {
+            type Output = Self;
+            #[inline(always)]
+            #[allow(clippy::suspicious_arithmetic_impl)] // subtraction is addition
+            fn sub(self, rhs: Self) -> Self {
+                self + rhs
+            }
+        }
+
+        impl SubAssign for $name {
+            #[inline(always)]
+            #[allow(clippy::suspicious_op_assign_impl)] // subtraction is addition
+            fn sub_assign(&mut self, rhs: Self) {
+                *self += rhs;
+            }
+        }
+
+        impl Mul for $name {
+            type Output = Self;
+            #[inline(always)]
+            fn mul(self, rhs: Self) -> Self {
+                Self($mul(&self.0, &rhs.0))
+            }
+        }
+
+        impl MulAssign for $name {
+            #[inline(always)]
+            fn mul_assign(&mut self, rhs: Self) {
+                *self = *self * rhs;
+            }
+        }
+
+        impl core::iter::Sum for $name {
+            fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
+                iter.fold(Self::ZERO, |a, b| a + b)
+            }
+        }
+
+        /// The embedding of every element of $`\mathrm{GF}(2^8)`$.
+        static $embed: [$name; 256] = {
+            let mut t = [$name::ZERO; 256];
+            let mut b = 0;
+            while b < 256 {
+                let mut v = [0u64; $limbs];
+                v[0] = b as u64 & 1;
+                let mut i = 1;
+                while i < 8 {
+                    if (b >> i) & 1 == 1 {
+                        let mut j = 0;
+                        while j < $limbs {
+                            v[j] ^= $alpha[i - 1].0[j];
+                            j += 1;
+                        }
+                    }
+                    i += 1;
+                }
+                t[b] = $name(v);
+                b += 1;
+            }
+            t
+        };
+    };
+}
+
+large_field!(
+    Gf192,
+    3,
+    24,
+    192,
+    0x87,
+    mul192_k,
+    mul192,
+    ALPHA_192,
+    EMBED_192,
+    "the level λ = 192"
+);
+large_field!(
+    Gf256,
+    4,
+    32,
+    256,
+    0x425,
+    mul256_k,
+    mul256,
+    ALPHA_256,
+    EMBED_256,
+    "the level λ = 256"
+);
+
+/// $`\beta, \beta^2, \dots, \beta^7`$ for the root $`\beta`$ of $`x^8 + x^4 + x^3 + x + 1`$ in
+/// $`\mathrm{GF}(2^{192})`$ that FAEST uses: the one root of the eight that faest-rs's vectors of
+/// the embedding select (`LargeFieldByteCombineBits.json`), computed with SageMath and equal to
+/// faest-rs's `ALPHA` of `GF192`.
+pub(super) const ALPHA_192: [Gf192; 7] = [
+    Gf192([
+        0xccc8_a3d5_6f38_9763,
+        0xe665_d76c_966e_bdea,
+        0x310b_c814_0e6b_3662,
+    ]),
+    Gf192([
+        0xb233_619e_7cf4_50bb,
+        0x7bf6_1f19_d563_3f26,
+        0xda93_3726_d491_db34,
+    ]),
+    Gf192([
+        0x9c6d_2c13_f539_8a0d,
+        0x8232_e377_0632_8d19,
+        0x0c3b_0d70_3c75_4ef6,
+    ]),
+    Gf192([
+        0xdd20_747c_bd2b_f75d,
+        0x7a55_42ab_0058_d22e,
+        0x45ec_519c_94bc_1251,
+    ]),
+    Gf192([
+        0xd8d5_0ce2_8ace_2bf8,
+        0x0816_8cb7_67de_be84,
+        0xd67d_146a_4ba6_7045,
+    ]),
+    Gf192([
+        0x970f_9c76_eed5_e1ba,
+        0xf3ea_f7ae_5fd7_2048,
+        0x29a6_bd5f_696c_ea43,
+    ]),
+    Gf192([
+        0xf594_5dc2_6506_8571,
+        0x6019_fd62_3906_e9d3,
+        0xc77c_5654_0f87_c4b0,
+    ]),
+];
+
+/// $`\beta, \beta^2, \dots, \beta^7`$ in $`\mathrm{GF}(2^{256})`$, as [`ALPHA_192`].
+pub(super) const ALPHA_256: [Gf256; 7] = [
+    Gf256([
+        0x9697_8842_0bde_fee7,
+        0xbed6_8d38_a047_4e67,
+        0xdf22_9845_f8f1_e16a,
+        0x04c9_a8cf_20c9_5833,
+    ]),
+    Gf256([
+        0xa95a_f52a_d522_89c1,
+        0x2ba5_c48d_2c42_072f,
+        0xd14a_0d37_6c00_b0ea,
+        0x064e_4d69_9c5b_4af1,
+    ]),
+    Gf256([
+        0x55da_b383_3f80_9d1d,
+        0x1771_831e_533b_0f57,
+        0xfb96_573f_ad3f_ac10,
+        0x6195_e3db_7011_f68d,
+    ]),
+    Gf256([
+        0xde01_0519_b01b_cdd5,
+        0x7527_5891_1a30_e3f6,
+        0x2a07_78b6_489e_a03f,
+        0x56c2_4fd6_4f76_8838,
+    ]),
+    Gf256([
+        0x98c2_f529_e98a_30b6,
+        0x1bc4_dbd4_40f1_8482,
+        0x2fbe_0994_7d49_a981,
+        0x2227_0b6d_7157_4ffc,
+    ]),
+    Gf256([
+        0x9e75_afb9_de44_670b,
+        0xaced_66c6_66f1_afbc,
+        0xf001_253f_f299_1f7e,
+        0xc03d_372f_d1fa_29f3,
+    ]),
+    Gf256([
+        0xba43_b698_b332_e88b,
+        0x5237_c4d6_25b8_6f0d,
+        0x2f65_2b2a_f4e8_1545,
+        0x133e_ea09_d26b_7bb8,
+    ]),
+];
+
+#[cfg(test)]
+mod tests {
+    use rand::{RngExt, SeedableRng, rngs::StdRng};
+
+    use super::*;
+
+    fn r192(rng: &mut StdRng) -> Gf192 {
+        Gf192(core::array::from_fn(|_| rng.random()))
+    }
+
+    fn r256(rng: &mut StdRng) -> Gf256 {
+        Gf256(core::array::from_fn(|_| rng.random()))
+    }
+
+    /// The product by shifts and additions, the reference of the kernels.
+    fn mul_by_doubling<F: Copy + Add<Output = F>>(
+        a: F,
+        b_bits: impl Iterator<Item = bool>,
+        zero: F,
+        double: impl Fn(F) -> F,
+    ) -> F {
+        let mut acc = zero;
+        let mut p = a;
+        for bit in b_bits {
+            if bit {
+                acc = acc + p;
+            }
+            p = double(p);
+        }
+        acc
+    }
+
+    fn bits<const N: usize>(l: [u64; N]) -> impl Iterator<Item = bool> {
+        (0..64 * N).map(move |i| (l[i / 64] >> (i % 64)) & 1 == 1)
+    }
+
+    #[test]
+    fn products_agree_with_shifts_and_additions_and_across_backends() {
+        let mut rng = StdRng::seed_from_u64(0x6c61_7267);
+        for _ in 0..200 {
+            let (a, b) = (r192(&mut rng), r192(&mut rng));
+            let expected = mul_by_doubling(a, bits(b.0), Gf192::ZERO, Gf192::double);
+            assert_eq!(a * b, expected);
+            assert_eq!(a.mul_portable(b), expected);
+            let (a, b) = (r256(&mut rng), r256(&mut rng));
+            let expected = mul_by_doubling(a, bits(b.0), Gf256::ZERO, Gf256::double);
+            assert_eq!(a * b, expected);
+            assert_eq!(a.mul_portable(b), expected);
+        }
+    }
+
+    #[test]
+    fn field_axioms() {
+        let mut rng = StdRng::seed_from_u64(0x6669_656c);
+        for _ in 0..50 {
+            let (a, b, c) = (r192(&mut rng), r192(&mut rng), r192(&mut rng));
+            assert_eq!((a * b) * c, a * (b * c));
+            assert_eq!(a * (b + c), a * b + a * c);
+            assert_eq!(a * b, b * a);
+            assert_eq!(a * Gf192::ONE, a);
+            assert_eq!(a * a.inv(), Gf192::ONE);
+            let (a, b, c) = (r256(&mut rng), r256(&mut rng), r256(&mut rng));
+            assert_eq!((a * b) * c, a * (b * c));
+            assert_eq!(a * (b + c), a * b + a * c);
+            assert_eq!(a * b, b * a);
+            assert_eq!(a * Gf256::ONE, a);
+            assert_eq!(a * a.inv(), Gf256::ONE);
+        }
+        assert_eq!(Gf192::ZERO.inv(), Gf192::ZERO);
+        assert_eq!(Gf256::ZERO.inv(), Gf256::ZERO);
+        // the reduction's edge: x^(n - 1) times x, and the all-ones element squared
+        let top192 = Gf192([0, 0, 1 << 63]);
+        assert_eq!(top192 * Gf192::X, Gf192([0x87, 0, 0]));
+        let top256 = Gf256([0, 0, 0, 1 << 63]);
+        assert_eq!(top256 * Gf256::X, Gf256([0x425, 0, 0, 0]));
+        let ones = Gf256([u64::MAX; 4]);
+        assert_eq!(
+            ones * ones,
+            mul_by_doubling(ones, bits(ones.0), Gf256::ZERO, Gf256::double)
+        );
+    }
+
+    /// The embedding is a homomorphism of fields: of sums and of the products of AES's field.
+    #[test]
+    fn the_embedding_is_a_homomorphism() {
+        fn aes_mul(mut a: u8, mut b: u8) -> u8 {
+            let mut r = 0u8;
+            while b != 0 {
+                if b & 1 == 1 {
+                    r ^= a;
+                }
+                let carry = a >> 7;
+                a = (a << 1) ^ (carry * 0x1b);
+                b >>= 1;
+            }
+            r
+        }
+        for x in 0..=255u8 {
+            for y in [0u8, 1, 2, 3, 0x53, 0xca, 0xff, x.wrapping_mul(7)] {
+                assert_eq!(Gf192::embed(x) + Gf192::embed(y), Gf192::embed(x ^ y));
+                assert_eq!(
+                    Gf192::embed(x) * Gf192::embed(y),
+                    Gf192::embed(aes_mul(x, y))
+                );
+                assert_eq!(Gf256::embed(x) + Gf256::embed(y), Gf256::embed(x ^ y));
+                assert_eq!(
+                    Gf256::embed(x) * Gf256::embed(y),
+                    Gf256::embed(aes_mul(x, y))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bytes_round_trip() {
+        let mut rng = StdRng::seed_from_u64(0x6279_7465);
+        let a = r192(&mut rng);
+        assert_eq!(Gf192::from_le_bytes(a.to_le_bytes()), a);
+        assert_eq!(Gf192::from_slice(&a.to_le_bytes()), a);
+        let b = r256(&mut rng);
+        assert_eq!(Gf256::from_le_bytes(b.to_le_bytes()), b);
+        assert_eq!(Gf192::X.to_le_bytes()[0], 2);
+    }
+}

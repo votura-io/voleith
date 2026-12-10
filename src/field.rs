@@ -146,6 +146,10 @@ pub trait Field:
     fn kept() -> &'static crate::keep::Slots<Self>;
 }
 
+mod large;
+
+pub use large::{Gf192, Gf256};
+
 /// An element of $`\mathrm{GF}(2^{128})`$, the field of [`L128`](crate::L128). Bit `i` of the
 /// integer is the coefficient of $`x^i`$.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, zeroize::Zeroize)]
@@ -1077,6 +1081,18 @@ mod arm {
     }
 
     entry!(mul, mul_tf, (a: u128, b: u128) -> u128, mul_single(a, b));
+    entry!(
+        mul192,
+        mul192_tf,
+        (a: &[u64; 3], b: &[u64; 3]) -> [u64; 3],
+        super::large::mul192_k::<Pmull>(a, b)
+    );
+    entry!(
+        mul256,
+        mul256_tf,
+        (a: &[u64; 4], b: &[u64; 4]) -> [u64; 4],
+        super::large::mul256_k::<Pmull>(a, b)
+    );
 
     /// A single product ([`super::mul`]), inlined where the target has PMULL and a call elsewhere:
     /// the halves of the operands taken from the general registers, the partial products in vector
@@ -1295,6 +1311,18 @@ mod x86 {
     }
 
     entry!(mul, mul_tf, (a: u128, b: u128) -> u128, super::mul_halves_k::<Pclmul>(a, b));
+    entry!(
+        mul192,
+        mul192_tf,
+        (a: &[u64; 3], b: &[u64; 3]) -> [u64; 3],
+        super::large::mul192_k::<Pclmul>(a, b)
+    );
+    entry!(
+        mul256,
+        mul256_tf,
+        (a: &[u64; 4], b: &[u64; 4]) -> [u64; 4],
+        super::large::mul256_k::<Pclmul>(a, b)
+    );
     entry!(mul4, mul4_tf, (a: &[u128; 4], b: &[u128; 4]) -> [u128; 4], super::mul4_k::<Pclmul>(a, b));
     entry!(
         zk_absorb,

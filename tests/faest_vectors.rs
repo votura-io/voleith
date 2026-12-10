@@ -1,5 +1,5 @@
 //! The FAEST anchor: the building blocks reproduce the test vectors of faest-rs (FAEST v2) byte
-//! for byte, at λ = 128 for both profiles. See `tests/data/faest/README.md` for the provenance of
+//! for byte, at λ = 128 for both profiles, and the fields at λ = 192 and 256 too. See `tests/data/faest/README.md` for the provenance of
 //! the vectors. Large outputs are compared through faest-rs's digest `hash_array`, the first 64
 //! bytes of SHAKE256.
 
@@ -9,7 +9,7 @@ use shake::{
     digest::{ExtendableOutput, Update, XofReader},
 };
 use voleith::{
-    Gf128, L128, Profile, bavc,
+    Gf128, Gf192, Gf256, L128, Profile, bavc,
     prg::Prg,
     uhash::{VoleHasher, ZkHashKey, leaf_hash},
     vole,
@@ -51,38 +51,59 @@ fn profile_of(mode: &str) -> Profile<L128> {
     }
 }
 
-#[test]
-fn large_field_multiplication() {
+/// The products of one level's entry of `LargeFieldMul.json`, in the field `F`.
+fn products_of<F: Copy + PartialEq + core::fmt::Debug + core::ops::Mul<Output = F>>(
+    lambda: u64,
+    from: impl Fn(&[u8]) -> F,
+) -> usize {
     let mut n = 0;
     for entry in data("LargeFieldMul.json").as_array().unwrap() {
-        if entry["lambda"] != 128 {
+        if entry["lambda"] != lambda {
             continue;
         }
         for triple in entry["database"].as_array().unwrap() {
-            let [a, b, c] = [0, 1, 2].map(|i| Gf128::from_slice(&hex(triple[i].as_str().unwrap())));
-            assert_eq!(a * b, c);
-            assert_eq!(b * a, c);
+            let [a, b, c] = [0, 1, 2].map(|i| from(&hex(triple[i].as_str().unwrap())));
+            assert_eq!(a * b, c, "lambda {lambda}");
+            assert_eq!(b * a, c, "lambda {lambda}");
             n += 1;
         }
     }
-    assert!(n >= 5, "{n} products");
+    n
 }
 
 #[test]
-fn byte_combine_bits() {
+fn large_field_multiplication() {
+    assert!(products_of(128, Gf128::from_slice) >= 5);
+    assert!(products_of(192, Gf192::from_slice) >= 5);
+    assert!(products_of(256, Gf256::from_slice) >= 5);
+}
+
+/// The embeddings of one level's entry of `LargeFieldByteCombineBits.json`, in the field `F`.
+fn embeddings_of<F: PartialEq + core::fmt::Debug>(
+    lambda: u64,
+    from: impl Fn(&[u8]) -> F,
+    embed: impl Fn(u8) -> F,
+) -> usize {
     let mut n = 0;
     for entry in data("LargeFieldByteCombineBits.json").as_array().unwrap() {
-        if entry["lambda"] != 128 {
+        if entry["lambda"] != lambda {
             continue;
         }
         for pair in entry["database"].as_array().unwrap() {
             let x = pair[0].as_u64().unwrap() as u8;
-            let expected = Gf128::from_slice(&hex(pair[1].as_str().unwrap()));
-            assert_eq!(Gf128::embed(x), expected, "byte {x}");
+            let expected = from(&hex(pair[1].as_str().unwrap()));
+            assert_eq!(embed(x), expected, "lambda {lambda}, byte {x}");
             n += 1;
         }
     }
-    assert!(n >= 3);
+    n
+}
+
+#[test]
+fn byte_combine_bits() {
+    assert!(embeddings_of(128, Gf128::from_slice, Gf128::embed) >= 3);
+    assert!(embeddings_of(192, Gf192::from_slice, Gf192::embed) >= 3);
+    assert!(embeddings_of(256, Gf256::from_slice, Gf256::embed) >= 3);
 }
 
 #[test]
