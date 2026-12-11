@@ -3,6 +3,15 @@
 All notable changes to this crate are listed here. The crate follows [semantic
 versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
+## [Unreleased]
+
+### Added
+
+- `.github/workflows/release.yml`: a tag `vX.Y.Z` publishes that version to crates.io through
+  crates.io's trusted publishing, with no token stored in the repository, once it has checked
+  that the version in `Cargo.toml`, an entry of this changelog and a passing run of CI on a
+  commit of `main` agree with the tag.
+
 ## [0.3.1] - 2026-12-11
 
 The security levels λ = 192 and 256, with the parameters of FAEST-192s, FAEST-192f, FAEST-256s and
