@@ -501,7 +501,10 @@ fn proofs_of<L: Level, S: Statement>(name: &str, st: &S, w: &[u8]) {
 /// With the feature `parallel`, each proof enters rayon's pool once from this thread, which takes a
 /// slot of the pool's queue of injected jobs (`par::whole`). The queue frees each block of 63
 /// slots once they are used, with pointers to jobs in it, which a watch that it fell in would count
-/// as data: so this binary makes fewer than 63 entries in all, about 35.
+/// as data: so this binary makes fewer than 63 entries in all. It made 47 on 2026-12-11, counted in
+/// a copy of `src/par.rs` with the features `parallel` and `constant-time`: 29 for the proofs, 12
+/// for the FAEST signatures and 6 for the VOLE commitment. Before FAEST's signatures entered the
+/// pool once each, they made 70 alone, and the binary failed in the order of its names.
 #[test]
 fn a_proof_frees_no_secret() {
     let _serial = serial();
@@ -562,7 +565,8 @@ fn proofs_at<L: Level>(uov: &uov::Params, all: bool) {
 /// A FAEST v3 signature with each parameter set frees nothing with data in it, secret or public,
 /// with the feature `zeroize`, and keeps no buffer with data in it but the leaf commitments of the
 /// vector commitment, as a proof does. Without it more do. The signature, which it returns, is not
-/// freed.
+/// freed. With the feature `parallel`, a signature enters the pool once from this thread, as a
+/// proof does, which takes one slot of the queue that [`a_proof_frees_no_secret`] counts.
 #[test]
 fn a_faest_signature_frees_no_secret() {
     let _serial = serial();

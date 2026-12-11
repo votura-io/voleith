@@ -22,9 +22,10 @@ transposition of 37,376 columns took 1.07 times, and 0.99 times in a run of 24 r
   voleith's proofs: one key of LeafHash for every leaf, the masks committed through the Chinese
   remainder theorem with the tables of the reference implementation, which a test checks against
   the identity of Appendix B.6 of the specification, the VOLE check of four outputs, the hash H5,
-  and the QuickSilver proof of degree 7 over the AES gadget. The keys of all 100 counts of the
-  submission's known answers at each level, and the signatures of its first 4 counts of each set
-  (all 100 with `VOLEITH_FAEST_KAT=all`), are reproduced and the signatures verify
+  and the QuickSilver proof of degree 7 over the AES gadget. With the feature `parallel`, a
+  signature or a verification runs as one task of the pool, as a proof does. The keys of all 100
+  counts of the submission's known answers at each level, and the signatures of its first 4 counts
+  of each set (all 100 with `VOLEITH_FAEST_KAT=all`), are reproduced and the signatures verify
   (`tests/data/faest-v3`). See `docs/faest.md`.
 - `gadgets::aes`: AES-128, AES-192 and AES-256 over one or two blocks as FAEST v3's one-way
   function: `Layout`, the AES in the clear (`owf`), the witness (`write_witness`) and the

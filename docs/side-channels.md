@@ -328,11 +328,13 @@ How the wiping is checked:
   keys of the nodes when it is dropped, at every level. With the feature `parallel` it inspects the
   blocks that rayon's threads free as well, with the same result: the tasks of a proof are rayon's
   jobs on the stack, and a thread outside the pool waits on a latch that rayon keeps for it, so that
-  they allocate nothing of their own. A proof enters the pool once from outside, which takes a slot
-  of rayon's queue of injected jobs, whose blocks of 63 slots rayon frees once they are used, with
-  pointers to jobs in them: the test makes fewer than 63 entries in all, about 35, so that no such
-  block falls in a watch. A FAEST signature with each of the six sets frees nothing with data in it
-  and keeps nothing with data in it but the leaf commitments.
+  they allocate nothing of their own. A proof or a FAEST signature enters the pool once from
+  outside, which takes a slot of rayon's queue of injected jobs, whose blocks of 63 slots rayon
+  frees once they are used, with pointers to jobs in them: the test makes fewer than 63 entries in
+  all, 47 on 2026-12-11, so that no such block falls in a watch. A FAEST signature with each of the
+  six sets frees nothing with data in it and keeps nothing with data in it but the leaf
+  commitments. Its first form entered the pool once for each of its parts, 70 entries for the
+  test's signatures alone, and CI's macOS runner caught a freed block in a watch.
 * `examples/stack_depth.rs` measures the stack that a proof uses at each level. At λ = 128, at most
   11,848 bytes on x86-64 Linux (an AMD EPYC) and 8,280 on AArch64 macOS (an Apple M4) for 0.3.1 on
   2026-12-10, against 10,152 on the EPYC and on CI's x86-64 Linux, 8,776 on AArch64 Linux and 8,328
@@ -341,8 +343,8 @@ How the wiping is checked:
   code of GF(2¹⁹²) and GF(2²⁵⁶) alone: it moves with changes outside the code that runs. At 192 and
   256, at most 13,784 and 16,472 bytes on the EPYC and 15,112 and 17,848 on the M4. With the
   feature `parallel` the proof runs as a task on a thread of the pool, and the calling thread uses
-  at most 3,960 bytes (an Apple M4, 0.3.0). A FAEST signature used at most 13,016, 16,424 and
-  22,648 bytes at the three levels on the EPYC and 10,904, 16,056 and 20,472 on the M4 on
+  at most 3,960 bytes (an Apple M4, 0.3.0). A FAEST signature used at most 13,000, 16,424 and
+  22,648 bytes at the three levels on the EPYC and 10,904, 16,056 and 20,488 on the M4 on
   2026-12-11, once the AES gadget's rounds kept their values in the evaluator's vectors rather than
   on the stack: its first form used 21,496 bytes at λ = 128 on the M4. The AES gadget's `owf` and
   `write_witness` used at most 520 bytes of their 4 KiB. It also checks that nothing is left in the bytes that `prove`,

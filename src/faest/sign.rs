@@ -11,6 +11,7 @@ use crate::{
     keep::Buf,
     level::{Bytes, Level, Wiped},
     oracle::{Oracle, XofHasher},
+    par,
     proof::{self, Error},
     uhash::ZkHashKey,
 };
@@ -180,14 +181,20 @@ pub fn sign_with_randomness<L: Level>(
     msg: &[u8],
     rho: &[u8],
 ) -> Result<Vec<u8>, Error> {
-    let sig = sign_body(set, sk, msg, rho);
-    wipe_stack_of::<L>();
-    sig
+    // with the feature `parallel`, one task of the pool, as a proof is (`par::whole`): the parts of
+    // the signature enter the pool from one of its threads rather than from this one each time,
+    // which would take a slot of the pool's queue of injected jobs per part, and the stack that the
+    // signature used is overwritten on the thread that ran it
+    par::whole(par::Data::secret::<L>(), || {
+        let sig = sign_body(set, sk, msg, rho);
+        wipe_stack_of::<L>();
+        sig
+    })
 }
 
 /// The bytes of stack that [`sign_with_randomness`] overwrites below its frame after a signature at
-/// $`\lambda = 128`$, where its frames and the AES gadget's values may hold secrets: 1.88 times
-/// what a signature used on the machines of `docs/faest.md` (13,016 bytes on x86-64 Linux, 10,904
+/// $`\lambda = 128`$, where its frames and the AES gadget's values may hold secrets: 1.89 times
+/// what a signature used on the machines of `docs/faest.md` (13,000 bytes on x86-64 Linux, 10,904
 /// on AArch64 macOS), more than the 16 KiB of `prove`, which would have left 1.26 times
 /// (`examples/stack_depth.rs`).
 pub(crate) const SIGN_STACK_WIPE: usize = 24 * 1024;
@@ -366,6 +373,17 @@ fn sign_body<L: Level>(
 /// [`Error::ProofLength`], [`Error::ChallengeNotGround`], [`Error::MalformedOpening`],
 /// [`Error::Rejected`].
 pub fn verify<L: Level>(
+    set: &ParameterSet<L>,
+    pk: &PublicKey<L>,
+    msg: &[u8],
+    sig: &[u8],
+) -> Result<(), Error> {
+    // with the feature `parallel`, one task of the pool, as a verification is (`par::whole`)
+    par::whole(par::Data::Public, || verify_body(set, pk, msg, sig))
+}
+
+/// The work of [`verify`].
+fn verify_body<L: Level>(
     set: &ParameterSet<L>,
     pk: &PublicKey<L>,
     msg: &[u8],

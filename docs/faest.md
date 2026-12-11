@@ -145,9 +145,11 @@ implementation does.
 * A signature frees nothing with data in it, and keeps no buffer with data in it but the leaf
   commitments of the vector commitment, as a proof does (`tests/wipe.rs`). `sign` overwrites
   24 KiB of stack below its frame at λ = 128 and 40 KiB at 192 and 256 when it returns, at least
-  1.8 times what a signature used on 2026-12-11: 13,016, 16,424 and 22,648 bytes at the three
-  levels on x86-64 Linux (an AMD EPYC), 10,904, 16,056 and 20,472 on AArch64 macOS (an Apple M4).
-  The 16 KiB of `prove` would have left a margin of 1.26 at λ = 128 on x86-64.
+  1.8 times what a signature used on 2026-12-11: 13,000, 16,424 and 22,648 bytes at the three
+  levels on x86-64 Linux (an AMD EPYC), 10,904, 16,056 and 20,488 on AArch64 macOS (an Apple M4).
+  The 16 KiB of `prove` would have left a margin of 1.26 at λ = 128 on x86-64. With the feature
+  `parallel` a signature runs as one task on a thread of the pool, as a proof does, and that thread
+  overwrites the same bytes of its own stack after it.
 
 ## Performance
 
