@@ -113,7 +113,9 @@ control, which gives both classes the same input and must pass, and a power by s
 multiply is a leak that must show. A test that flags is repeated once with another seed, in a new
 process, and fails only if the repeat flags too. Since 0.3.1 the repeat runs in a new process,
 because on AMD EPYC processors a flag can hold in every repeat within one process and not in the
-next process (below).
+next process (below). CI builds the screen with every function aligned to 64 bytes
+(`RUSTFLAGS="-C llvm-args=-align-all-functions=6"`), so that where the timed code lands does not
+move with unrelated code (below), and a screen run by hand is best built so too.
 
 On 2026-12-08, for voleith 0.2.1 with side-channel-toolkit 0.1.8, with 100,000 measurements per
 test, every one of the 34 tests behaved as expected and none needed a repeat (the targets of
@@ -239,6 +241,28 @@ one that holds in a repeat within its process, does not show that an operation's
 its secret through its code. For the transposition, Memcheck and the assembly checker, which find
 no branch or address that depends on the rows, remain the evidence. The screen keeps the target
 and its input.
+
+### Flags that move with the placement of the code, on AMD processors
+
+On 2026-12-11, once FAEST's code was added, the clean test of VOLEHash over GF(2²⁵⁶) failed, flag
+and repeat, in both runs of CI on GitHub's AMD EPYC 7763 (|t| 14.58 and 9.74, then 7.61 and 8.37),
+where it had passed in the 5 runs before (1.64 to 3.41). Its code had not changed. On the AMD EPYC
+(Zen 3) of `docs/performance.md`, one idle core, the screen of 0.3.1 passed the test in 8 of 8
+runs, alternated with the screen of the new code, which failed it in 8 of 8, the repeats in new
+processes too, while its control passed in all 16 runs. The means of the two classes stayed within
+a few ticks of each other, inside their intervals (3,244 and 3,247 ticks a call, for example): the
+flags came from the cropped tests. The machine code that the test times was the same in both
+builds, aligned to 64 bytes in 0.3.1 and 16 bytes past a boundary of 64 in the new one. Built with
+every function aligned to 64 bytes, the new code passed the test in 8 of 8 runs, alternated with
+the plain build, which failed it in 6 of 8 (7 first tests flagged), and passed the whole screen in
+3 of 3 runs, one of which repeated the transposition of 192 rows once.
+
+So on these processors where a function lands can make the time of the same instructions differ
+between a fixed input and random ones, as the placement of its input in memory can (above).
+Memcheck and the assembly checker find no branch or address that depends on the row. CI builds the
+screen with every function aligned since, so that its flags do not come and go with unrelated
+changes. Where a function lands in a program that uses voleith stays outside what the screen
+tests.
 
 ### A false alarm on Apple silicon, fixed in side-channel-toolkit 0.1.7
 

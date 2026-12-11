@@ -48,6 +48,9 @@ transposition of 37,376 columns took 1.07 times, and 0.99 times in a run of 24 r
   v3 choose one key of LeafHash for every leaf. The profiles of voleith's proofs are unchanged.
 - The VOLE expansion and its reconstruction are factored out of `vole::commit` and
   `vole::reconstruct`, for FAEST's commitment, whose corrections cover the witness's positions only.
+- CI builds the timing screen with every function aligned to 64 bytes: on AMD EPYC processors the
+  clean test of VOLEHash over GF(2²⁵⁶), whose code did not change, failed in every run once its
+  code landed 16 bytes past a boundary of 64, and passed aligned (`docs/side-channels.md`).
 
 ## [0.3.1] - 2026-12-11
 

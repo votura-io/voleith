@@ -36,6 +36,9 @@ jobs:
       - run: |
           grep -m1 'model name' /proc/cpuinfo || lscpu | grep -E '^(Vendor ID|Model name)' \
             || sysctl -n machdep.cpu.brand_string || true
+      # Every function aligned to 64 bytes, as CI's screen (ci.yml)
       - run: >
           cargo run --locked --release --example timing_screen --
           --measurements "${{ inputs.measurements }}" "${{ inputs.filter }}"
+        env:
+          RUSTFLAGS: -C llvm-args=-align-all-functions=6

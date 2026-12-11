@@ -244,11 +244,16 @@ jobs:
       - run: |
           grep -m1 'model name' /proc/cpuinfo || lscpu | grep -E '^(Vendor ID|Model name)' \
             || sysctl -n machdep.cpu.brand_string || true
+      # Every function aligned to 64 bytes, so that where the timed code lands does not move with
+      # unrelated code: on AMD's Zen 3 the same machine code of VOLEHash over GF(2^256) failed its
+      # clean test in every run at one placement and passed aligned (docs/side-channels.md).
       - run: cargo run --locked --release --example timing_screen
+        env:
+          RUSTFLAGS: -C llvm-args=-align-all-functions=6
 
   # Fuzzing of `verify` and `faest::verify` (fuzz/, cargo-fuzz): arbitrary bytes and changes of
-  # valid proofs and FAEST signatures, a minute each, must be refused without a panic. Then every bit of a proof flipped alone
-  # (tests/proofs.rs, ignored by default).
+  # valid proofs and FAEST signatures, a minute each, must be refused without a panic. Then every
+  # bit of a proof flipped alone (tests/proofs.rs, ignored by default).
   fuzz:
     runs-on: ubuntu-latest
     steps:
