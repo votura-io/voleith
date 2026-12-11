@@ -31,6 +31,11 @@
 //! masks and sums of their elements at four points, the absorption of `ZKHash`, `VOLEHash`,
 //! `LeafHash`, the transposition of their rows, and AES-192 and AES-256 (the schedules of eight
 //! keys in step with the blocks of nodes and leaves, and a leaf's expansion).
+//!
+//! FAEST v3's signatures add the plain AES of the AES gadget (its key schedule and encryption, on
+//! a secret key, without tables: key generation and the witness run it) and the kernels of the
+//! CRT-based masks on a secret mask (the linear forms of the tables, the residues modulo a tree
+//! modulus and the product of a mask's upper bits by `M_tree`).
 
 // The probes are exported by their symbol names, which say what each checks.
 #![allow(missing_docs, unreachable_pub, unsafe_code)]
@@ -463,4 +468,42 @@ pub extern "C" fn voleith_leaky_embed(b: &u8, out: &mut Gf128) {
 #[unsafe(no_mangle)]
 pub extern "C" fn voleith_leaky_pow(a: &Gf128, e: &u128, out: &mut Gf128) {
     *out = a.pow(*e);
+}
+
+/// The plain AES of the AES gadget, AES-128 over one block under a secret key.
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_aes128_owf(key: &[u8; 16], x: &[u8; 16], out: &mut [u8; 16]) {
+    voleith::gadgets::aes::owf_kernel::<4>(key, x, out);
+}
+
+/// AES-256 over two blocks under a secret key.
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_aes256_owf(key: &[u8; 32], x: &[u8; 16], out: &mut [u8; 32]) {
+    voleith::gadgets::aes::owf_kernel::<8>(key, x, out);
+}
+
+/// The kernels of FAEST's CRT-based masks on secrets in `input`: the linear forms of a matrix
+/// (its 32 words, 16 rows over 128 bits) at a mask (words 34 and 35), the product of `bits` upper
+/// bits (word 36) by `M_tree` (words 32 and 33), and the residue of `2 degree` bits (word 37)
+/// modulo a tree modulus `modulus` of degree `degree`. The modulus, the degree and the count of
+/// bits are public and arrive in registers, as in the commitment, where they come from the
+/// parameters: with them constant, as this probe had them, LLVM unrolled the loops and kept them
+/// free of branches, while the commitment's `reduce_small` had a branch on a secret bit (`bt` and
+/// `jb`) on x86-64 that only Memcheck saw.
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_faest_crt(
+    input: &[u64; 38],
+    out: &mut [u64; 5],
+    modulus: u64,
+    degree: usize,
+    bits: usize,
+) {
+    use voleith::faest::crt;
+    let (rows, m_tree, mask) = (&input[..32], &input[32..34], &input[34..36]);
+    let (degree, bits) = (degree.min(16), bits.min(63));
+    let forms: [u64; 1] = crt::mat_vec(rows, 2, 16, mask);
+    let product: [u64; 3] = crt::poly_mul_small(input[36], bits, m_tree);
+    out[0] = forms[0];
+    out[1] = crt::reduce_small(input[37], modulus, degree);
+    out[2..].copy_from_slice(&product);
 }

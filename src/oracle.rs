@@ -35,6 +35,8 @@ pub enum Oracle {
     H3 = 3,
     /// `H4`: the IV.
     H4 = 4,
+    /// `H5`: the hashes of the gate labels of FAEST v3's CRT-based masks ([`crate::faest`]).
+    H5 = 5,
 }
 
 /// An oracle being fed, over the XOF `X`.

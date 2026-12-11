@@ -626,6 +626,61 @@ const TARGETS: &[Target] = &[
         },
     },
     Target {
+        name: "AES-128 of the AES gadget (aes::owf_kernel), secret key",
+        kind: Kind::Clean,
+        run: |test, control| {
+            use voleith::gadgets::aes::owf_kernel;
+            let fixed = |rng: &mut Rng| shares(SECRET, rng);
+            let random = |rng: &mut Rng| shares(u128_of(rng), rng);
+            expect(test.run(fixed, draw(control, fixed, random), |(a, b)| {
+                let mut out = [0u8; 16];
+                owf_kernel::<4>(&(*a ^ *b).to_le_bytes(), &[0x3c; 16], &mut out);
+                let _ = black_box(out);
+            }))
+        },
+    },
+    Target {
+        name: "AES-256 over two blocks of the AES gadget (aes::owf_kernel), secret key",
+        kind: Kind::Clean,
+        run: |test, control| {
+            use voleith::gadgets::aes::owf_kernel;
+            let fixed = |_: &mut Rng| [0x6b; 32];
+            expect(test.run(fixed, draw(control, fixed, bytes::<32>), |key| {
+                let mut out = [0u8; 32];
+                owf_kernel::<8>(key, &[0x3c; 16], &mut out);
+                let _ = black_box(out);
+            }))
+        },
+    },
+    Target {
+        name: "the kernels of a FAEST CRT mask (faest::crt), secret mask",
+        kind: Kind::Clean,
+        run: |test, control| {
+            use voleith::faest::crt;
+            const ROWS: [u64; 64] = {
+                let mut r = [0u64; 64];
+                let mut i = 0;
+                while i < 64 {
+                    r[i] = 0x9e37_79b9_7f4a_7c15u64.rotate_left(i as u32);
+                    i += 1;
+                }
+                r
+            };
+            const M_TREE: [u64; 2] = [0x62c2_47a7_a751_124f, 0x0213_83f9_1013_18ac];
+            let fixed = |rng: &mut Rng| shares(SECRET, rng);
+            let random = |rng: &mut Rng| shares(u128_of(rng), rng);
+            expect(test.run(fixed, draw(control, fixed, random), |(a, b)| {
+                let m = *a ^ *b;
+                let mask = [m as u64, (m >> 64) as u64];
+                let forms: [u64; 1] = crt::mat_vec(&ROWS, 2, 32, &mask);
+                // the counts as the commitment has them, not constants that LLVM unrolls
+                let product: [u64; 3] = crt::poly_mul_small(mask[0] & 0x7f, black_box(7), &M_TREE);
+                let residue = crt::reduce_small(mask[1] & 0x3f_ffff, 0x805, black_box(11));
+                let _ = black_box((forms, product, residue));
+            }))
+        },
+    },
+    Target {
         name: "leaky: a power by square and multiply, secret exponent (public only)",
         kind: Kind::Leaky,
         run: |test, control| {

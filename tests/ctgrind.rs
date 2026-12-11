@@ -25,8 +25,10 @@
 //! code differs in the field, AES, SHAKE256 and the hashes but runs the same steps, it proves under
 //! the fast profile products at the degree 3, the embedded products, the preimage at the degree 16,
 //! and the UOV equation and circuit (degree 16) with the parameters of the level (uov-III,
-//! uov-V). Without the feature `ctgrind`, or outside Valgrind, it runs the same operations and
-//! checks nothing, and fails if `CTGRIND_REQUIRED=1`.
+//! uov-V). It then makes a FAEST v3 key pair and a signature with each of FAEST's six parameter
+//! sets: the AES key is secret, and key generation makes the block `x`, the public key and
+//! whether it discards a draw public, as FAEST does. Without the feature `ctgrind`, or outside
+//! Valgrind, it runs the same operations and checks nothing, and fails if `CTGRIND_REQUIRED=1`.
 
 mod common;
 
@@ -36,8 +38,11 @@ use common::{
 use rand_core::{Rng, TryCryptoRng, TryRng};
 use side_channel_toolkit::ctgrind::{public, running_on_valgrind, secret};
 use voleith::{
-    L128, L192, L256, Level, Profile, Statement, field, gadgets::keccak::Layout, oracle, prg,
-    prove, verify,
+    L128, L192, L256, Level, Profile, Statement,
+    faest::{self, ParameterSet},
+    field,
+    gadgets::keccak::Layout,
+    oracle, prg, prove, verify,
 };
 
 /// A random number generator whose every output is secret.
@@ -183,7 +188,31 @@ fn main() {
     }
     wide::<L192>(&uov::Params::III, &mut rng);
     wide::<L256>(&uov::Params::V, &mut rng);
+    faest_check(ParameterSet::<L128>::SMALL, &mut rng);
+    faest_check(ParameterSet::<L128>::FAST, &mut rng);
+    faest_check(ParameterSet::<L192>::SMALL, &mut rng);
+    faest_check(ParameterSet::<L192>::FAST, &mut rng);
+    faest_check(ParameterSet::<L256>::SMALL, &mut rng);
+    faest_check(ParameterSet::<L256>::FAST, &mut rng);
     eprintln!("ctgrind: done");
+}
+
+/// A FAEST v3 key pair and a signature with `set`, the signature made public as a verifier
+/// receives it and verified.
+fn faest_check<L: Level>(set: ParameterSet<L>, rng: &mut SecretRng) {
+    let name = set.name();
+    let (sk, pk) = step(&format!("{name}: key generation"), || {
+        faest::keygen::<L, _>(rng)
+    });
+    let mut sig = step(&format!("{name}: signing"), || {
+        faest::sign(&set, &sk, b"ctgrind", rng)
+    })
+    .expect("a signature");
+    public(&mut sig[..]);
+    step(&format!("{name}: verification"), || {
+        faest::verify(&set, &pk, b"ctgrind", &sig)
+    })
+    .expect("the signature verifies");
 }
 
 /// The checks of the level `L` (192 or 256) under its fast profile, with the UOV parameters `uov`.

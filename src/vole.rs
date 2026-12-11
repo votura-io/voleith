@@ -50,7 +50,7 @@ const SLACK: usize = 32;
 
 impl Rows {
     /// `rows` zero rows, secret ones if `secret`.
-    fn zero(lhat_bytes: usize, rows: usize, secret: bool) -> Self {
+    pub(crate) fn zero(lhat_bytes: usize, rows: usize, secret: bool) -> Self {
         Self {
             lhat_bytes,
             rows,
@@ -70,6 +70,11 @@ impl Rows {
 
     fn rows_mut(&mut self, start: usize, count: usize) -> &mut [u8] {
         &mut self.data[start * self.lhat_bytes..(start + count) * self.lhat_bytes]
+    }
+
+    /// Row `b`, to be written.
+    pub(crate) fn row_mut(&mut self, b: usize) -> &mut [u8] {
+        self.rows_mut(b, 1)
     }
 
     /// The number of bytes of a row, $`\hat\ell / 8`$.
@@ -194,6 +199,37 @@ pub fn commit<L: Level>(
     lhat_bytes: usize,
 ) -> VoleCommitment<L> {
     let Commitment { com, decom, seeds } = bavc::commit(profile, r, iv);
+    let (v, us) = expand(profile, &seeds, iv, lhat_bytes);
+    let (l, tau) = (lhat_bytes, profile.tau());
+    let mut c = Buf::zeroed((tau - 1) * l, true);
+    let (u0, rest) = us.split_at(l);
+    for (ci, ui) in c.chunks_mut(l).zip(rest.chunks(l)) {
+        for ((dst, a), b) in ci.iter_mut().zip(ui).zip(u0) {
+            *dst = a ^ b;
+        }
+    }
+    let u = Secret::new(u0.to_vec());
+    // wiped as they go back
+    drop(us);
+    drop(seeds);
+    VoleCommitment {
+        com,
+        decom,
+        u,
+        v,
+        c,
+    }
+}
+
+/// `ConvertToVOLE` of every instance, the prover's: the $`\lambda`$ rows of $`V`$ (the last
+/// `w_grind` zero) and the $`u_i`$, one after the other, $`\hat\ell / 8`$ bytes each, as secret
+/// as $`u`$ and wiped when they go back.
+pub(crate) fn expand<L: Level>(
+    profile: &Profile<L>,
+    seeds: &[L::Seed],
+    iv: &Iv,
+    lhat_bytes: usize,
+) -> (Rows, Buf<u8>) {
     let (l, tau, tau1) = (lhat_bytes, profile.tau(), profile.tau1());
     let mut v = Rows::zero(l, L::LAMBDA, true);
     // every `u_i` in place: as secret as `u`, since `u_i ⊕ c_i = u`, and wiped when it goes back
@@ -227,24 +263,7 @@ pub fn commit<L: Level>(
             || run(tau1, rows1, us1),
         );
     }
-    let mut c = Buf::zeroed((tau - 1) * l, true);
-    let (u0, rest) = us.split_at(l);
-    for (ci, ui) in c.chunks_mut(l).zip(rest.chunks(l)) {
-        for ((dst, a), b) in ci.iter_mut().zip(ui).zip(u0) {
-            *dst = a ^ b;
-        }
-    }
-    let u = Secret::new(u0.to_vec());
-    // wiped as they go back
-    drop(us);
-    drop(seeds);
-    VoleCommitment {
-        com,
-        decom,
-        u,
-        v,
-        c,
-    }
+    (v, us)
 }
 
 /// $`\mathrm{VOLEReconstruct}(\mathit{chall}_3, \mathit{decom}_I, c, \mathit{iv}, \hat\ell)`$:
@@ -259,6 +278,24 @@ pub fn reconstruct<L: Level>(
     lhat_bytes: usize,
 ) -> Option<(L::Com, Rows)> {
     let (com, seeds) = bavc::reconstruct(profile, coms, nodes, i_delta, iv)?;
+    Some((
+        com,
+        reconstruct_rows(profile, &seeds, i_delta, iv, lhat_bytes, c, lhat_bytes),
+    ))
+}
+
+/// `ConvertToVOLE` of every instance, the verifier's, from the seeds of every leaf but the hidden
+/// ones: the $`\lambda`$ rows of $`Q`$, the corrections $`c_i`$ (of `c_bytes` bytes each, the
+/// first bytes of a row that they correct) added to the rows of the set bits of $`\Delta_i`$.
+pub(crate) fn reconstruct_rows<L: Level>(
+    profile: &Profile<L>,
+    seeds: &[L::Seed],
+    i_delta: &[usize],
+    iv: &Iv,
+    lhat_bytes: usize,
+    c: &[u8],
+    c_bytes: usize,
+) -> Rows {
     let (l, tau, tau1) = (lhat_bytes, profile.tau(), profile.tau1());
     let mut q = Rows::zero(l, L::LAMBDA, false);
     {
@@ -287,10 +324,10 @@ pub fn reconstruct<L: Level>(
                 });
                 convert_to_vole::<L>(profile, i, ordered, iv, rows, l, None);
                 if i != 0 {
-                    let ci = &c[(i - 1) * l..i * l];
+                    let ci = &c[(i - 1) * c_bytes..i * c_bytes];
                     for (b, row) in rows.chunks_mut(l).enumerate() {
                         if (delta_i >> b) & 1 == 1 {
-                            xor_into(row, ci);
+                            xor_into(&mut row[..c_bytes], ci);
                         }
                     }
                 }
@@ -298,7 +335,7 @@ pub fn reconstruct<L: Level>(
         };
         par::join(par::Data::Public, || run(0, rows0), || run(tau1, rows1));
     }
-    Some((com, q))
+    q
 }
 
 /// The field element of every bit position `c` in `[start, start + count)` of the rows:

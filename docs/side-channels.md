@@ -19,6 +19,12 @@ checked, what the checks found and where they stop.
 * Its check of the witness evaluates every constraint and finds the first one broken without a
   branch on any value. A false witness shows only by the refusal, not by where it fails.
 * The challenges are public: they are hashes of commitments to the witness.
+* FAEST's key generation and signing (`faest`) add the AES of the gadget in the clear, for the
+  public key and the witness, written without tables and with every bound a constant, and the
+  kernels of the CRT-based masks: linear forms over bits, small products and reductions of
+  polynomials over GF(2), and H5 over labels made from the VOLE. Key generation reveals whether it
+  discards a draw of the AES key, and makes the block `x` and the public key public, as FAEST's
+  reference implementation does.
 * The verifier works on public data only.
 * With the feature `parallel`, the tasks of a proof run on rayon's threads, and with
   `constant-time` on side-channel-toolkit's pool, whose threads keep DIT set for their life, as
@@ -34,9 +40,17 @@ SHAKE256 preimage under both layouts, the UOV equation, and the UOV verification
 layouts. At 192 and 256, whose code differs in the field, AES, SHAKE256 and the hashes but runs the
 same steps, it proves under the fast profile products at degree 3, products in GF(2⁸), the preimage
 at degree 16, and the UOV equation and verification (degree 16) with uov-III and uov-V. For each it
-also checks the refusal of a false witness. Memcheck must report nothing. On 2026-12-10 the check
+also checks the refusal of a false witness. It then makes a FAEST v3 key pair and a signature with
+each of the six parameter sets, its AES key secret, and verifies the signature. Memcheck must
+report nothing. On 2026-12-10 the check
 at the three levels reported nothing on an AMD EPYC (Zen 3) under Valgrind 3.22.0, with PCLMULQDQ,
-AES-NI and AVX2.
+AES-NI and AVX2. On 2026-12-11, on the same machine, its first run with FAEST found a branch on the
+bits of a secret residue in FAEST's commitment of its masks, at the three levels and in both
+builds: LLVM had made the mask `0 - bit` of `faest::crt::reduce_small` a `bt` and a `jb`, where the
+degree of the modulus is not a constant. The probe of the assembly checker and the target of the
+timing screen had missed it, since they gave that degree as a constant and LLVM unrolled the loop.
+With the selection of side-channel-toolkit's `ct::Mask`, which ends in assembly, Memcheck reports
+nothing in both builds.
 
 CI runs it, with the features `constant-time` and `ctgrind`, on the systems below, and on x86-64
 Linux a second time with the feature `parallel`, where Memcheck follows the tasks on rayon's
@@ -69,9 +83,21 @@ division that depends on a secret. It reads:
   check over their elements, the absorption of `ZKHash`, `VOLEHash` and `LeafHash`, the
   transposition of 192 and 256 rows, and AES-192 and AES-256: eight nodes and eight leaves, their
   schedules made together, and streams of 2857 bytes
+* for FAEST: the AES of the gadget in the clear, AES-128 over one block and AES-256 over two, and
+  the kernels of the CRT-based masks
 
-It finds nothing in them. The kernels of 192 and 256 passed on an Apple M4 on 2026-12-10, both
-builds, after they were written to keep calls, panics and arrays made zero by `bzero` out of the
+It finds nothing in them. The kernels of FAEST passed on an Apple M4 on 2026-12-11, both builds,
+once the AES in the clear took its sizes as constants: in its first form, which read them from a
+layout in memory and indexed a table of round constants, the checker took the bounds for secrets
+and followed a bounds check into the standard library. They passed on x86-64 Linux with the flags
+of CI, on the AMD EPYC, both builds, once the AES in the clear expanded its key in place and wrote
+its blocks without a loop: the build without AVX2 copied an expanded key returned by value with
+`memcpy`, a call that the checker does not follow, and LLVM kept the loop's flag in the low byte of
+a register whose other bytes held a secret, which the checker, following whole registers, took for
+a branch on a secret. The probe of FAEST's masks takes the degree of the modulus and the counts in
+registers, as public values, as the commitment has them, and flags `reduce_small` with the mask
+`0 - bit` of plain Rust on x86-64 Linux. The kernels of 192 and 256 passed on an
+Apple M4 on 2026-12-10, both builds, after they were written to keep calls, panics and arrays made zero by `bzero` out of the
 code that the checker reads: in their first form it followed panics of bounds checks into the
 standard library, and stopped at calls of `bzero`, `memcpy` and side-channel-toolkit's `wipe`. As a
 check that it would see a leak, it flags the two functions that are documented for public values
@@ -112,6 +138,17 @@ passed: it gave the secret byte as it was, the same byte in every call of the fi
 the target of GF(2¹²⁸) gives it in two shares that the call recombines, since on the M4 a load whose
 value repeats from one call to the next takes another time (side-channel-toolkit's
 `timing_repeated_values`). With the shares, it passed 4 runs of 4.
+
+FAEST's signatures add three targets: the AES of the gadget in the clear, AES-128 under a secret
+key in two shares and AES-256 over two blocks, and the kernels of a CRT-based mask (linear forms of
+a public matrix, a residue modulo a tree modulus and a product by `M_tree`), whose degree and count
+of bits the target hides from the compiler, as the commitment takes them from the parameters. With
+them constant, the target had passed on both machines while the commitment's residue had a branch
+on a secret bit on x86-64 (Memcheck, above): LLVM unrolled the target's loop without one. On
+2026-12-11, with 100,000 measurements per test, the code as it is now passed all six tests as
+expected, none needing a repeat, on an Apple M4 with DIT set (largest |t| 2.77 clean and 2.35 in
+the controls) and on the AMD EPYC (Zen 3) of `docs/performance.md`, one core 83 to 90 % idle (1.93
+clean and 2.45 in the controls).
 
 On GitHub's Linux runner, on 2026-12-07, the clean test of a committed bit's term
 (`cs::x_if_bit`) flagged in one run and in its repeat, |t| 11.31 and 10.10, from a crop of the
@@ -264,7 +301,9 @@ inside the proof and counts toward that depth. With the feature `parallel`, each
 does the same on the thread that ran it: it runs in a frame of its own below one that overwrites as
 many bytes under it when the task is done, as a task is a proof, which runs on a thread of the pool,
 or a part of one. `Layout::write_witness` writes the witness of the SHAKE256 gadget without a copy
-on the heap, and overwrites the stack after it too.
+on the heap, and overwrites the stack after it too. FAEST's `sign` overwrites 24 KiB at λ = 128 and
+40 KiB at 192 and 256 after a signature, and the AES gadget's `owf` and `write_witness`, which expand the key on
+the stack, 4 KiB after their work. FAEST's `SecretKey` wipes itself when it is dropped.
 
 Two things are up to you:
 
@@ -292,7 +331,8 @@ How the wiping is checked:
   they allocate nothing of their own. A proof enters the pool once from outside, which takes a slot
   of rayon's queue of injected jobs, whose blocks of 63 slots rayon frees once they are used, with
   pointers to jobs in them: the test makes fewer than 63 entries in all, about 35, so that no such
-  block falls in a watch.
+  block falls in a watch. A FAEST signature with each of the six sets frees nothing with data in it
+  and keeps nothing with data in it but the leaf commitments.
 * `examples/stack_depth.rs` measures the stack that a proof uses at each level. At λ = 128, at most
   11,848 bytes on x86-64 Linux (an AMD EPYC) and 8,280 on AArch64 macOS (an Apple M4) for 0.3.1 on
   2026-12-10, against 10,152 on the EPYC and on CI's x86-64 Linux, 8,776 on AArch64 Linux and 8,328
@@ -301,8 +341,12 @@ How the wiping is checked:
   code of GF(2¹⁹²) and GF(2²⁵⁶) alone: it moves with changes outside the code that runs. At 192 and
   256, at most 13,784 and 16,472 bytes on the EPYC and 15,112 and 17,848 on the M4. With the
   feature `parallel` the proof runs as a task on a thread of the pool, and the calling thread uses
-  at most 3,960 bytes (an Apple M4, 0.3.0). It also checks that nothing is left in the bytes that
-  `prove` overwrites. CI runs it on x86-64 and arm64 Linux and on macOS. It does not measure the
+  at most 3,960 bytes (an Apple M4, 0.3.0). A FAEST signature used at most 13,016, 16,424 and
+  22,648 bytes at the three levels on the EPYC and 10,904, 16,056 and 20,472 on the M4 on
+  2026-12-11, once the AES gadget's rounds kept their values in the evaluator's vectors rather than
+  on the stack: its first form used 21,496 bytes at λ = 128 on the M4. The AES gadget's `owf` and
+  `write_witness` used at most 520 bytes of their 4 KiB. It also checks that nothing is left in the bytes that `prove`,
+  `sign` and those functions overwrite. CI runs it on x86-64 and arm64 Linux and on macOS. It does not measure the
   tasks on rayon's threads, each a proof or a part of one that overwrites as many bytes.
 
 ## Limits

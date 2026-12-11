@@ -54,6 +54,12 @@ at run time, and reproduce its test vectors byte for byte:
 Since 0.3.0 these modules but `field` and `profile` are hidden from the API: the tests, the
 benchmarks and the side-channel probes use them, and they may change in any version.
 
+`faest` adds what FAEST v3 changes on them, for its signatures: one key of LeafHash for every leaf,
+the masks committed through the Chinese remainder theorem with the tables of its reference
+implementation (`faest::crt`, hidden), the VOLE check of four outputs and the hash H5. Its
+signatures reuse the passes of the prover and the evaluation of the verifier over the constraints,
+with the statement of the AES gadget ([FAEST v3 signatures](faest.md)).
+
 ## Constraint systems
 
 A statement implements `Statement`: the number of its witness bits, its degree, the encoding of
@@ -102,6 +108,12 @@ many constraints into one, derives it from the challenge `chall2` in `Statement:
 * **UOV** (`gadgets::uov`): the verification equation of UOV as one constraint, its m equations
   combined with coefficients from `chall2`. With the SHAKE256 gadget, one proof shows
   P(s) = SHAKE256(msg ‖ salt) for a secret message, salt and signature.
+* **AES** (`gadgets::aes`): AES-128, AES-192 and AES-256 over one or two blocks, the one-way
+  function of FAEST v3, with its constraints of degree 7 (Section 7 of its specification). The
+  witness holds the key, the words of the key schedule that SubWord makes and every second state
+  after ShiftRows, and each pair of rounds meets in the middle: the inputs of the S-boxes of the
+  second round, computed forward through an S-box of degree 7 in the conjugates of its input, equal
+  those computed backward from the committed state. Its constraints run as one kernel.
 
 ## Instruction sets
 

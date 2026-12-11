@@ -170,10 +170,13 @@ fn uhash_keys<L: Level>(profile: &Profile<L>, iv: &Iv) -> Vec<L::LeafCom> {
     let mut h0 = XofHasher::<L::Xof>::new(Oracle::H0);
     h0.update(iv);
     let mut reader = h0.finish();
+    let mut u = L::LeafCom::ZERO;
     (0..profile.tau())
-        .map(|_| {
-            let mut u = L::LeafCom::ZERO;
-            reader.read(u.as_bytes_mut());
+        .map(|i| {
+            // FAEST v3 takes the first key for every instance
+            if i == 0 || !profile.one_uhash() {
+                reader.read(u.as_bytes_mut());
+            }
             u
         })
         .collect()
@@ -185,8 +188,9 @@ fn as_bytes<B: Bytes>(v: &[B]) -> &[u8] {
     B::slice_bytes(v)
 }
 
-/// The most instances of a profile, for the hashes of their leaf commitments on the stack.
-const MAX_TAU: usize = 32;
+/// The most instances of a profile, for the hashes of their leaf commitments on the stack: 33, of
+/// FAEST-256f v3.
+const MAX_TAU: usize = 33;
 
 /// `BAVC.Commit(r, iv)`.
 pub fn commit<L: Level>(profile: &Profile<L>, r: &L::Seed, iv: &Iv) -> Commitment<L> {

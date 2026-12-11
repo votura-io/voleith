@@ -34,6 +34,7 @@ use common::{
 use voleith::{
     Challenge, Eval, Gf128, L128, L192, L256, Level, Profile, Statement,
     cs::{CheckEval, L4, Lanes, ProverEval},
+    faest::{self, ParameterSet},
     gadgets::keccak::{Byte, Layout, constrain_permutation, shake256_input},
     level::Bytes,
     uhash::ZkHashKey,
@@ -556,4 +557,59 @@ fn proofs_at<L: Level>(uov: &uov::Params, all: bool) {
         let (st, w) = UovCircuit::new(&f, layout);
         proofs_of::<L, _>("uov circuit", &st, &w);
     }
+}
+
+/// A FAEST v3 signature with each parameter set frees nothing with data in it, secret or public,
+/// with the feature `zeroize`, and keeps no buffer with data in it but the leaf commitments of the
+/// vector commitment, as a proof does. Without it more do. The signature, which it returns, is not
+/// freed.
+#[test]
+fn a_faest_signature_frees_no_secret() {
+    let _serial = serial();
+    faest_at(ParameterSet::<L128>::SMALL);
+    faest_at(ParameterSet::<L128>::FAST);
+    faest_at(ParameterSet::<L192>::SMALL);
+    faest_at(ParameterSet::<L192>::FAST);
+    faest_at(ParameterSet::<L256>::SMALL);
+    faest_at(ParameterSet::<L256>::FAST);
+}
+
+/// [`a_faest_signature_frees_no_secret`] with the parameter set `set`.
+fn faest_at<L: Level>(set: ParameterSet<L>) {
+    let mut rng = ShakeRng::new("wipe faest");
+    let (sk, _pk) = faest::keygen::<L, _>(&mut rng);
+    // the work of a process's first signature, outside the watch that counts (`proofs_at`)
+    let _ = watch(|| {
+        assert!(faest::sign(&set, &sk, b"warm-up", &mut rng).is_ok());
+    });
+    let com = 3 * L::LAMBDA / 8;
+    let com_kind = match com {
+        48 => "[u8; 48]",
+        72 => "[u8; 72]",
+        _ => "[u8; 96]",
+    };
+    let mut sig = None;
+    let freed = watch(|| sig = Some(faest::sign(&set, &sk, b"wipe", &mut rng)));
+    let sig = sig.expect("run").expect("a signature");
+    assert!(
+        freed.blocks > 0 && freed.kept > 0,
+        "{}: nothing freed or kept",
+        set.name()
+    );
+    if cfg!(feature = "zeroize") {
+        let [coms, ..] = freed.kept_dirty_sizes;
+        assert_eq!(
+            (freed.dirty, freed.kept_dirty, coms.0),
+            (0, 1, com_kind),
+            "{}: {freed:?}",
+            set.name()
+        );
+    } else {
+        assert!(
+            freed.dirty + freed.kept_dirty > 1,
+            "{}: {freed:?}",
+            set.name()
+        );
+    }
+    drop(sig);
 }

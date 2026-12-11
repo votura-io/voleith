@@ -77,14 +77,14 @@ const fn vole_hash_bytes<L: Level>() -> usize {
 /// probe for the report, off by default, and then a check of one cached flag per phase). The
 /// clock is read only when the probe is on: on targets without one, such as
 /// wasm32-unknown-unknown, reading it panics.
-struct Trace {
+pub(crate) struct Trace {
     /// The start of the proof or verification and of the current phase, when on.
     clock: Option<(std::time::Instant, std::time::Instant)>,
     what: &'static str,
 }
 
 impl Trace {
-    fn new(what: &'static str) -> Self {
+    pub(crate) fn new(what: &'static str) -> Self {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let on = *ON.get_or_init(|| std::env::var_os("VOLEITH_TRACE").is_some());
         Self {
@@ -96,7 +96,7 @@ impl Trace {
         }
     }
 
-    fn phase(&mut self, name: &str) {
+    pub(crate) fn phase(&mut self, name: &str) {
         if let Some((_, last)) = &mut self.clock {
             let now = std::time::Instant::now();
             eprintln!("[voleith {}] {name}: {:?}", self.what, now - *last);
@@ -104,7 +104,7 @@ impl Trace {
         }
     }
 
-    fn done(&self) {
+    pub(crate) fn done(&self) {
         if let Some((start, _)) = self.clock {
             eprintln!("[voleith {}] total: {:?}", self.what, start.elapsed());
         }
@@ -141,6 +141,16 @@ pub enum Error {
     Rejected,
     /// No counter of 32 bits gives an admissible challenge (never observed).
     GrindingFailed,
+    /// A key does not have the length of its level ([`crate::faest`]).
+    KeyLength {
+        /// The length of a key.
+        expected: usize,
+        /// The length received.
+        actual: usize,
+    },
+    /// A FAEST secret key whose AES key has bits 0 and 1 both set, outside FAEST's key space
+    /// ([`crate::faest::SecretKey::from_bytes`]).
+    InvalidKey,
 }
 
 impl core::fmt::Display for Error {
@@ -358,6 +368,59 @@ pub fn verifier_hash<S: Statement>(
         degree: statement.degree(),
         key,
     })
+}
+
+/// The coefficients $`A_0, \dots, A_{d-1}`$ of the constraints of `statement` combined with
+/// `ZKHash` under `key`, for the tags `tags` of the bits of `witness`: the passes of [`prove`] at
+/// the points $`1, \dots, d`$ and their interpolation, for FAEST's signatures
+/// ([`crate::faest`]).
+pub(crate) fn combined_coefficients<L: Level, S: Statement>(
+    statement: &S,
+    prepared: &S::Prepared<L>,
+    tags: &[L::Field],
+    witness: &[u8],
+    key: &ZkHashKey<L::Field>,
+    kernels: bool,
+) -> SecretVec<L::Field> {
+    let z = ProverPassesRun::run(ProverPasses::<L, S> {
+        statement,
+        prepared,
+        tags,
+        witness,
+        degree: statement.degree(),
+        key,
+        kernels,
+    });
+    SecretVec::from_vec(interpolate(&z))
+}
+
+/// The verifier's `ZKHash` of the constraints of `statement` at `delta` without its mask, for the
+/// keys `keys` of the witness bits: the pass of [`verify`], for FAEST's signatures.
+pub(crate) fn constraint_hash<L: Level, S: Statement>(
+    statement: &S,
+    prepared: &S::Prepared<L>,
+    keys: &[L::Field],
+    delta: L::Field,
+    key: &ZkHashKey<L::Field>,
+) -> L::Field {
+    <L::Field as Field>::with_products(VerifierPasses::<L, S> {
+        statement,
+        prepared,
+        keys,
+        delta,
+        degree: statement.degree(),
+        key,
+    })
+}
+
+/// The plain check of `witness`: the index of the first constraint that it violates, if any, and
+/// whether a kernel ran, for FAEST's signatures.
+pub(crate) fn check_witness<L: Level, S: Statement>(
+    statement: &S,
+    prepared: &S::Prepared<L>,
+    witness: &[u8],
+) -> (Option<usize>, bool) {
+    plain_check_and_kernels::<L, S>(statement, prepared, witness)
 }
 
 /// A statement's constraints at the level `Lv` as one kernel, which a pass of [`prove`] or
@@ -728,7 +791,7 @@ pub(crate) const WIDE_STACK_WIPE: usize = 32 * 1024;
 
 /// The stack wipe after a proof at the level `L`.
 #[inline(always)]
-fn wipe_stack_of<L: Level>() {
+pub(crate) fn wipe_stack_of<L: Level>() {
     if L::LAMBDA == 128 {
         side_channel_toolkit::wipe::wipe_stack_after::<PROVER_STACK_WIPE>();
     } else {

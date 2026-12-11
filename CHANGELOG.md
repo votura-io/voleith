@@ -5,12 +5,48 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
 ## [Unreleased]
 
+FAEST v3 signatures, the NIST round 3 submission, at its six parameter sets, added to the API of
+0.3.1 without a change. Their keys and signatures are those of the submission's known answers byte
+for byte (`tests/faest.rs`): all 600 signatures were reproduced on an Apple M4 and on an AMD EPYC.
+On the M4 FAEST-128f signs in 0.613 ms and verifies in 0.335 ms, and FAEST-256s in 16.2 and
+13.4 ms (`docs/performance.md`). voleith's proofs are those of 0.3.1 byte for byte
+(`tests/pinned_proofs.rs`), and they and their building blocks take 0.96 to 1.03 times the time of
+0.3.1 on the M4 and 0.96 to 1.01 times on the EPYC: in one run of 12 rounds on the M4 the
+transposition of 37,376 columns took 1.07 times, and 0.99 times in a run of 24 rounds of its own.
+
 ### Added
 
+- `faest`: `keygen`, `sign`, `sign_with_randomness` and `verify` for `ParameterSet::<L>::SMALL` and
+  `FAST` at each level, FAEST-128s to FAEST-256f, with `SecretKey<L>` and `PublicKey<L>` in FAEST's
+  encodings, `x ‖ k` and `x ‖ y`. It follows FAEST v3 where it differs from the version 2 blocks of
+  voleith's proofs: one key of LeafHash for every leaf, the masks committed through the Chinese
+  remainder theorem with the tables of the reference implementation, which a test checks against
+  the identity of Appendix B.6 of the specification, the VOLE check of four outputs, the hash H5,
+  and the QuickSilver proof of degree 7 over the AES gadget. The keys of all 100 counts of the
+  submission's known answers at each level, and the signatures of its first 4 counts of each set
+  (all 100 with `VOLEITH_FAEST_KAT=all`), are reproduced and the signatures verify
+  (`tests/data/faest-v3`). See `docs/faest.md`.
+- `gadgets::aes`: AES-128, AES-192 and AES-256 over one or two blocks as FAEST v3's one-way
+  function: `Layout`, the AES in the clear (`owf`), the witness (`write_witness`) and the
+  constraints of degree 7 (`constrain_owf`), for voleith's own statements too. The AES in the clear
+  has no tables and no bound that depends on a value in memory.
+- `Error::KeyLength` and `Error::InvalidKey`.
+- The checks of FAEST: Memcheck over key generation, signing and verification with each of the six
+  sets (`tests/ctgrind.rs`), probes of the assembly checker for the AES in the clear and the
+  kernels of the masks, three targets of the timing screen, the inspection of freed and kept memory
+  (`tests/wipe.rs`) and the depth of the stack (`examples/stack_depth.rs`) of a signature, a fuzz
+  target of `faest::verify`, and benchmarks of signing and verifying.
 - `.github/workflows/release.yml`: a tag `vX.Y.Z` publishes that version to crates.io through
   crates.io's trusted publishing, with no token stored in the repository, once it has checked
   that the version in `Cargo.toml`, an entry of this changelog and a passing run of CI on a
   commit of `main` agree with the tag.
+
+### Changed
+
+- The vector commitment takes up to 33 instances, as FAEST-256f v3 has, and the profiles of FAEST
+  v3 choose one key of LeafHash for every leaf. The profiles of voleith's proofs are unchanged.
+- The VOLE expansion and its reconstruction are factored out of `vole::commit` and
+  `vole::reconstruct`, for FAEST's commitment, whose corrections cover the witness's positions only.
 
 ## [0.3.1] - 2026-12-11
 

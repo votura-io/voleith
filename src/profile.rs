@@ -21,6 +21,9 @@ pub struct Params {
     tau1: usize,
     t_open: usize,
     w_grind: usize,
+    /// One key of LeafHash for every leaf, `H0(iv)` (FAEST v3), rather than one per instance
+    /// drawn in order from its output (FAEST v2 as faest-rs implements it).
+    one_uhash: bool,
 }
 
 impl Params {
@@ -33,6 +36,7 @@ impl Params {
         tau1: 0,
         t_open: 102,
         w_grind: 7,
+        one_uhash: false,
     };
 
     /// The VOLE parameters of FAEST-128f v2: $`\tau = 16`$ instances, 8 of 8 bits and 8 of 7
@@ -44,6 +48,7 @@ impl Params {
         tau1: 8,
         t_open: 110,
         w_grind: 8,
+        one_uhash: false,
     };
 
     /// The VOLE parameters of FAEST-192s v2: $`\tau = 16`$ instances, 4 of 12 bits and 12 of 11
@@ -55,6 +60,7 @@ impl Params {
         tau1: 4,
         t_open: 162,
         w_grind: 12,
+        one_uhash: false,
     };
 
     /// The VOLE parameters of FAEST-192f v2: $`\tau = 24`$ instances, 16 of 8 bits and 8 of 7
@@ -66,6 +72,7 @@ impl Params {
         tau1: 16,
         t_open: 163,
         w_grind: 8,
+        one_uhash: false,
     };
 
     /// The VOLE parameters of FAEST-256s v2: $`\tau = 22`$ instances, 8 of 12 bits and 14 of 11
@@ -77,6 +84,7 @@ impl Params {
         tau1: 8,
         t_open: 245,
         w_grind: 6,
+        one_uhash: false,
     };
 
     /// The VOLE parameters of FAEST-256f v2: $`\tau = 32`$ instances, 24 of 8 bits and 8 of 7
@@ -88,6 +96,60 @@ impl Params {
         tau1: 24,
         t_open: 246,
         w_grind: 8,
+        one_uhash: false,
+    };
+
+    /// The VOLE parameters of FAEST-128s v3 (Table 3.2 of its specification), those of v2.
+    pub(crate) const FAEST_V3_128S: Self = Self {
+        name: "faest-v3-128s",
+        one_uhash: true,
+        ..Self::FAEST_128S
+    };
+
+    /// The VOLE parameters of FAEST-128f v3: $`\tau = 17`$ instances, 1 of 8 bits and 16 of 7
+    /// bits, `w_grind = 8`, `T_open = 108`, 2,304 leaves.
+    pub(crate) const FAEST_V3_128F: Self = Self {
+        name: "faest-v3-128f",
+        tau: 17,
+        k: 8,
+        tau1: 1,
+        t_open: 108,
+        w_grind: 8,
+        one_uhash: true,
+    };
+
+    /// The VOLE parameters of FAEST-192s v3, those of v2.
+    pub(crate) const FAEST_V3_192S: Self = Self {
+        name: "faest-v3-192s",
+        one_uhash: true,
+        ..Self::FAEST_192S
+    };
+
+    /// The VOLE parameters of FAEST-192f v3, those of v2.
+    pub(crate) const FAEST_V3_192F: Self = Self {
+        name: "faest-v3-192f",
+        one_uhash: true,
+        ..Self::FAEST_192F
+    };
+
+    /// The VOLE parameters of FAEST-256s v3: those of v2 but `T_open = 225`.
+    pub(crate) const FAEST_V3_256S: Self = Self {
+        name: "faest-v3-256s",
+        t_open: 225,
+        one_uhash: true,
+        ..Self::FAEST_256S
+    };
+
+    /// The VOLE parameters of FAEST-256f v3: $`\tau = 33`$ instances, 17 of 8 bits and 16 of 7
+    /// bits, `w_grind = 8`, `T_open = 229`, 6,400 leaves.
+    pub(crate) const FAEST_V3_256F: Self = Self {
+        name: "faest-v3-256f",
+        tau: 33,
+        k: 8,
+        tau1: 17,
+        t_open: 229,
+        w_grind: 8,
+        one_uhash: true,
     };
 }
 
@@ -123,6 +185,15 @@ impl<L: Level> Profile<L> {
     /// Both profiles.
     pub const ALL: [Self; 2] = [Self::SMALL, Self::FAST];
 
+    /// The profile of `params`, which must be parameters of this level (FAEST v3's for
+    /// [`crate::faest`]).
+    pub(crate) const fn from_params(params: Params) -> Self {
+        Self {
+            params,
+            level: PhantomData,
+        }
+    }
+
     /// The name of the profile, which enters the hash of the statement (`"faest-v2-128s"`,
     /// `"faest-v2-128f"`).
     pub const fn name(&self) -> &'static str {
@@ -142,6 +213,11 @@ impl<L: Level> Profile<L> {
     /// The opening threshold `T_open`.
     pub const fn t_open(&self) -> usize {
         self.params.t_open
+    }
+
+    /// Whether every leaf takes the same key of LeafHash (FAEST v3).
+    pub(crate) const fn one_uhash(&self) -> bool {
+        self.params.one_uhash
     }
 
     /// The number of instances with $`k`$ bits.

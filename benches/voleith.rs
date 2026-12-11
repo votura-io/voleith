@@ -13,6 +13,7 @@
 //! | `vole` | `transpose/22856` | 22,856 columns of 128 rows to field elements |
 //! | `keccak` | `prover-passes/16-points`, `verifier-pass/1-point`, `plain-check` | one permutation's constraints (degree-16 layout) as `prove` and `verify` run them: the prover at its 16 points, the verifier at Δ, and the plain check of the witness |
 //! | `own-products` | `<statement>/prover-passes`, `<statement>/verifier-pass`, `<statement>/plain-check` | the same for statements that multiply committed bits and bytes in their own code, outside the gadgets: `tests/common`'s `Products` of degree 16 (1024 groups, 18,432 bits) and `ByteProducts` (2048 products in GF(2⁸), degree 2) |
+//! | `faest` | `sign/<set>`, `verify/<set>` | a FAEST v3 signature of a 33-byte message and its verification, with each of the six parameter sets |
 
 #[path = "../tests/common/mod.rs"]
 mod common;
@@ -22,7 +23,7 @@ use std::hint::black_box;
 use criterion::{BenchmarkId, Criterion, Throughput};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use voleith::{
-    Challenge, Eval, Gf128, L128, Level, Profile, Statement, bavc,
+    Challenge, Eval, Gf128, L128, L192, L256, Level, Profile, Statement, bavc, faest,
     gadgets::keccak::{Byte, Layout, constrain_permutation, shake256_input},
     prg::{self, Prg},
     proof,
@@ -249,8 +250,38 @@ fn own_products(c: &mut Criterion) {
     group.finish();
 }
 
+/// A FAEST v3 signature and its verification with the parameter set `set`.
+fn faest_set<L: Level>(
+    group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
+    set: faest::ParameterSet<L>,
+) {
+    let mut rng = common::ShakeRng::new("bench/faest");
+    let (sk, pk) = faest::keygen::<L, _>(&mut rng);
+    let msg = [0x5a; 33];
+    let sig = faest::sign(&set, &sk, &msg, &mut rng).expect("a signature");
+    group.bench_function(format!("sign/{}", set.name()), |b| {
+        b.iter(|| black_box(faest::sign_with_randomness(&set, &sk, &msg, &[1; 32])))
+    });
+    group.bench_function(format!("verify/{}", set.name()), |b| {
+        b.iter(|| black_box(faest::verify(&set, &pk, &msg, &sig)))
+    });
+}
+
+/// FAEST v3 with each of its six parameter sets.
+fn faest_sets(c: &mut Criterion) {
+    let mut group = c.benchmark_group("faest");
+    faest_set(&mut group, faest::ParameterSet::<L128>::SMALL);
+    faest_set(&mut group, faest::ParameterSet::<L128>::FAST);
+    faest_set(&mut group, faest::ParameterSet::<L192>::SMALL);
+    faest_set(&mut group, faest::ParameterSet::<L192>::FAST);
+    faest_set(&mut group, faest::ParameterSet::<L256>::SMALL);
+    faest_set(&mut group, faest::ParameterSet::<L256>::FAST);
+    group.finish();
+}
+
 fn main() {
     let mut c = Criterion::default().configure_from_args();
+    faest_sets(&mut c);
     keccak_gadget(&mut c);
     own_products(&mut c);
     field(&mut c);

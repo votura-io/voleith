@@ -21,6 +21,23 @@ SHAKE128 and H1 over SHAKE256, and AES-192 and AES-256 against FIPS 197 (its exa
 round key of its key expansions against the schedule word by word). Where the vectors come from:
 `tests/data/faest/README.md`.
 
+## Known answers of FAEST v3
+
+`tests/faest.rs` reproduces the known answers of the NIST round 3 submission of FAEST, with NIST's
+AES-256 CTR DRBG for the seeds, the messages and the randomness of each count: the keys of all 100
+counts at each level, and the signatures of the first 4 counts of each of the six sets, all 100
+with `VOLEITH_FAEST_KAT=all`, against their SHA-256 in `tests/data/faest-v3`. Each known signature
+must verify. Unit tests check the CRT tables against the identity of Appendix B.6 of the
+specification on every basis pair, that the VOLE commitment and its reconstruction correlate, the
+masks too (Proposition 6.1), at every set, `H5` of four gates against one at a time, and the AES
+of the gadget in the clear against RustCrypto's `aes` for AES-128, AES-192 and AES-256.
+
+The same file checks that a signature is refused with another message, public key or length,
+with a byte changed in each part, with every 7th bit of a FAEST-128f signature flipped alone, and
+with padding in its opening that is not zero, that keys encode and decode and refuse a key outside
+FAEST's key space, and that the same randomness gives the same signature. See
+[FAEST v3 signatures](faest.md).
+
 ## Proofs
 
 `tests/proofs.rs` checks at every level that honest proofs verify, at degrees 2, 3, 5, 8 and 16
@@ -39,17 +56,19 @@ challenge. It also checks that the verifier rejects:
 ## Fuzzing
 
 `fuzz/` has cargo-fuzz targets for `verify`: arbitrary bytes cut or padded to the length of a
-proof, and valid proofs with changes that the fuzzer chooses. Every changed proof must be refused
-without a panic, and every unchanged one accepted. CI runs each target for a minute.
+proof, and valid proofs with changes that the fuzzer chooses, and one for `faest::verify`, valid
+signatures of the six sets with changes that it chooses. Every changed proof or signature must be
+refused without a panic, and every unchanged one accepted. CI runs each target for a minute.
 
 ## Gadgets
 
 `tests/gadgets.rs` proves at every level a SHAKE256 preimage under both layouts, checked against
 RustCrypto's SHAKE256, the UOV equation on a signature made by quadric-uov, and the whole UOV
 verification, P(s) = SHAKE256(msg ‖ salt), over one witness, with the UOV parameters of the level
-(uov-Ip at λ = 128, uov-III at 192, uov-V at 256). For each, a forged proof is rejected. Unit tests
-check the plain rounds against RustCrypto's Keccak-f[1600], χ⁻¹ against χ, and one block against
-SHAKE256.
+(uov-Ip at λ = 128, uov-III at 192, uov-V at 256), and AES as FAEST's one-way function at every
+level, AES-128 at 256 too, with a key outside FAEST's key space. For each, a forged proof is
+rejected, and for AES a false witness is refused. Unit tests check the plain rounds against
+RustCrypto's Keccak-f[1600], χ⁻¹ against χ, and one block against SHAKE256.
 
 ## Pinned proofs
 
@@ -90,7 +109,7 @@ and with the portable code, so that every backend makes the same proofs.
 
 ## Not tested
 
-* The FAEST signature end to end. The AES statement of FAEST is not implemented here, so the NIST
-  known answers of FAEST are not reproduced.
+* FAEST-EM, the sets of FAEST v3 on the Even-Mansour construction, which voleith does not
+  implement yet.
 * Your own statements. Constraints that miss a condition accept false witnesses, so test yours
   with false witnesses too: `prove` must refuse each of them.

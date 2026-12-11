@@ -1,7 +1,8 @@
 # Performance
 
 All numbers are for voleith 0.3.0 at λ = 128, with one thread but in the section on threads, but
-those of the levels λ = 192 and 256 and of 0.3.1 against 0.3.0, which are for 0.3.1. Times are
+those of the levels λ = 192 and 256 and of 0.3.1 against 0.3.0, which are for 0.3.1, and those of
+FAEST v3's signatures, which are for the code after 0.3.1, not yet released. Times are
 given as small / fast, for `Profile::<L>::SMALL` and `Profile::<L>::FAST`.
 
 ## Proof sizes
@@ -120,6 +121,41 @@ check. Written to keep the key's bytes, as the statement of the tests does and a
 measures, it takes 1.00 / 1.02 and 1.00 / 1.01 times the time. Keep large buffers in the
 statement, or set glibc's thresholds (`mallopt`, `MALLOC_MMAP_THRESHOLD_`), or use another
 allocator: voleith does not change the allocator of the process it runs in.
+
+## FAEST v3 signatures
+
+`faest::sign` and `faest::verify` with each parameter set of FAEST v3 ([FAEST v3
+signatures](faest.md)), a message of 33 bytes, one thread, the default build, 2026-12-11, the
+median of criterion's samples (`cargo bench --bench voleith -- faest/`). The signatures have the
+sizes of FAEST v3.
+
+| set | signature | M4: sign | M4: verify | EPYC: sign | EPYC: verify |
+|---|---|---|---|---|---|
+| FAEST-128s | 4,066 B | 3.27 ms | 1.63 ms | 7.99 ms | 4.20 ms |
+| FAEST-128f | 5,170 B | 0.613 ms | 0.335 ms | 1.83 ms | 1.06 ms |
+| FAEST-192s | 9,410 B | 9.80 ms | 6.03 ms | 26.5 ms | 14.2 ms |
+| FAEST-192f | 11,738 B | 2.58 ms | 1.34 ms | 8.34 ms | 3.52 ms |
+| FAEST-256s | 16,626 B | 16.2 ms | 13.4 ms | 39.6 ms | 31.7 ms |
+| FAEST-256f | 20,856 B | 5.10 ms | 2.64 ms | 14.9 ms | 6.91 ms |
+
+The Apple M4 with the desktop in use (load average 1.5 to 3), rustc 1.100.1. The AMD EPYC on one
+core of the shared machine, 90 % idle before the measurements and 83 % after, while its 128 cores
+carried a load average of 150, rustc 1.100.0.
+
+On the M4, `VOLEITH_TRACE=1` puts about 45 % of a signature of FAEST-192f and FAEST-256f in the
+passes over the constraints of degree 7 at seven points, which run in GF(2¹⁹²) and GF(2²⁵⁶) without
+the batched kernels of GF(2¹²⁸) ([The levels λ = 192 and 256](#the-levels-λ--192-and-256)), and a
+quarter in the tree and its leaves, while the tree and its leaves take 63 % and 75 % of one of
+FAEST-128s and FAEST-256s (the M4 in use, load average 7 to 11).
+
+The specification of FAEST v3 gives, in its Table 9.1, the times of its architecture-specific
+implementation in C on an Apple M1 (Apple Clang for armv8-a+crypto, the mean of 1,000 runs): sign
+and verify in 0.727 and 0.480 ms with FAEST-128f, 4.758 and 3.354 ms with 128s, 2.191 and 1.701 ms
+with 192f, 17.090 and 10.625 ms with 192s, 3.229 and 2.658 ms with 256f, and 20.616 and 20.050 ms
+with 256s. An M4 is three generations newer than an M1, and those are means where the table above
+gives medians, so the two say little about each other beyond the order of magnitude. Even so,
+voleith signs with FAEST-192f and FAEST-256f in more time on the M4 than that implementation on the
+M1.
 
 ## Statements with their own products
 
@@ -269,7 +305,8 @@ The [changelog](../CHANGELOG.md) compares each release with the one before it.
 ## Measuring it yourself
 
 * `cargo bench --bench voleith` runs the benchmarks of the building blocks (criterion), among them
-  the passes of statements with their own products (`own-products/*`).
+  the passes of statements with their own products (`own-products/*`), and FAEST's signing and
+  verification with each parameter set (`faest/*`).
 * `cargo run --release --example timing` times proofs of a SHAKE256 preimage under both layouts
   and both profiles.
 * `VOLEITH_TRACE=1` prints the time of each phase of `prove` and `verify` to standard error.

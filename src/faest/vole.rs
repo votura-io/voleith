@@ -1,0 +1,421 @@
+//! `VOLECommit` and `VOLEReconstruct` of FAEST v3, with CRT-based masks (specification,
+//! Section 6.3, Fig. 6.2 and 6.3).
+//!
+//! The small VOLEs of the vector commitment have $`\hat\ell = \ell + n_{mask} d_0`$ bits. Their
+//! first $`\ell`$ positions commit to the witness, corrected to one $`u`$ as before. The other
+//! positions form $`n_{mask}`$ blocks of $`d_0`$, one per mask $`\bar u_m \in \mathrm{GF}(2^\lambda)`$:
+//! instance $`i`$ gives the residue of $`\bar u_m`$ modulo its tree modulus $`M_i`$ and shares of
+//! the product of the residues of $`\bar u_m`$ and $`\Delta`$, the AND gates of the CRT tables give
+//! the rest of the product, and `W_tree`, `W_gate` recombine the shares into
+//! $`\bar q_m = \bar v_m + \bar u_m \Delta`$. The rows of the witness positions are lifted by
+//! `W_crt`, so that $`Q[j] = V[j] + u[j] \Delta`$ with $`\Delta = W_{crt} \Delta'`$.
+
+use side_channel_toolkit::wipe::SecretVec;
+
+use super::{
+    N_MASK, ParameterSet,
+    crt::{self, Bits},
+    hashes::h5_many,
+};
+use crate::{
+    bavc,
+    field::Field,
+    keep::Buf,
+    level::{Bytes, Level},
+    prg::{self, Iv},
+    vole::{self, Rows},
+};
+
+/// The tweak of the PRG of the masks' upper bits, $`2^{31} - 1`$.
+const MASK_TWEAK: u32 = 0x7fff_ffff;
+
+/// The prover's commitment: the vector commitment, the corrections, the witness's VOLE and the
+/// masks.
+pub(crate) struct Commitment<L: Level> {
+    /// The commitment of the vector commitment.
+    pub(crate) com: L::Com,
+    /// What the opening needs.
+    pub(crate) decom: bavc::Decommitment<L>,
+    /// The corrections $`c_1, \dots, c_{\tau-1}`$, $`\ell`$ bits each.
+    pub(crate) c: Buf<u8>,
+    /// The gate corrections, $`n_{mask}`$ rows of $`\lceil n_{mult} / 8 \rceil`$ bytes.
+    pub(crate) c_mult: Vec<u8>,
+    /// $`u`$, $`\ell`$ bits, secret.
+    pub(crate) u: SecretVec<u8>,
+    /// The tags $`V[j]`$ of the witness bits, secret.
+    pub(crate) tags: Buf<L::Field>,
+    /// The masks $`\bar u_m`$, secret.
+    pub(crate) u_bar: SecretVec<L::Field>,
+    /// Their tags $`\bar v_m`$, secret.
+    pub(crate) v_bar: SecretVec<L::Field>,
+}
+
+/// The verifier's reconstruction.
+pub(crate) struct Reconstruction<L: Level> {
+    /// The commitment of the vector commitment.
+    pub(crate) com: L::Com,
+    /// The keys $`Q[j]`$ of the witness bits, before the masked witness corrects them.
+    pub(crate) keys: Buf<L::Field>,
+    /// The keys $`\bar q_m`$ of the masks.
+    pub(crate) q_bar: Vec<L::Field>,
+    /// $`\Delta = W_{crt} \Delta'`$.
+    pub(crate) delta: L::Field,
+}
+
+/// `PRG(sd, iv, tweak)` of the level into `out`.
+fn prg_stream<L: Level>(sd: &L::Seed, iv: &Iv, tweak: u32, out: &mut [u8]) {
+    let b = sd.as_bytes();
+    match L::LAMBDA {
+        128 => prg::stream(b.try_into().expect("16 bytes"), iv, tweak, out),
+        192 => prg::stream_192(b.try_into().expect("24 bytes"), iv, tweak, out),
+        _ => prg::stream_256(b.try_into().expect("32 bytes"), iv, tweak, out),
+    }
+}
+
+/// Bit `i` of a byte string.
+#[inline(always)]
+fn byte_bit(bytes: &[u8], i: usize) -> u64 {
+    u64::from((bytes[i / 8] >> (i % 8)) & 1)
+}
+
+/// The `n` bits of a byte string from bit `start` on.
+#[inline]
+fn byte_bits(bytes: &[u8], start: usize, n: usize) -> u64 {
+    let mut v = 0;
+    for b in 0..n {
+        v |= byte_bit(bytes, start + b) << b;
+    }
+    v
+}
+
+/// The field element of the bits `v`.
+#[inline]
+fn field_of<F: Field>(v: &Bits) -> F {
+    let mut b = [0u8; 32];
+    crt::to_bytes(v, &mut b[..F::BYTES]);
+    let x = F::from_le_slice(&b[..F::BYTES]);
+    zeroize::Zeroize::zeroize(&mut b);
+    x
+}
+
+/// The residues of mask `m` from the rows `rows` (the prover's $`V`$ or the verifier's $`Q`$):
+/// for each instance $`i`$, $`\sum_t x^t \mathrm{row}_{\ell_m + t}`$ modulo $`M_i`$, where
+/// $`\mathrm{row}_p`$ is the $`d_i`$ bits of the instance's rows at position $`p`$.
+fn residues<L: Level>(set: &ParameterSet<L>, rows: &Rows, m: usize) -> Bits {
+    let profile = set.profile();
+    let tables = set.set().tables;
+    let lm = set.ell() + m * set.d0();
+    let mut out = [0u64; crt::LAMBDA_WORDS];
+    let mut at = 0;
+    for (i, &modulus) in tables.moduli.iter().enumerate() {
+        let (d, off) = (profile.depth(i), profile.bit_offset(i));
+        let mut acc = 0u64;
+        for t in 0..d {
+            let mut row = 0u64;
+            for c in 0..d {
+                row |= byte_bit(rows.row(off + c), lm + t) << c;
+            }
+            acc ^= row << t;
+        }
+        crt::put_bits(&mut out, at, crt::reduce_small(acc, modulus, d), d);
+        at += d;
+    }
+    out
+}
+
+/// The label of gate `e`: the sum of the first $`\lambda`$ positions of the rows `j` with
+/// `G[e][j] = 1`, the free-XOR wire labels of the bits of $`\Delta'`$.
+fn gate_label<L: Level>(set: &ParameterSet<L>, rows: &Rows, e: usize, out: &mut [u8]) {
+    let tables = set.set().tables;
+    let g = &tables.g[e * tables.g_words..(e + 1) * tables.g_words];
+    out.fill(0);
+    // the rows that G selects, public
+    for j in 0..set.profile().delta_bits() {
+        if crt::bit(g, j) == 1 {
+            for (o, x) in out.iter_mut().zip(rows.row(j)) {
+                *o ^= x;
+            }
+        }
+    }
+}
+
+/// The rows of the first $`\ell`$ positions lifted by `W_crt`, then their columns as field
+/// elements: the tags (or keys) of the witness bits.
+fn lifted_tags<L: Level>(set: &ParameterSet<L>, rows: &Rows, secret: bool) -> Buf<L::Field> {
+    let tables = set.set().tables;
+    let ell = set.ell();
+    let lb = ell / 8;
+    let n_delta = set.profile().delta_bits();
+    let mut lifted = Rows::zero(lb, L::LAMBDA, secret);
+    for r in 0..n_delta {
+        let w = &tables.w_crt[r * tables.w_crt_words..(r + 1) * tables.w_crt_words];
+        let out = lifted.row_mut(r);
+        for j in 0..n_delta {
+            if crt::bit(w, j) == 1 {
+                for (o, x) in out.iter_mut().zip(&rows.row(j)[..lb]) {
+                    *o ^= x;
+                }
+            }
+        }
+    }
+    L::transpose(secret, &lifted, 0, ell)
+}
+
+/// `FAEST.VOLECommit(r, iv, l_hat)` (Fig. 6.2).
+pub(crate) fn commit<L: Level>(
+    set: &ParameterSet<L>,
+    r: &L::Seed,
+    iv: &Iv,
+    trace: &mut crate::proof::Trace,
+) -> Commitment<L> {
+    let profile = set.profile();
+    let tables = set.set().tables;
+    let (ell, tau) = (set.ell(), profile.tau());
+    let (lb, lambda_bytes) = (ell / 8, L::LAMBDA / 8);
+    let lhat_bytes = set.lhat().div_ceil(8);
+    let w_grind = profile.w_grind();
+    let bavc::Commitment { com, decom, seeds } = bavc::commit(&profile, r, iv);
+    let (rows, us) = vole::expand(&profile, &seeds, iv, lhat_bytes);
+    drop(seeds);
+    trace.phase("tree, leaves, expansion");
+    // u and the corrections of the witness positions
+    let u = SecretVec::from_vec(us[..lb].to_vec());
+    // public, wiped when it goes back as the corrections of `prove`
+    let mut c = Buf::zeroed((tau - 1) * lb, true);
+    for i in 1..tau {
+        let ui = &us[i * lhat_bytes..i * lhat_bytes + lb];
+        for ((dst, a), b) in c[(i - 1) * lb..i * lb].iter_mut().zip(ui).zip(u.iter()) {
+            *dst = a ^ b;
+        }
+    }
+    // the masks: residues from the mask positions of the u_i, upper bits from the PRG
+    let mut hi = [0u8; 16];
+    prg_stream::<L>(r, iv, MASK_TWEAK, &mut hi[..(N_MASK * w_grind).div_ceil(8)]);
+    let mut u_bar_bits = [[0u64; crt::LAMBDA_WORDS]; N_MASK];
+    for (m, ub) in u_bar_bits.iter_mut().enumerate() {
+        let lm = ell + m * set.d0();
+        let mut low = [0u64; crt::LAMBDA_WORDS];
+        let mut at = 0;
+        for i in 0..tau {
+            let d = profile.depth(i);
+            let ui = &us[i * lhat_bytes..(i + 1) * lhat_bytes];
+            crt::put_bits(&mut low, at, byte_bits(ui, lm, d), d);
+            at += d;
+        }
+        let lifted: Bits = crt::mat_vec(tables.w_crt, tables.w_crt_words, L::LAMBDA, &low);
+        let top = byte_bits(&hi, m * w_grind, w_grind);
+        let quotient: [u64; crt::LAMBDA_WORDS + 1] =
+            crt::poly_mul_small(top, w_grind, tables.m_tree);
+        for (k, b) in ub.iter_mut().enumerate() {
+            *b = lifted[k] ^ quotient[k];
+        }
+        zeroize::Zeroize::zeroize(&mut low);
+    }
+    zeroize::Zeroize::zeroize(&mut hi);
+    drop(us);
+    // the gates: the hashes of the labels of each gate and the corrections of the values
+    // F[e] u_bar_m
+    let row_bytes = set.c_mult_row_bytes();
+    let mut c_mult = vec![0u8; N_MASK * row_bytes];
+    let mut gate_v = [[0u64; crt::GATE_WORDS]; N_MASK];
+    // the labels of two gates, L0 and L1 of each, hashed in one call of four inputs
+    let mut labels = [[0u8; 32]; 4];
+    let mut hashes = [0u16; 4];
+    for first in (0..tables.n_mult).step_by(2) {
+        let count = (tables.n_mult - first).min(2);
+        for k in 0..count {
+            let (zero, one) = labels.split_at_mut(2 * k + 1);
+            gate_label(set, &rows, first + k, &mut zero[2 * k][..lambda_bytes]);
+            for ((o, z), x) in one[0].iter_mut().zip(&zero[2 * k]).zip(u.iter()) {
+                *o = z ^ x;
+            }
+        }
+        let es = [
+            first as u32,
+            first as u32,
+            first as u32 + 1,
+            first as u32 + 1,
+        ];
+        let refs: [&[u8]; 4] = core::array::from_fn(|k| &labels[k][..lambda_bytes]);
+        h5_many::<L>(
+            iv,
+            &es[..2 * count],
+            &refs[..2 * count],
+            &mut hashes[..2 * count],
+        );
+        for k in 0..count {
+            let e = first + k;
+            let (h0, h1) = (u64::from(hashes[2 * k]), u64::from(hashes[2 * k + 1]));
+            let f = &tables.f[e * tables.f_words..(e + 1) * tables.f_words];
+            for m in 0..N_MASK {
+                let v = (h0 >> m) & 1;
+                let corr = v ^ ((h1 >> m) & 1) ^ crt::parity(f, &u_bar_bits[m]);
+                c_mult[m * row_bytes + e / 8] |= (corr as u8) << (e % 8);
+                crt::set_bit(&mut gate_v[m], e, v);
+            }
+        }
+    }
+    zeroize::Zeroize::zeroize(&mut labels);
+    zeroize::Zeroize::zeroize(&mut hashes);
+    trace.phase("masks, gates");
+    // the masks and their tags
+    let mut u_bar = SecretVec::from_vec(vec![<L::Field as Field>::ZERO; N_MASK]);
+    let mut v_bar = SecretVec::from_vec(vec![<L::Field as Field>::ZERO; N_MASK]);
+    for m in 0..N_MASK {
+        u_bar[m] = field_of(&u_bar_bits[m]);
+        let mut rt = residues(set, &rows, m);
+        let tree: Bits = crt::mat_vec(tables.w_tree, tables.w_tree_words, L::LAMBDA, &rt);
+        let gate: Bits = crt::mat_vec(tables.w_gate, tables.w_gate_words, L::LAMBDA, &gate_v[m]);
+        let mut sum: Bits = core::array::from_fn(|k| tree[k] ^ gate[k]);
+        v_bar[m] = field_of(&sum);
+        zeroize::Zeroize::zeroize(&mut rt);
+        zeroize::Zeroize::zeroize(&mut sum);
+    }
+    zeroize::Zeroize::zeroize(&mut u_bar_bits);
+    zeroize::Zeroize::zeroize(&mut gate_v);
+    trace.phase("residues, mask tags");
+    let tags = lifted_tags(set, &rows, true);
+    trace.phase("lifted tags");
+    Commitment {
+        com,
+        decom,
+        c,
+        c_mult,
+        u,
+        tags,
+        u_bar,
+        v_bar,
+    }
+}
+
+/// `FAEST.VOLEReconstruct(chall3, decom_I, c, c_mult, iv)` (Fig. 6.3): `None` for a malformed
+/// opening.
+pub(crate) fn reconstruct<L: Level>(
+    set: &ParameterSet<L>,
+    chall3: &[u8],
+    coms: &[L::LeafCom],
+    nodes: &[L::Seed],
+    c: &[u8],
+    c_mult: &[u8],
+    iv: &Iv,
+) -> Option<Reconstruction<L>> {
+    let profile = set.profile();
+    let tables = set.set().tables;
+    let lambda_bytes = L::LAMBDA / 8;
+    let lhat_bytes = set.lhat().div_ceil(8);
+    let n_delta = profile.delta_bits();
+    let i_delta = profile.decode_challenge(chall3);
+    let (com, seeds) = bavc::reconstruct(&profile, coms, nodes, &i_delta, iv)?;
+    let rows = vole::reconstruct_rows(&profile, &seeds, &i_delta, iv, lhat_bytes, c, set.ell() / 8);
+    // Delta' is the first n_delta bits of chall3, Delta its lift
+    let mut delta_prime = [0u64; crt::LAMBDA_WORDS];
+    for j in 0..n_delta {
+        crt::set_bit(&mut delta_prime, j, byte_bit(chall3, j));
+    }
+    let delta_bits: Bits = crt::mat_vec(tables.w_crt, tables.w_crt_words, L::LAMBDA, &delta_prime);
+    let delta = field_of(&delta_bits);
+    // the gates: gamma_e = G[e] Delta', the labels, their hashes and the corrections
+    let row_bytes = set.c_mult_row_bytes();
+    let mut gate_q = [[0u64; crt::GATE_WORDS]; N_MASK];
+    // the labels of four gates, hashed in one call
+    let mut labels = [[0u8; 32]; 4];
+    let mut hashes = [0u16; 4];
+    for first in (0..tables.n_mult).step_by(4) {
+        let count = (tables.n_mult - first).min(4);
+        for (k, label) in labels.iter_mut().enumerate().take(count) {
+            gate_label(set, &rows, first + k, &mut label[..lambda_bytes]);
+        }
+        let es: [u32; 4] = core::array::from_fn(|k| (first + k) as u32);
+        let refs: [&[u8]; 4] = core::array::from_fn(|k| &labels[k][..lambda_bytes]);
+        h5_many::<L>(iv, &es[..count], &refs[..count], &mut hashes[..count]);
+        for (k, &h) in hashes.iter().enumerate().take(count) {
+            let e = first + k;
+            let g = &tables.g[e * tables.g_words..(e + 1) * tables.g_words];
+            let gamma = crt::parity(g, &delta_prime);
+            for (m, gq) in gate_q.iter_mut().enumerate() {
+                let corr = u64::from((c_mult[m * row_bytes + e / 8] >> (e % 8)) & 1);
+                crt::set_bit(gq, e, ((u64::from(h) >> m) & 1) ^ (gamma & corr));
+            }
+        }
+    }
+    let q_bar = (0..N_MASK)
+        .map(|m| {
+            let rt = residues(set, &rows, m);
+            let tree: Bits = crt::mat_vec(tables.w_tree, tables.w_tree_words, L::LAMBDA, &rt);
+            let gate: Bits =
+                crt::mat_vec(tables.w_gate, tables.w_gate_words, L::LAMBDA, &gate_q[m]);
+            field_of(&core::array::from_fn(|k| tree[k] ^ gate[k]))
+        })
+        .collect();
+    let keys = lifted_tags(set, &rows, false);
+    Some(Reconstruction {
+        com,
+        keys,
+        q_bar,
+        delta,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::level::{L128, L192, L256};
+
+    /// The relations of Proposition 6.1: with the opening of a challenge, Q[j] = V[j] + u[j] Delta
+    /// and q_bar_m = v_bar_m + u_bar_m Delta.
+    fn relations<L: Level>(set: &ParameterSet<L>) {
+        let r = L::Seed::from_slice(&[7u8; 32][..L::LAMBDA / 8]);
+        let iv = [3u8; 16];
+        let vc = commit(set, &r, &iv, &mut crate::proof::Trace::new("test"));
+        let profile = set.profile();
+        let lb = L::LAMBDA / 8;
+        // a challenge whose opening fits: try counters as the prover would
+        let mut chall3 = vec![0u8; lb];
+        let mut opening = None;
+        for ctr in 0u32..10_000 {
+            for (i, b) in chall3.iter_mut().enumerate() {
+                *b = (ctr.wrapping_mul(2_654_435_761).rotate_left(i as u32) >> 8) as u8 ^ (i as u8);
+            }
+            for bit in profile.delta_bits()..L::LAMBDA {
+                chall3[bit / 8] &= !(1 << (bit % 8));
+            }
+            let i_delta = profile.decode_challenge(&chall3);
+            if let Some(o) = bavc::open(&profile, &vc.decom, &i_delta) {
+                opening = Some((
+                    o.coms.iter().map(|c| **c).collect::<Vec<_>>(),
+                    o.nodes.iter().map(|n| **n).collect::<Vec<_>>(),
+                ));
+                break;
+            }
+        }
+        let (coms, nodes) = opening.expect("an opening that fits");
+        let rec = reconstruct(set, &chall3, &coms, &nodes, &vc.c, &vc.c_mult, &iv)
+            .expect("a reconstruction");
+        assert_eq!(rec.com, vc.com);
+        for j in 0..set.ell() {
+            let u = <L::Field as Field>::from_bit((vc.u[j / 8] >> (j % 8)) & 1);
+            assert_eq!(
+                rec.keys[j],
+                vc.tags[j] + u * rec.delta,
+                "witness position {j}"
+            );
+        }
+        for m in 0..N_MASK {
+            assert_eq!(
+                rec.q_bar[m],
+                vc.v_bar[m] + vc.u_bar[m] * rec.delta,
+                "mask {m}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_commitment_and_the_reconstruction_correlate() {
+        relations(&ParameterSet::<L128>::SMALL);
+        relations(&ParameterSet::<L128>::FAST);
+        relations(&ParameterSet::<L192>::SMALL);
+        relations(&ParameterSet::<L192>::FAST);
+        relations(&ParameterSet::<L256>::SMALL);
+        relations(&ParameterSet::<L256>::FAST);
+    }
+}
