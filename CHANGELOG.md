@@ -3,7 +3,7 @@
 All notable changes to this crate are listed here. The crate follows [semantic
 versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
-## [Unreleased]
+## [0.3.2] - 2026-12-12
 
 FAEST v3 signatures, the NIST round 3 submission, at its six parameter sets, added to the API of
 0.3.1 without a change. Their keys and signatures are those of the submission's known answers byte
@@ -46,11 +46,20 @@ transposition of 37,376 columns took 1.07 times, and 0.99 times in a run of 24 r
 
 - The vector commitment takes up to 33 instances, as FAEST-256f v3 has, and the profiles of FAEST
   v3 choose one key of LeafHash for every leaf. The profiles of voleith's proofs are unchanged.
-- The VOLE expansion and its reconstruction are factored out of `vole::commit` and
-  `vole::reconstruct`, for FAEST's commitment, whose corrections cover the witness's positions only.
+- Hidden from the API, and free to change in any version: the VOLE expansion and its
+  reconstruction are factored out of `vole::commit` and `vole::reconstruct`, for FAEST's
+  commitment, whose corrections cover the witness's positions only, and `oracle::Oracle` has
+  FAEST's `H5`.
 - CI builds the timing screen with every function aligned to 64 bytes: on AMD EPYC processors the
   clean test of VOLEHash over GF(2²⁵⁶), whose code did not change, failed in every run once its
   code landed 16 bytes past a boundary of 64, and passed aligned (`docs/side-channels.md`).
+- Dependencies: the lockfile has quadric-uov 0.2.3 and side-channel-toolkit 0.1.10, and CI's
+  assembly checker is 0.1.10. voleith still requires 0.2.2 and 0.1.8. Of what voleith calls,
+  quadric-uov now starts the rows of an expanded public key at a multiple of 128 bytes, with its
+  outputs unchanged, and the toolkit's `wipe::Scratch::zeroed` is inlined into its caller.
+  Against the lockfile before them, proofs and their building blocks take 0.99 to 1.02 times the
+  time on an AMD EPYC (6 alternated rounds). A loop of 1,024 products took 1.05 times in that
+  build and 1.00 times with every function aligned to 64 bytes: the placement of its code.
 
 ## [0.3.1] - 2026-12-11
 
