@@ -498,9 +498,9 @@ these changes (the documentation of `proof`, and [How voleith works](design.md))
 
 1. **A statement in place of the AES one-way function.** The witness has ℓ bits, any multiple of
    8, the statement's code emits the constraints, and its public encoding enters µ. FAEST's own
-   signatures, version 3, are `voleith::faest`, which follows its specification to the byte and
-   reproduces its known answers ([FAEST v3 signatures](faest.md)): this page is about voleith's
-   proofs.
+   signatures, version 3, are `voleith::faest`, and FAEST-EM's `voleith::faest::em`, which follow
+   its specification to the byte and reproduce its known answers ([FAEST v3 and FAEST-EM v3
+   signatures](faest.md)): this page is about voleith's proofs.
 2. **Constraints of any degree d ≥ 2.** d − 1 masks of λ bits follow the witness in u, so
    ℓ̂ = ℓ + (d − 1)λ + λ + B. The mask polynomial M has d − 1 terms, the proof carries the d − 1
    coefficients ã₁ to ã_{d−1}, and H2³ hashes all d. The length of a proof follows from the

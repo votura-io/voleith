@@ -18,7 +18,7 @@ use super::{
     hashes::h5_many,
 };
 use crate::{
-    bavc,
+    bavc::{self, Leaves},
     field::Field,
     keep::Buf,
     level::{Bytes, Level},
@@ -31,11 +31,11 @@ const MASK_TWEAK: u32 = 0x7fff_ffff;
 
 /// The prover's commitment: the vector commitment, the corrections, the witness's VOLE and the
 /// masks.
-pub(crate) struct Commitment<L: Level> {
+pub(crate) struct Commitment<L: Level, K: Leaves<L>> {
     /// The commitment of the vector commitment.
     pub(crate) com: L::Com,
     /// What the opening needs.
-    pub(crate) decom: bavc::Decommitment<L>,
+    pub(crate) decom: bavc::Decommitment<L, K>,
     /// The corrections $`c_1, \dots, c_{\tau-1}`$, $`\ell`$ bits each.
     pub(crate) c: Buf<u8>,
     /// The gate corrections, $`n_{mask}`$ rows of $`\lceil n_{mult} / 8 \rceil`$ bytes.
@@ -161,20 +161,20 @@ fn lifted_tags<L: Level>(set: &ParameterSet<L>, rows: &Rows, secret: bool) -> Bu
     L::transpose(secret, &lifted, 0, ell)
 }
 
-/// `FAEST.VOLECommit(r, iv, l_hat)` (Fig. 6.2).
-pub(crate) fn commit<L: Level>(
+/// `FAEST.VOLECommit(r, iv, l_hat)` (Fig. 6.2), with the leaves `K` of FAEST or FAEST-EM.
+pub(crate) fn commit<L: Level, K: Leaves<L>>(
     set: &ParameterSet<L>,
     r: &L::Seed,
     iv: &Iv,
     trace: &mut crate::proof::Trace,
-) -> Commitment<L> {
+) -> Commitment<L, K> {
     let profile = set.profile();
     let tables = set.set().tables;
     let (ell, tau) = (set.ell(), profile.tau());
     let (lb, lambda_bytes) = (ell / 8, L::LAMBDA / 8);
     let lhat_bytes = set.lhat().div_ceil(8);
     let w_grind = profile.w_grind();
-    let bavc::Commitment { com, decom, seeds } = bavc::commit(&profile, r, iv);
+    let bavc::Commitment { com, decom, seeds } = bavc::commit_with::<L, K>(&profile, r, iv);
     let (rows, us) = vole::expand(&profile, &seeds, iv, lhat_bytes);
     drop(seeds);
     trace.phase("tree, leaves, expansion");
@@ -290,10 +290,10 @@ pub(crate) fn commit<L: Level>(
 
 /// `FAEST.VOLEReconstruct(chall3, decom_I, c, c_mult, iv)` (Fig. 6.3): `None` for a malformed
 /// opening.
-pub(crate) fn reconstruct<L: Level>(
+pub(crate) fn reconstruct<L: Level, K: Leaves<L>>(
     set: &ParameterSet<L>,
     chall3: &[u8],
-    coms: &[L::LeafCom],
+    coms: &[K::Com],
     nodes: &[L::Seed],
     c: &[u8],
     c_mult: &[u8],
@@ -305,7 +305,7 @@ pub(crate) fn reconstruct<L: Level>(
     let lhat_bytes = set.lhat().div_ceil(8);
     let n_delta = profile.delta_bits();
     let i_delta = profile.decode_challenge(chall3);
-    let (com, seeds) = bavc::reconstruct(&profile, coms, nodes, &i_delta, iv)?;
+    let (com, seeds) = bavc::reconstruct_with::<L, K>(&profile, coms, nodes, &i_delta, iv)?;
     let rows = vole::reconstruct_rows(&profile, &seeds, &i_delta, iv, lhat_bytes, c, set.ell() / 8);
     // Delta' is the first n_delta bits of chall3, Delta its lift
     let mut delta_prime = [0u64; crt::LAMBDA_WORDS];
@@ -359,14 +359,18 @@ pub(crate) fn reconstruct<L: Level>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::level::{L128, L192, L256};
+    use crate::{
+        bavc::{Hashed, Plain},
+        faest::em,
+        level::{L128, L192, L256},
+    };
 
     /// The relations of Proposition 6.1: with the opening of a challenge, Q[j] = V[j] + u[j] Delta
     /// and q_bar_m = v_bar_m + u_bar_m Delta.
-    fn relations<L: Level>(set: &ParameterSet<L>) {
+    fn relations<L: Level, K: Leaves<L>>(set: &ParameterSet<L>) {
         let r = L::Seed::from_slice(&[7u8; 32][..L::LAMBDA / 8]);
         let iv = [3u8; 16];
-        let vc = commit(set, &r, &iv, &mut crate::proof::Trace::new("test"));
+        let vc = commit::<L, K>(set, &r, &iv, &mut crate::proof::Trace::new("test"));
         let profile = set.profile();
         let lb = L::LAMBDA / 8;
         // a challenge whose opening fits: try counters as the prover would
@@ -389,7 +393,7 @@ mod tests {
             }
         }
         let (coms, nodes) = opening.expect("an opening that fits");
-        let rec = reconstruct(set, &chall3, &coms, &nodes, &vc.c, &vc.c_mult, &iv)
+        let rec = reconstruct::<L, K>(set, &chall3, &coms, &nodes, &vc.c, &vc.c_mult, &iv)
             .expect("a reconstruction");
         assert_eq!(rec.com, vc.com);
         for j in 0..set.ell() {
@@ -411,11 +415,21 @@ mod tests {
 
     #[test]
     fn the_commitment_and_the_reconstruction_correlate() {
-        relations(&ParameterSet::<L128>::SMALL);
-        relations(&ParameterSet::<L128>::FAST);
-        relations(&ParameterSet::<L192>::SMALL);
-        relations(&ParameterSet::<L192>::FAST);
-        relations(&ParameterSet::<L256>::SMALL);
-        relations(&ParameterSet::<L256>::FAST);
+        relations::<_, Hashed>(&ParameterSet::<L128>::SMALL);
+        relations::<_, Hashed>(&ParameterSet::<L128>::FAST);
+        relations::<_, Hashed>(&ParameterSet::<L192>::SMALL);
+        relations::<_, Hashed>(&ParameterSet::<L192>::FAST);
+        relations::<_, Hashed>(&ParameterSet::<L256>::SMALL);
+        relations::<_, Hashed>(&ParameterSet::<L256>::FAST);
+    }
+
+    #[test]
+    fn the_commitment_and_the_reconstruction_of_faest_em_correlate() {
+        relations::<_, Plain>(&em::ParameterSet::<L128>::SMALL.inner());
+        relations::<_, Plain>(&em::ParameterSet::<L128>::FAST.inner());
+        relations::<_, Plain>(&em::ParameterSet::<L192>::SMALL.inner());
+        relations::<_, Plain>(&em::ParameterSet::<L192>::FAST.inner());
+        relations::<_, Plain>(&em::ParameterSet::<L256>::SMALL.inner());
+        relations::<_, Plain>(&em::ParameterSet::<L256>::FAST.inner());
     }
 }

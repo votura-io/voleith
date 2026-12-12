@@ -12,10 +12,11 @@
 //!   $`\lambda = 128`$, $`192`$ or $`256`$. [`Profile::SMALL`] gives shorter proofs and
 //!   [`Profile::FAST`] faster ones, with the parameters of FAEST-λs and FAEST-λf.
 //!   A statement proves at every level as it is.
-//! * [`gadgets`] constrain one block of SHAKE256, the verification equation of UOV, and AES as
-//!   FAEST's one-way function.
+//! * [`gadgets`] constrain one block of SHAKE256, the verification equation of UOV, and the one-way
+//!   functions of FAEST and FAEST-EM, AES and Rijndael.
 //! * [`faest`] signs and verifies with FAEST v3, the NIST round 3 submission, at its six parameter
-//!   sets, its known answers reproduced byte for byte.
+//!   sets, and [`faest::em`] with FAEST-EM v3 at its six, their known answers reproduced byte for
+//!   byte.
 //! * The prover keeps the witness out of its branches and memory addresses, and wipes its secrets
 //!   when they are dropped (feature `zeroize`).
 //! * With the feature `parallel`, proofs and verifications run on rayon's threads.

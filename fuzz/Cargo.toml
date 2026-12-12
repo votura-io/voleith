@@ -3,6 +3,7 @@
 #     cargo fuzz run verify_arbitrary -- -max_total_time=60
 #     cargo fuzz run verify_mutated -- -max_total_time=60
 #     cargo fuzz run faest_verify -- -max_total_time=60
+#     cargo fuzz run faest_em_verify -- -max_total_time=60
 #
 # A workspace of its own, not part of the published crate.
 [package]
@@ -36,6 +37,13 @@ bench = false
 [[bin]]
 name = "faest_verify"
 path = "fuzz_targets/faest_verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "faest_em_verify"
+path = "fuzz_targets/faest_em_verify.rs"
 test = false
 doc = false
 bench = false

@@ -82,6 +82,7 @@ kept!(
     [u8; 32] => SEEDS_256, [0; 32];
     [u8; 72] => COMMITMENTS_192, [0; 72];
     [u8; 96] => COMMITMENTS_256, [0; 96];
+    [u8; 64] => HASHES_256, [0; 64];
 );
 
 impl<F: Field> Kept for F {
@@ -292,6 +293,7 @@ pub fn release_buffers() {
     release::<[u8; 32]>();
     release::<[u8; 72]>();
     release::<[u8; 96]>();
+    release::<[u8; 64]>();
     release::<Gf128>();
     release::<crate::field::Gf192>();
     release::<crate::field::Gf256>();
@@ -333,6 +335,7 @@ pub fn inspect(mut f: impl FnMut(&'static str, *const u8, usize)) {
     of::<[u8; 32]>("[u8; 32]", &mut f);
     of::<[u8; 72]>("[u8; 72]", &mut f);
     of::<[u8; 96]>("[u8; 96]", &mut f);
+    of::<[u8; 64]>("[u8; 64]", &mut f);
     of::<Gf128>("Gf128", &mut f);
     of::<crate::field::Gf192>("Gf192", &mut f);
     of::<crate::field::Gf256>("Gf256", &mut f);

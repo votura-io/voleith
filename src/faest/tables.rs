@@ -1,5 +1,7 @@
-//! The CRT tables of the six parameter sets of FAEST v3 (`tables/t*.rs`, from the reference
-//! implementation, `NOTICE`), as flat slices with their row lengths.
+//! The CRT tables of the six parameter sets of FAEST v3 and of FAEST-EM-192s and 192f
+//! (`tables/t*.rs`, from the reference implementation, `NOTICE`), as flat slices with their row
+//! lengths. FAEST-EM-128 and FAEST-EM-256 take those of FAEST-128 and FAEST-256, whose
+//! $`\tau`$ and `w_grind` they share, as the reference implementation does (`instances.c`).
 
 #[rustfmt::skip]
 mod t128f;
@@ -13,6 +15,10 @@ mod t192s;
 mod t256f;
 #[rustfmt::skip]
 mod t256s;
+#[rustfmt::skip]
+mod tem192f;
+#[rustfmt::skip]
+mod tem192s;
 
 /// The tables of a parameter set: matrices over $`\mathrm{GF}(2)`$ whose rows are the linear forms
 /// of one output bit each, packed little endian in 64-bit words, `*_words` words a row.
@@ -79,4 +85,6 @@ tables!(
     T192F => t192f,
     T256S => t256s,
     T256F => t256f,
+    TEM192S => tem192s,
+    TEM192F => tem192f,
 );

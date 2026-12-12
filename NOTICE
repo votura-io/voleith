@@ -34,13 +34,15 @@ states) follow the technique of PoMFRIT (ePrint 2026/109) and its description in
 (https://github.com/cloudflareresearch/vole-mole, src/keccak/segmented.hpp, BSD-3-Clause,
 Copyright 2026 Cloudflare, Inc.). No code of vole-mole is copied.
 
-The CRT tables of FAEST v3 (src/faest/tables/t128s.rs, t128f.rs, t192s.rs, t192f.rs, t256s.rs and
-t256f.rs) are the tables of the FAEST v3 reference implementation (tables/tables_*.h of the NIST
+The CRT tables of FAEST v3 and FAEST-EM v3 (src/faest/tables/t128s.rs, t128f.rs, t192s.rs,
+t192f.rs, t256s.rs, t256f.rs, tem192s.rs and tem192f.rs) are the tables of the FAEST v3 reference
+implementation (tables/tables_*.h of the NIST
 round 3 submission of FAEST, by Carsten Baum, Ward Beullens, Lennart Braun, Cyprien Delpech de
 Saint Guilhem, Michael Klooß, Christian Majenz, Shibam Mukherjee, Emmanuela Orsini, Sebastian
 Ramacher, Christian Rechberger, Lawrence Roy and Peter Scholl), converted to Rust arrays, licensed
 under the MIT license (SPDX-License-Identifier: MIT in its files, which name no copyright holder).
-Its known answers (KAT/faest_*/PQCsignKAT_faest_*.rsp) give the digests of tests/data/faest-v3.
+Its known answers (KAT/faest_*/PQCsignKAT_faest_*.rsp and KAT/faest_em_*/PQCsignKAT_faest_em_*.rsp)
+give the digests of tests/data/faest-v3.
 The MIT license:
 
   Permission is hereby granted, free of charge, to any person obtaining a copy of this software

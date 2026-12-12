@@ -59,7 +59,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ matrix.toolchain }}
-      - run: cargo test --locked
+      # cargo's times of each unit built, kept with the run: what each test crate costs to compile,
+      # which took most of the job's time once FAEST came
+      - run: cargo test --locked --timings
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: timings-${{ matrix.os }}-${{ matrix.toolchain }}
+          path: target/cargo-timings/cargo-timing.html
+          retention-days: 30
       - run: cargo test --locked --features constant-time
       - run: cargo test --locked --no-default-features
       - run: cargo test --locked --features parallel
@@ -265,6 +273,7 @@ jobs:
       - run: cargo fuzz run verify_arbitrary -- -max_total_time=60
       - run: cargo fuzz run verify_mutated -- -max_total_time=60
       - run: cargo fuzz run faest_verify -- -max_total_time=60
+      - run: cargo fuzz run faest_em_verify -- -max_total_time=60
       - run: cargo test --locked --release --test proofs -- --ignored every_bit
 
   # The stack of a proof against the 16 KiB that `prove` overwrites after it (examples/stack_depth.rs):

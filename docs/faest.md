@@ -1,11 +1,11 @@
-# FAEST v3 signatures
+# FAEST v3 and FAEST-EM v3 signatures
 
 voleith signs and verifies with FAEST version 3, the post-quantum signature scheme of the third
 round of NIST's call for additional signatures ("FAEST v3: Algorithm Specifications", version
-3.0), at its six parameter sets FAEST-128s, 128f, 192s, 192f, 256s and 256f. Its keys and
-signatures are those of the specification and of its reference implementation byte for byte: the
-known answers of the submission are reproduced ([Known answers](#known-answers)). FAEST-EM, the six
-sets of the specification on the Even-Mansour construction, are not implemented yet.
+3.0), at its six parameter sets FAEST-128s, 128f, 192s, 192f, 256s and 256f, and with FAEST-EM,
+the six sets of the same specification on the Even-Mansour construction (`voleith::faest::em`).
+Their keys and signatures are those of the specification and of its reference implementation byte
+for byte: the known answers of the submission are reproduced ([Known answers](#known-answers)).
 
 ## Usage
 
@@ -22,21 +22,25 @@ let signature = faest::sign(&set, &sk, b"message", &mut rng)?;
 faest::verify(&set, &pk, b"message", &signature)?;
 ```
 
+FAEST-EM is the same in `voleith::faest::em`: `em::keygen`, `em::sign`, `em::sign_with_randomness`
+and `em::verify`, with `em::ParameterSet::<L>::SMALL` and `FAST` and its own key types.
+
 * **Keys.** A `SecretKey<L>` is FAEST's encoding `x ‖ k`: the input `x` of the one-way function
   (16 bytes) and the AES key `k` (λ/8 bytes). A `PublicKey<L>` is `x ‖ y`, with `y` the output of
-  the one-way function (16 bytes at λ = 128, 32 at 192 and 256). `from_bytes` and `as_bytes`
-  convert them. A key pair of a level serves both parameter sets of the level. `SecretKey` wipes
-  itself when it is dropped, with the feature `zeroize`.
+  the one-way function (16 bytes at λ = 128, 32 at 192 and 256). FAEST-EM's `em::SecretKey<L>`
+  and `em::PublicKey<L>` are `x ‖ k` and `x ‖ y` too, λ/8 bytes each part. `from_bytes` and
+  `as_bytes` convert them. A key pair of a level serves both parameter sets of the level. A secret
+  key wipes itself when it is dropped, with the feature `zeroize`.
 * **Randomness.** `keygen` asks its generator for λ/8 bytes for `k`, again while bits 0 and 1 of
-  `k` are both set, then 16 bytes for `x`. `sign` asks for λ/8 bytes of randomness ρ. These are the
-  requests of the reference implementation, so a generator that answers them as NIST's DRBG does
-  gives its known answers. `sign_with_randomness` takes ρ instead, of any length, and an empty ρ
-  gives FAEST's deterministic signatures.
+  `k` are both set, then 16 bytes for `x` (λ/8 bytes for FAEST-EM). `sign` asks for λ/8 bytes of
+  randomness ρ. These are the requests of the reference implementation, so a generator that
+  answers them as NIST's DRBG does gives its known answers. `sign_with_randomness` takes ρ instead,
+  of any length, and an empty ρ gives deterministic signatures.
 * **Errors.** `verify` returns `Error::ProofLength`, `Error::ChallengeNotGround`,
   `Error::MalformedOpening` or `Error::Rejected`. `sign` returns `Error::GrindingFailed` if no
   counter of 32 bits gives an admissible challenge, which was never observed.
-  `SecretKey::from_bytes` returns `Error::KeyLength`, or `Error::InvalidKey` for an AES key whose
-  bits 0 and 1 are both set, which FAEST's key generation never makes.
+  `SecretKey::from_bytes` returns `Error::KeyLength`, or `Error::InvalidKey` for a key `k` whose
+  bits 0 and 1 are both set, which key generation never makes.
 
 ## The parameter sets
 
@@ -53,6 +57,21 @@ The parameters of Table 3.2 of the specification:
 
 The one-way function is AES-128 over one block at λ = 128, and AES-192 or AES-256 over two
 blocks at 192 and 256, the second of input `x ⊕ 1`.
+
+FAEST-EM's parameters, of Table 3.1:
+
+| set | τ | `w_grind` | `T_open` | witness bits ℓ | AND gates `n_mult` | signature | public key | secret key |
+|---|---|---|---|---|---|---|---|---|
+| FAEST-EM-128s | 11 | 7 | 103 | 640 | 312 | 3,466 B | 32 B | 32 B |
+| FAEST-EM-128f | 17 | 8 | 105 | 640 | 312 | 4,170 B | 32 B | 32 B |
+| FAEST-EM-192s | 16 | 8 | 162 | 1,152 | 504 | 7,874 B | 48 B | 48 B |
+| FAEST-EM-192f | 25 | 8 | 171 | 1,152 | 504 | 9,818 B | 48 B | 48 B |
+| FAEST-EM-256s | 22 | 6 | 218 | 1,792 | 696 | 14,554 B | 64 B | 64 B |
+| FAEST-EM-256f | 33 | 8 | 229 | 1,792 | 704 | 18,084 B | 64 B | 64 B |
+
+Its one-way function is y = Rijndael_x(k) ⊕ k: Rijndael with blocks and keys of λ bits, keyed with
+the public `x`, encrypts the secret `k`. At λ = 128 Rijndael is AES-128, at 192 and 256 its blocks
+have 6 and 8 columns.
 
 ## How a signature is made
 
@@ -84,6 +103,21 @@ FAEST v3 differs from the version 2 building blocks of voleith's proofs in four 
   and the constraint w₀·w₁ = 0 of FAEST's key space, all lifted to degree 7: 1,121, 1,985 and 2,537
   constraints at the three levels (Table 3.3).
 
+FAEST-EM differs from FAEST in three more:
+
+* **Its one-way function**, with the Rijndael gadget below: no key schedule in the witness, whose
+  first λ bits are `k`, and no constraints of it.
+* **Its leaf commitments** (`FAEST-EM.LeafCommit`, Fig. 5.3): a leaf's key is its seed, and the
+  PRG's 2λ bits from that key are its commitment, without LeafHash. The opening carries τ
+  commitments of 2λ bits rather than 3λ. `bavc` takes the kind of leaves as a type, so FAEST's
+  leaves and voleith's proofs run the code that they ran before.
+* **Its CRT tables at λ = 192**, whose τ and `w_grind` differ from FAEST-192's. At 128 and 256 it
+  takes FAEST's, as the reference implementation does.
+
+Signing and verification are compiled once, in the library, for each level and kind of leaves:
+the public functions, generic over the level, call functions that are not, so that a program or a
+test that signs does not compile the signature's code again.
+
 ## The AES gadget
 
 `gadgets::aes` holds the constraints of Section 7 of the specification, for voleith's own
@@ -98,10 +132,20 @@ A statement that uses the gadget must have degree 7 at least. In voleith's own p
 needs no check that it is bits, and the gadget leaves out FAEST's key space constraint, so every
 AES key proves (`tests/gadgets.rs`).
 
+## The Rijndael gadget
+
+`gadgets::em` holds FAEST-EM's: `Layout::EM128`, `EM192` and `EM256`, `owf`, `write_witness` and
+`constrain_owf`. The witness is `k`, then the state after ShiftRows of every even round but the
+last two. The constraints are those of the AES gadget's encryption, one of degree 7 per byte and
+pair of rounds, on a state of 4, 6 or 8 columns, with the round keys of `x` as public constants,
+the state before the first round `k ⊕ k₀` and the output `k ⊕ y`: 80, 144 and 224 constraints at
+the three levels. In voleith's own proofs too every `k` proves (`tests/gadgets.rs`).
+
 ## Known answers
 
 `tests/faest.rs` reproduces the known answers of the NIST submission (`KAT/faest_*/
-PQCsignKAT_faest_*.rsp`). NIST's AES-256 CTR DRBG (`rng.c`), seeded with the bytes 0 to 47, gives
+PQCsignKAT_faest_*.rsp` and `KAT/faest_em_*/PQCsignKAT_faest_em_*.rsp`). NIST's AES-256 CTR DRBG
+(`rng.c`), seeded with the bytes 0 to 47, gives
 the seed and the message of each count as `PQCgenKAT_sign.c` draws them, and a DRBG seeded with a
 count's seed answers key generation and signing. `tests/data/faest-v3` holds, for each set and
 count, the public key, the secret key and the SHA-256 of the signature, taken from the `.rsp`
@@ -111,45 +155,57 @@ files.
 * The signatures of the first 4 counts of each set, and of all 100 with `VOLEITH_FAEST_KAT=all`,
   must hash to the known SHA-256 and verify.
 
-All 600 signatures were reproduced on an Apple M4 and on an AMD EPYC (Zen 3) on 2026-12-11.
+All 600 signatures of FAEST were reproduced on an Apple M4 and on an AMD EPYC (Zen 3) on
+2026-12-11, and all 600 of FAEST-EM on both on 2026-12-12.
 
 `tests/faest.rs` also checks that a signature is refused with another message, another public
 key or another length, with a byte changed in each of its parts, with every 7th bit of a FAEST-128f
 signature flipped alone, and with padding in its opening that is not zero, and that the same
-randomness gives the same signature. `fuzz/` has a target that changes valid signatures of the six
-sets.
+randomness gives the same signature, for FAEST-EM too but the flipped bits and the padding. `fuzz/`
+has a target that changes valid signatures of FAEST's six sets, and one for FAEST-EM's.
 
 ## Side channels and wiping
 
 Key generation and signing run in time independent of the secret key, as voleith's proofs do
 ([Side channels and wiping](side-channels.md)). Their own code on secrets is the AES of the
 gadget in the clear, for the public key and the witness, written without tables and with every
-bound a constant, and the kernels of the masks: linear forms over bits, small products and
-reductions of polynomials over GF(2), and H5 over labels made from the VOLE. Key generation reveals
-whether it discards a draw of `k`, and makes `x` and the public key public, as the reference
-implementation does.
+bound a constant, FAEST-EM's Rijndael in the clear, written the same way, and the kernels of the
+masks: linear forms over bits, small products and reductions of polynomials over GF(2), and H5
+over labels made from the VOLE. Key generation reveals whether it discards a draw of `k`, and
+makes `x` and the public key public, as the reference implementation does.
 
-* Memcheck (`tests/ctgrind.rs`) runs key generation, signing and verification with each of the
-  six sets. Its first run, on an AMD EPYC on 2026-12-11, found a branch on the bits of a secret
-  residue in the commitment of the masks, at the three levels and with the products of the
-  processor or without: LLVM had made the mask `0 - bit` of `crt::reduce_small` a `bt` and a `jb`
-  on x86-64. The kernels of the masks now select a word on a secret bit through
-  side-channel-toolkit's `ct::Mask`, which ends in assembly, and Memcheck reports nothing.
+* Memcheck (`tests/ctgrind.rs`) runs key generation, signing and verification with each of the six
+  sets of FAEST and the six of FAEST-EM. It reported nothing for FAEST-EM on the AMD EPYC on
+  2026-12-12, with the products of the processor and without. Its first run with FAEST, on the same
+  machine on 2026-12-11, found a branch on the bits of a secret residue in the commitment of the
+  masks, at the three levels and with the products of the processor or without: LLVM had made the
+  mask `0 - bit` of `crt::reduce_small` a `bt` and a `jb` on x86-64. The kernels of the masks now
+  select a word on a secret bit through side-channel-toolkit's `ct::Mask`, which ends in assembly,
+  and Memcheck reports nothing.
 * The assembly checker reads the AES of the gadget, AES-128 over one block and AES-256 over two,
   and the kernels of the masks. Its probe of the masks had missed that branch: it gave the degree
   of the modulus as a constant, and LLVM unrolled the loop without a branch, while the commitment
   takes it from the parameters. The probe now takes the degree and the counts in registers, as
   public values, and flags the old `reduce_small` on x86-64 Linux.
+* The assembly checker reads FAEST-EM's Rijndael with 4, 6 and 8 columns too, and passed it on
+  the M4 and on x86-64 Linux, both builds, once it made its round keys one at a time: an expanded
+  key of up to 480 bytes, zeroed with a call of `memset` in the build without AVX2, stopped the
+  checker on x86-64.
 * The timing screen tests the same three targets, the counts of the masks hidden from the
-  compiler for the same reason.
+  compiler for the same reason, and FAEST-EM's three ([Side channels and
+  wiping](side-channels.md#timing)).
 * A signature frees nothing with data in it, and keeps no buffer with data in it but the leaf
-  commitments of the vector commitment, as a proof does (`tests/wipe.rs`). `sign` overwrites
-  24 KiB of stack below its frame at λ = 128 and 40 KiB at 192 and 256 when it returns, at least
-  1.8 times what a signature used on 2026-12-11: 13,000, 16,424 and 22,648 bytes at the three
-  levels on x86-64 Linux (an AMD EPYC), 10,904, 16,056 and 20,488 on AArch64 macOS (an Apple M4).
-  The 16 KiB of `prove` would have left a margin of 1.26 at λ = 128 on x86-64. With the feature
-  `parallel` a signature runs as one task on a thread of the pool, as a proof does, and that thread
-  overwrites the same bytes of its own stack after it.
+  commitments of the vector commitment, as a proof does (`tests/wipe.rs`), with FAEST-EM's too.
+  `sign` overwrites 24 KiB of stack below its frame at λ = 128 and 40 KiB at 192 and 256 when it
+  returns, for both: at least 1.98 times what a signature used on 2026-12-12. A FAEST signature
+  used at most 11,688, 15,616 and 20,672 bytes at the three levels on x86-64 Linux (an AMD EPYC)
+  and 11,960, 16,472 and 20,216 on AArch64 macOS (an Apple M4), a FAEST-EM signature 12,264,
+  15,584 and 19,920 bytes and 11,496, 16,472 and 19,992. Compiled in the library, FAEST's
+  signature uses less on x86-64 than on 2026-12-11 (13,000, 16,424 and 22,648 bytes) and more at
+  λ = 128 on the M4 (10,904). The 16 KiB of `prove` would have left a margin of 1.26 at λ = 128 on
+  x86-64 on 2026-12-11. With the feature `parallel` a signature runs as one task on a
+  thread of the pool, as a proof does, and that thread overwrites the same bytes of its own stack
+  after it.
 
 ## Performance
 
@@ -157,10 +213,12 @@ See [Performance](performance.md#faest-v3-signatures).
 
 ## Limits
 
-* FAEST-EM is not implemented yet.
 * The AES of the gadget in the clear computes the S-box from products in GF(2⁸), without tables.
   On an Apple M4 in use (load average 7), a call of `owf`, with the wipe of its stack, took 11.2 µs
   with AES-128, 23.0 µs with AES-192 and 27.5 µs with AES-256 over their two blocks (2026-12-11,
   the median of 31 runs of 2,000 calls), and a signature runs the AES twice, for the public key and
-  the witness.
+  the witness. FAEST-EM's Rijndael is written the same way: on the same M4, `em::owf` took 11.0 µs
+  with Rijndael-128, 18.4 µs with Rijndael-192 and 31.3 µs with Rijndael-256, the least of five
+  such measurements made while other programs loaded it (2026-12-12, load average 7 to 10, where
+  the AES took at least 11.3, 23.1 and 27.8 µs), and a signature runs it twice too.
 * No third party has reviewed this code ([SECURITY.md](../SECURITY.md)).

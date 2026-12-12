@@ -14,6 +14,7 @@
 //! | `keccak` | `prover-passes/16-points`, `verifier-pass/1-point`, `plain-check` | one permutation's constraints (degree-16 layout) as `prove` and `verify` run them: the prover at its 16 points, the verifier at Δ, and the plain check of the witness |
 //! | `own-products` | `<statement>/prover-passes`, `<statement>/verifier-pass`, `<statement>/plain-check` | the same for statements that multiply committed bits and bytes in their own code, outside the gadgets: `tests/common`'s `Products` of degree 16 (1024 groups, 18,432 bits) and `ByteProducts` (2048 products in GF(2⁸), degree 2) |
 //! | `faest` | `sign/<set>`, `verify/<set>` | a FAEST v3 signature of a 33-byte message and its verification, with each of the six parameter sets |
+//! | `faest-em` | `sign/<set>`, `verify/<set>` | the same with FAEST-EM v3's six parameter sets |
 
 #[path = "../tests/common/mod.rs"]
 mod common;
@@ -267,6 +268,35 @@ fn faest_set<L: Level>(
     });
 }
 
+/// A FAEST-EM v3 signature and its verification with the parameter set `set`.
+fn em_set<L: Level>(
+    group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
+    set: faest::em::ParameterSet<L>,
+) {
+    let mut rng = common::ShakeRng::new("bench/faest-em");
+    let (sk, pk) = faest::em::keygen::<L, _>(&mut rng);
+    let msg = [0x5a; 33];
+    let sig = faest::em::sign(&set, &sk, &msg, &mut rng).expect("a signature");
+    group.bench_function(format!("sign/{}", set.name()), |b| {
+        b.iter(|| black_box(faest::em::sign_with_randomness(&set, &sk, &msg, &[1; 32])))
+    });
+    group.bench_function(format!("verify/{}", set.name()), |b| {
+        b.iter(|| black_box(faest::em::verify(&set, &pk, &msg, &sig)))
+    });
+}
+
+/// FAEST-EM v3 with each of its six parameter sets.
+fn em_sets(c: &mut Criterion) {
+    let mut group = c.benchmark_group("faest-em");
+    em_set(&mut group, faest::em::ParameterSet::<L128>::SMALL);
+    em_set(&mut group, faest::em::ParameterSet::<L128>::FAST);
+    em_set(&mut group, faest::em::ParameterSet::<L192>::SMALL);
+    em_set(&mut group, faest::em::ParameterSet::<L192>::FAST);
+    em_set(&mut group, faest::em::ParameterSet::<L256>::SMALL);
+    em_set(&mut group, faest::em::ParameterSet::<L256>::FAST);
+    group.finish();
+}
+
 /// FAEST v3 with each of its six parameter sets.
 fn faest_sets(c: &mut Criterion) {
     let mut group = c.benchmark_group("faest");
@@ -282,6 +312,7 @@ fn faest_sets(c: &mut Criterion) {
 fn main() {
     let mut c = Criterion::default().configure_from_args();
     faest_sets(&mut c);
+    em_sets(&mut c);
     keccak_gadget(&mut c);
     own_products(&mut c);
     field(&mut c);

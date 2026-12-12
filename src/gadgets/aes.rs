@@ -159,13 +159,13 @@ fn gf256_mul(a: u8, b: u8) -> u8 {
 
 /// $`2x`$ in $`\mathrm{GF}(2^8)`$.
 #[inline(always)]
-fn xtime(a: u8) -> u8 {
+pub(super) fn xtime(a: u8) -> u8 {
     (a << 1) ^ (0x1b & 0u8.wrapping_sub(a >> 7))
 }
 
 /// The S-box: the affine map of $`x^{254}`$.
 #[inline(always)]
-fn sbox(x: u8) -> u8 {
+pub(super) fn sbox(x: u8) -> u8 {
     // x^254 = x^2 x^4 x^8 x^16 x^32 x^64 x^128
     let mut sq = gf256_mul(x, x);
     let mut inv = sq;
@@ -457,7 +457,7 @@ impl<L: Lanes> Kernel<L> for Owf<'_> {
 
 /// Bit `i` of a byte string.
 #[inline(always)]
-fn byte_bit(bytes: &[u8], i: usize) -> u8 {
+pub(super) fn byte_bit(bytes: &[u8], i: usize) -> u8 {
     (bytes[i / 8] >> (i % 8)) & 1
 }
 
@@ -518,7 +518,7 @@ fn inverse_affine<E: Eval>(e: &E, x: &[Val<E::L>]) -> [Val<E::L>; 8] {
 /// The S-box forward on a byte of bits, degree 7 (Fig. 7.7, `ZK.SBoxEval`):
 /// $`\zeta_8 + \sum_i \zeta_i \prod_{k \ne i} x^{2^k}`$ in prefix products.
 #[inline(always)]
-fn sbox_forward<E: Eval>(e: &E, x: &[Val<E::L>]) -> Val<E::L> {
+pub(super) fn sbox_forward<E: Eval>(e: &E, x: &[Val<E::L>]) -> Val<E::L> {
     let s = conjugates(e, x);
     let zeta = |i: usize| <E::F as Field>::embed(CHI[i]);
     let p1: [Val<E::L>; 4] = core::array::from_fn(|i| e.mul(s[2 * i], s[2 * i + 1]));
@@ -542,7 +542,7 @@ fn sbox_forward<E: Eval>(e: &E, x: &[Val<E::L>]) -> Val<E::L> {
 /// The input of the S-box backward from the byte of bits `x` of its output, degree 7 (Fig. 7.7,
 /// `ZK.InverseSBoxEval`): $`y^{254}`$ of $`y`$ the inverse affine map of `x`.
 #[inline(always)]
-fn sbox_backward<E: Eval>(e: &E, x: &[Val<E::L>]) -> Val<E::L> {
+pub(super) fn sbox_backward<E: Eval>(e: &E, x: &[Val<E::L>]) -> Val<E::L> {
     let y = inverse_affine(e, x);
     let s = conjugates(e, &y);
     let mut acc = e.mul(s[1], s[2]);
@@ -696,7 +696,7 @@ fn encryption<E: Eval>(
             // the state bits before round 2r + 3: BitwiseMixColumns of the saved state, plus
             // k_{2r+2}
             let rk = &k[BLOCK_BITS * (2 * r + 2)..BLOCK_BITS * (2 * r + 3)];
-            bitwise_mix_columns(e, &saved, rk, &mut bits);
+            bitwise_mix_columns(e, NST, &saved, rk, &mut bits);
         }
     }
     e.give_vals(shifted);
@@ -705,12 +705,18 @@ fn encryption<E: Eval>(
     e.give_vals(bits);
 }
 
-/// BitwiseMixColumns of the state bits `s` plus the round key bits `rk` (Fig. 7.9 and 7.12), into
-/// `out`, which it empties first.
+/// BitwiseMixColumns of the state bits `s` of `nst` columns plus the round key bits `rk` (Fig. 7.9
+/// and 7.12), into `out`, which it empties first.
 #[inline(always)]
-fn bitwise_mix_columns<E: Eval>(e: &E, s: &[Val<E::L>], rk: &[Val<E::L>], out: &mut Vals<E::L>) {
+pub(super) fn bitwise_mix_columns<E: Eval>(
+    e: &E,
+    nst: usize,
+    s: &[Val<E::L>],
+    rk: &[Val<E::L>],
+    out: &mut Vals<E::L>,
+) {
     out.clear();
-    for c in 0..NST {
+    for c in 0..nst {
         let a = |row: usize| &s[32 * c + 8 * row..32 * c + 8 * row + 8];
         for row in 0..4 {
             let (r1, r2, r3) = ((row + 1) % 4, (row + 2) % 4, (row + 3) % 4);
@@ -728,7 +734,7 @@ fn bitwise_mix_columns<E: Eval>(e: &E, s: &[Val<E::L>], rk: &[Val<E::L>], out: &
 
 /// MixColumns of one column of bytes $`x`$ (Fig. 7.8): $`(2, 3, 1, 1)`$ and its rotations.
 #[inline(always)]
-fn mix_column<E: Eval>(e: &E, x: &[Val<E::L>; 4]) -> [Val<E::L>; 4] {
+pub(super) fn mix_column<E: Eval>(e: &E, x: &[Val<E::L>; 4]) -> [Val<E::L>; 4] {
     let nu2 = <E::F as Field>::embed(2);
     let nu3 = <E::F as Field>::embed(3);
     [
@@ -754,7 +760,7 @@ fn mix_column<E: Eval>(e: &E, x: &[Val<E::L>; 4]) -> [Val<E::L>; 4] {
 /// The bits of $`2a`$ for the byte of bits `a` (Fig. 7.9):
 /// $`(a_7, a_0 + a_7, a_1, a_2 + a_7, a_3 + a_7, a_4, a_5, a_6)`$.
 #[inline(always)]
-fn xtime_bits<E: Eval>(e: &E, a: &[Val<E::L>]) -> [Val<E::L>; 8] {
+pub(super) fn xtime_bits<E: Eval>(e: &E, a: &[Val<E::L>]) -> [Val<E::L>; 8] {
     [
         a[7],
         e.add(a[0], a[7]),

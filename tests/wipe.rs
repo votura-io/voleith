@@ -34,7 +34,7 @@ use common::{
 use voleith::{
     Challenge, Eval, Gf128, L128, L192, L256, Level, Profile, Statement,
     cs::{CheckEval, L4, Lanes, ProverEval},
-    faest::{self, ParameterSet},
+    faest::{self, ParameterSet, em},
     gadgets::keccak::{Byte, Layout, constrain_permutation, shake256_input},
     level::Bytes,
     uhash::ZkHashKey,
@@ -501,10 +501,11 @@ fn proofs_of<L: Level, S: Statement>(name: &str, st: &S, w: &[u8]) {
 /// With the feature `parallel`, each proof enters rayon's pool once from this thread, which takes a
 /// slot of the pool's queue of injected jobs (`par::whole`). The queue frees each block of 63
 /// slots once they are used, with pointers to jobs in it, which a watch that it fell in would count
-/// as data: so this binary makes fewer than 63 entries in all. It made 47 on 2026-12-11, counted in
+/// as data: so this binary makes fewer than 63 entries in all. It made 59 on 2026-12-12, counted in
 /// a copy of `src/par.rs` with the features `parallel` and `constant-time`: 29 for the proofs, 12
-/// for the FAEST signatures and 6 for the VOLE commitment. Before FAEST's signatures entered the
-/// pool once each, they made 70 alone, and the binary failed in the order of its names.
+/// for the FAEST signatures, 12 for the FAEST-EM signatures and 6 for the VOLE commitment. Before
+/// FAEST's signatures entered the pool once each, they made 70 alone, and the binary failed in the
+/// order of its names.
 #[test]
 fn a_proof_frees_no_secret() {
     let _serial = serial();
@@ -576,6 +577,58 @@ fn a_faest_signature_frees_no_secret() {
     faest_at(ParameterSet::<L192>::FAST);
     faest_at(ParameterSet::<L256>::SMALL);
     faest_at(ParameterSet::<L256>::FAST);
+}
+
+/// [`a_faest_signature_frees_no_secret`] for FAEST-EM: every parameter set, whose leaf
+/// commitments, the buffer kept with data, have $`2\lambda`$ bits.
+#[test]
+fn a_faest_em_signature_frees_no_secret() {
+    let _serial = serial();
+    em_at(em::ParameterSet::<L128>::SMALL);
+    em_at(em::ParameterSet::<L128>::FAST);
+    em_at(em::ParameterSet::<L192>::SMALL);
+    em_at(em::ParameterSet::<L192>::FAST);
+    em_at(em::ParameterSet::<L256>::SMALL);
+    em_at(em::ParameterSet::<L256>::FAST);
+}
+
+/// [`a_faest_em_signature_frees_no_secret`] with the parameter set `set`.
+fn em_at<L: Level>(set: em::ParameterSet<L>) {
+    let mut rng = ShakeRng::new("wipe faest-em");
+    let (sk, _pk) = em::keygen::<L, _>(&mut rng);
+    // the work of a process's first signature, outside the watch that counts (`proofs_at`)
+    let _ = watch(|| {
+        assert!(em::sign(&set, &sk, b"warm-up", &mut rng).is_ok());
+    });
+    let com_kind = match 2 * L::LAMBDA / 8 {
+        32 => "[u8; 32]",
+        48 => "[u8; 48]",
+        _ => "[u8; 64]",
+    };
+    let mut sig = None;
+    let freed = watch(|| sig = Some(em::sign(&set, &sk, b"wipe", &mut rng)));
+    let sig = sig.expect("run").expect("a signature");
+    assert!(
+        freed.blocks > 0 && freed.kept > 0,
+        "{}: nothing freed or kept",
+        set.name()
+    );
+    if cfg!(feature = "zeroize") {
+        let [coms, ..] = freed.kept_dirty_sizes;
+        assert_eq!(
+            (freed.dirty, freed.kept_dirty, coms.0),
+            (0, 1, com_kind),
+            "{}: {freed:?}",
+            set.name()
+        );
+    } else {
+        assert!(
+            freed.dirty + freed.kept_dirty > 1,
+            "{}: {freed:?}",
+            set.name()
+        );
+    }
+    drop(sig);
 }
 
 /// [`a_faest_signature_frees_no_secret`] with the parameter set `set`.

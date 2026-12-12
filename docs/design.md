@@ -58,7 +58,10 @@ benchmarks and the side-channel probes use them, and they may change in any vers
 the masks committed through the Chinese remainder theorem with the tables of its reference
 implementation (`faest::crt`, hidden), the VOLE check of four outputs and the hash H5. Its
 signatures reuse the passes of the prover and the evaluation of the verifier over the constraints,
-with the statement of the AES gadget ([FAEST v3 signatures](faest.md)).
+with the statement of the AES gadget ([FAEST v3 and FAEST-EM v3 signatures](faest.md)).
+`faest::em` signs with FAEST-EM: the statement of the Rijndael gadget, and leaves that commit with
+the PRG alone (`bavc::Plain`). The signing and the verification of both are compiled once, in the
+library: the public functions, generic over the level, call functions that are not.
 
 ## Constraint systems
 
@@ -114,6 +117,10 @@ many constraints into one, derives it from the challenge `chall2` in `Statement:
   after ShiftRows, and each pair of rounds meets in the middle: the inputs of the S-boxes of the
   second round, computed forward through an S-box of degree 7 in the conjugates of its input, equal
   those computed backward from the committed state. Its constraints run as one kernel.
+* **Rijndael** (`gadgets::em`): FAEST-EM's one-way function, Rijndael_x(k) ⊕ k with blocks and keys
+  of 128, 192 or 256 bits, the key `x` public and the plaintext `k` secret. The same meeting of
+  rounds as AES, on states of 4, 6 or 8 columns, with the round keys as public constants. It shares
+  the AES gadget's S-box and MixColumns, and runs as one kernel for the three sizes.
 
 ## Instruction sets
 

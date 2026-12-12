@@ -1,15 +1,21 @@
-//! `FAEST.Sign` and `FAEST.Verify` (specification, Fig. 8.2 and 8.3).
+//! `FAEST.Sign` and `FAEST.Verify` (specification, Fig. 8.2 and 8.3), for FAEST and FAEST-EM.
+//!
+//! The signing and the verification of every set are compiled once, in this library: the public
+//! functions, generic over the level, call [`sign_id`] and [`verify_id`], which are not generic,
+//! so that a crate that signs or verifies does not compile them again. Compiled in each test crate
+//! that signed, they took most of the time of CI's tests.
 
 use rand_core::CryptoRng;
 use side_channel_toolkit::wipe::{Secret, SecretVec};
 
-use super::{D_ZK, N_MASK, ParameterSet, PublicKey, SecretKey, hashes::vole_hash, owf::Owf, vole};
+use super::{
+    D_ZK, Id, N_MASK, ParameterSet, PublicKey, SecretKey, hashes::vole_hash, owf::Owf, vole,
+};
 use crate::{
-    bavc,
+    bavc::{self, Hashed, Leaves, Plain},
     field::Field,
-    gadgets::aes,
     keep::Buf,
-    level::{Bytes, Level, Wiped},
+    level::{Bytes, L128, L192, L256, Level, Wiped},
     oracle::{Oracle, XofHasher},
     par,
     proof::{self, Error},
@@ -18,6 +24,9 @@ use crate::{
 
 /// $`\lambda / 8`$ of the largest level.
 const MAX_LB: usize = 32;
+
+/// The bytes of the largest public key, FAEST-EM-256's $`x \Vert y`$.
+const MAX_PK: usize = 2 * MAX_LB;
 
 /// The bytes of the parts of a signature, in order.
 struct Layout {
@@ -41,7 +50,7 @@ impl Layout {
             u_tilde: 4 * lb,
             d: ell_bytes,
             a_tilde: (D_ZK - 1) * lb,
-            coms: 3 * p.tau() * lb,
+            coms: set.set().owf.leaf_com_blocks() * p.tau() * lb,
             nodes: p.t_open() * lb,
         }
     }
@@ -91,9 +100,9 @@ impl<'a> Parts<'a> {
 }
 
 /// $`\mu = H_2^0(\mathit{pk} \Vert \mathit{msg}; 2\lambda)`$.
-fn hash_mu<L: Level>(pk: &PublicKey<L>, msg: &[u8]) -> L::Com {
+fn hash_mu<L: Level>(pk: &[u8], msg: &[u8]) -> L::Com {
     let mut h = XofHasher::<L::Xof>::new(Oracle::H2_0);
-    h.update(pk.as_bytes());
+    h.update(pk);
     h.update(msg);
     let mut mu = L::Com::ZERO;
     h.finish().read(mu.as_bytes_mut());
@@ -181,26 +190,58 @@ pub fn sign_with_randomness<L: Level>(
     msg: &[u8],
     rho: &[u8],
 ) -> Result<Vec<u8>, Error> {
-    // with the feature `parallel`, one task of the pool, as a proof is (`par::whole`): the parts of
-    // the signature enter the pool from one of its threads rather than from this one each time,
-    // which would take a slot of the pool's queue of injected jobs per part, and the stack that the
-    // signature used is overwritten on the thread that ran it
+    sign_id(set.id(), sk.key(), sk.input(), msg, rho)
+}
+
+/// A signature with the set `id`, of the key `key` at the input `input` of its one-way function:
+/// the work of the public functions of [`super`] and [`super::em`], compiled in this library, once
+/// per level and kind of leaves.
+#[inline(never)]
+pub(crate) fn sign_id(
+    id: Id,
+    key: &[u8],
+    input: &[u8],
+    msg: &[u8],
+    rho: &[u8],
+) -> Result<Vec<u8>, Error> {
+    match id {
+        Id::S128 | Id::F128 => sign_whole::<L128, Hashed>(id, key, input, msg, rho),
+        Id::S192 | Id::F192 => sign_whole::<L192, Hashed>(id, key, input, msg, rho),
+        Id::S256 | Id::F256 => sign_whole::<L256, Hashed>(id, key, input, msg, rho),
+        Id::EmS128 | Id::EmF128 => sign_whole::<L128, Plain>(id, key, input, msg, rho),
+        Id::EmS192 | Id::EmF192 => sign_whole::<L192, Plain>(id, key, input, msg, rho),
+        Id::EmS256 | Id::EmF256 => sign_whole::<L256, Plain>(id, key, input, msg, rho),
+    }
+}
+
+/// [`sign_body`] as one task of the pool with the feature `parallel`, as a proof is
+/// (`par::whole`): the parts of the signature enter the pool from one of its threads rather than
+/// from this one each time, which would take a slot of the pool's queue of injected jobs per part,
+/// and the stack that the signature used is overwritten on the thread that ran it.
+fn sign_whole<L: Level, K: Leaves<L>>(
+    id: Id,
+    key: &[u8],
+    input: &[u8],
+    msg: &[u8],
+    rho: &[u8],
+) -> Result<Vec<u8>, Error> {
+    let set = ParameterSet::<L>::of(id);
     par::whole(par::Data::secret::<L>(), || {
-        let sig = sign_body(set, sk, msg, rho);
+        let sig = sign_body::<L, K>(&set, key, input, msg, rho);
         wipe_stack_of::<L>();
         sig
     })
 }
 
-/// The bytes of stack that [`sign_with_randomness`] overwrites below its frame after a signature at
-/// $`\lambda = 128`$, where its frames and the AES gadget's values may hold secrets: 1.89 times
-/// what a signature used on the machines of `docs/faest.md` (13,000 bytes on x86-64 Linux, 10,904
-/// on AArch64 macOS), more than the 16 KiB of `prove`, which would have left 1.26 times
-/// (`examples/stack_depth.rs`).
+/// The bytes of stack that [`sign_whole`] overwrites below its frame after a signature of FAEST or
+/// FAEST-EM at $`\lambda = 128`$, where its frames and the gadgets' values may hold secrets: 2.0
+/// times what a signature used on the machines of `docs/faest.md` on 2026-12-12 (12,264 bytes on
+/// x86-64 Linux, 11,960 on AArch64 macOS), more than the 16 KiB of `prove`, which would have left
+/// 1.26 times on 2026-12-11 (`examples/stack_depth.rs`).
 pub(crate) const SIGN_STACK_WIPE: usize = 24 * 1024;
 
-/// At 192 and 256: at least 1.8 times what a signature uses there (22,648 bytes at 256 on x86-64
-/// Linux).
+/// At 192 and 256: at least 1.98 times what a signature uses there (20,672 bytes at 256 on x86-64
+/// Linux on 2026-12-12).
 pub(crate) const WIDE_SIGN_STACK_WIPE: usize = 40 * 1024;
 
 /// Overwrites the stack below this frame after a signature at the level `L`.
@@ -214,9 +255,10 @@ fn wipe_stack_of<L: Level>() {
 }
 
 #[inline(never)]
-fn sign_body<L: Level>(
+fn sign_body<L: Level, K: Leaves<L>>(
     set: &ParameterSet<L>,
-    sk: &SecretKey<L>,
+    key: &[u8],
+    input: &[u8],
     msg: &[u8],
     rho: &[u8],
 ) -> Result<Vec<u8>, Error> {
@@ -226,14 +268,22 @@ fn sign_body<L: Level>(
     let profile = set.profile();
     let ell = set.ell();
     let layout = Layout::of(set);
+    let function = set.set().owf;
     let mut trace = proof::Trace::new("faest sign");
-    // the public key, public, from the secret key
-    let mut pk = sk.public_key();
-    side_channel_toolkit::ctgrind::public(&mut pk.bytes[..]);
-    let mu = hash_mu(&pk, msg);
+    // the public key x || y, public, from the secret key
+    let (in_len, pk_len) = (
+        function.input_bytes(),
+        function.input_bytes() + function.output_bytes(),
+    );
+    let mut pk = [0u8; MAX_PK];
+    pk[..in_len].copy_from_slice(input);
+    function.eval(key, input, &mut pk[in_len..pk_len]);
+    side_channel_toolkit::ctgrind::public(&mut pk[..]);
+    let pk = &pk[..pk_len];
+    let mu = hash_mu::<L>(pk, msg);
     // (r, iv_pre) = H3(k || mu || rho), iv = H4(iv_pre || mu)
     let mut h3 = XofHasher::<L::Xof>::new(Oracle::H3);
-    h3.update(sk.key());
+    h3.update(key);
     h3.update(mu.as_bytes());
     h3.update(rho);
     let mut seeds = h3.finish();
@@ -242,7 +292,7 @@ fn sign_body<L: Level>(
     let mut iv_pre = [0u8; 16];
     seeds.read(&mut iv_pre);
     let iv = hash_iv::<L>(&iv_pre, &mu);
-    let mut vc = vole::commit(set, &r.0, &iv, &mut trace);
+    let mut vc = vole::commit::<L, K>(set, &r.0, &iv, &mut trace);
     drop(r);
     let mut chall1 = [0u8; 8 * MAX_LB + 8];
     let chall1 = &mut chall1[..8 * lb + 8];
@@ -273,7 +323,7 @@ fn sign_body<L: Level>(
     trace.phase("chall1, VOLE check");
     // the witness, masked
     let mut w = SecretVec::from_vec(vec![0u8; ell / 8]);
-    aes::write_witness(&set.set().layout, sk.key(), sk.input(), &mut w, 0);
+    function.write_witness(key, input, &mut w);
     let mut d: Vec<u8> = w.iter().zip(vc.u.iter()).map(|(a, b)| a ^ b).collect();
     let mut chall2 = hash_chall2::<L>(
         chall1,
@@ -285,11 +335,11 @@ fn sign_body<L: Level>(
     trace.phase("witness, chall2");
     // QuickSilver of degree d_zk, masked by the first d_zk - 1 masks
     let statement = Owf {
-        layout: set.set().layout,
-        input: pk.input(),
-        output: pk.output(),
+        function,
+        input: &pk[..in_len],
+        output: &pk[in_len..],
     };
-    // the AES gadget runs a kernel, which chooses the prover's evaluator
+    // the gadget runs a kernel, which chooses the prover's evaluator
     debug_assert_eq!(
         proof::check_witness::<L, _>(&statement, &(), &w),
         (None, true),
@@ -378,17 +428,33 @@ pub fn verify<L: Level>(
     msg: &[u8],
     sig: &[u8],
 ) -> Result<(), Error> {
-    // with the feature `parallel`, one task of the pool, as a verification is (`par::whole`)
-    par::whole(par::Data::Public, || verify_body(set, pk, msg, sig))
+    verify_id(set.id(), pk.as_bytes(), msg, sig)
 }
 
-/// The work of [`verify`].
-fn verify_body<L: Level>(
-    set: &ParameterSet<L>,
-    pk: &PublicKey<L>,
+/// The verification of `sig` with the set `id` under the encoded public key `pk`: the work of the
+/// public functions of [`super`] and [`super::em`], compiled in this library, once per level and
+/// kind of leaves.
+#[inline(never)]
+pub(crate) fn verify_id(id: Id, pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), Error> {
+    // with the feature `parallel`, one task of the pool, as a verification is (`par::whole`)
+    par::whole(par::Data::Public, || match id {
+        Id::S128 | Id::F128 => verify_body::<L128, Hashed>(id, pk, msg, sig),
+        Id::S192 | Id::F192 => verify_body::<L192, Hashed>(id, pk, msg, sig),
+        Id::S256 | Id::F256 => verify_body::<L256, Hashed>(id, pk, msg, sig),
+        Id::EmS128 | Id::EmF128 => verify_body::<L128, Plain>(id, pk, msg, sig),
+        Id::EmS192 | Id::EmF192 => verify_body::<L192, Plain>(id, pk, msg, sig),
+        Id::EmS256 | Id::EmF256 => verify_body::<L256, Plain>(id, pk, msg, sig),
+    })
+}
+
+/// The work of [`verify_id`].
+fn verify_body<L: Level, K: Leaves<L>>(
+    id: Id,
+    pk: &[u8],
     msg: &[u8],
     sig: &[u8],
 ) -> Result<(), Error> {
+    let set = &ParameterSet::<L>::of(id);
     if sig.len() != set.signature_bytes() {
         return Err(Error::ProofLength {
             expected: set.signature_bytes(),
@@ -402,20 +468,22 @@ fn verify_body<L: Level>(
     if !profile.challenge_is_ground(parts.chall3) {
         return Err(Error::ChallengeNotGround);
     }
-    let mu = hash_mu(pk, msg);
+    let mu = hash_mu::<L>(pk, msg);
     let iv = hash_iv::<L>(parts.iv_pre, &mu);
-    let coms: Vec<L::LeafCom> = parts
+    let function = set.set().owf;
+    let coms: Vec<K::Com> = parts
         .coms
-        .chunks_exact(3 * lb)
-        .map(L::LeafCom::from_slice)
+        .chunks_exact(function.leaf_com_blocks() * lb)
+        .map(K::Com::from_slice)
         .collect();
     let nodes: Vec<L::Seed> = parts
         .nodes
         .chunks_exact(lb)
         .map(L::Seed::from_slice)
         .collect();
-    let rec = vole::reconstruct(set, parts.chall3, &coms, &nodes, parts.c, parts.c_mult, &iv)
-        .ok_or(Error::MalformedOpening)?;
+    let rec =
+        vole::reconstruct::<L, K>(set, parts.chall3, &coms, &nodes, parts.c, parts.c_mult, &iv)
+            .ok_or(Error::MalformedOpening)?;
     let mut chall1 = [0u8; 8 * MAX_LB + 8];
     let chall1 = &mut chall1[..8 * lb + 8];
     hash_chall1::<L>(&mu, &rec.com, parts.c, parts.c_mult, parts.iv_pre, chall1);
@@ -443,10 +511,11 @@ fn verify_body<L: Level>(
             *k += delta;
         }
     }
+    let in_len = function.input_bytes();
     let statement = Owf {
-        layout: set.set().layout,
-        input: pk.input(),
-        output: pk.output(),
+        function,
+        input: &pk[..in_len],
+        output: &pk[in_len..],
     };
     let key = ZkHashKey::<L::Field>::new(chall2.as_bytes());
     let hash = proof::constraint_hash::<L, _>(&statement, &(), &keys, delta, &key);

@@ -1,10 +1,11 @@
 //! The stack of a proof, for each statement of the tests under both profiles of every level, of a
-//! FAEST v3 signature with each of its parameter sets, of `Layout::write_witness` and of the plain
-//! AES of the AES gadget, against the bytes that they overwrite afterwards with the feature
-//! `zeroize`: 16 KiB below the caller's frame for `prove` at λ = 128 and 32 KiB at 192 and 256
-//! (`src/proof.rs`), 24 KiB and 40 KiB for `faest::sign` (`src/faest/sign.rs`), and 4 KiB for
-//! `write_witness` (`src/gadgets/keccak.rs`) and for `aes::write_witness` and `aes::owf`
-//! (`src/gadgets/aes.rs`).
+//! FAEST v3 and a FAEST-EM v3 signature with each of their parameter sets, of
+//! `Layout::write_witness` and of the plain AES and Rijndael of the gadgets, against the bytes that
+//! they overwrite afterwards with the feature `zeroize`: 16 KiB below the caller's frame for
+//! `prove` at λ = 128 and 32 KiB at 192 and 256 (`src/proof.rs`), 24 KiB and 40 KiB for
+//! `faest::sign` and `faest::em::sign` (`src/faest/sign.rs`), and 4 KiB for `write_witness`
+//! (`src/gadgets/keccak.rs`) and for the `write_witness` and `owf` of `aes` and `em`
+//! (`src/gadgets/aes.rs`, `src/gadgets/em.rs`).
 //!
 //! ```text
 //! cargo run --release --no-default-features --example stack_depth   # the depth used
@@ -38,7 +39,7 @@ use side_channel_toolkit::wipe::ENABLED as WIPES;
 use voleith::{
     L128, L192, L256, Level, Profile, Statement, faest,
     gadgets::{
-        aes,
+        aes, em,
         keccak::{Layout, shake256_block},
     },
     prove,
@@ -164,6 +165,21 @@ fn main() -> ExitCode {
         faest::ParameterSet::<L256>::FAST,
         &mut sign_largest,
     );
+    em_sets(
+        faest::em::ParameterSet::<L128>::SMALL,
+        faest::em::ParameterSet::<L128>::FAST,
+        &mut sign_largest,
+    );
+    em_sets(
+        faest::em::ParameterSet::<L192>::SMALL,
+        faest::em::ParameterSet::<L192>::FAST,
+        &mut sign_largest,
+    );
+    em_sets(
+        faest::em::ParameterSet::<L256>::SMALL,
+        faest::em::ParameterSet::<L256>::FAST,
+        &mut sign_largest,
+    );
     let x = ShakeRng::new("stack preimage").bytes::<X_BYTES>();
     let mut witness_largest = Largest::default();
     for layout in [Layout::DEGREE_2, Layout::DEGREE_16] {
@@ -194,6 +210,20 @@ fn main() -> ExitCode {
         let name = format!("aes::owf, {} key bytes", layout.key_bytes());
         witness_largest.add(&name, report, WITNESS_WIPE);
     }
+    for layout in [em::Layout::EM128, em::Layout::EM192, em::Layout::EM256] {
+        let key = vec![0x3c; layout.key_bytes()];
+        let input = vec![0x5a; layout.key_bytes()];
+        let mut w = vec![0u8; layout.witness_bits() / 8];
+        let report = deepest(WITNESS_WIPE, || {
+            em::write_witness(&layout, &key, &input, &mut w, 0)
+        });
+        let name = format!("em::write_witness, {} key bytes", layout.key_bytes());
+        witness_largest.add(&name, report, WITNESS_WIPE);
+        let mut out = vec![0u8; layout.output_bytes()];
+        let report = deepest(WITNESS_WIPE, || em::owf(&layout, &key, &input, &mut out));
+        let name = format!("em::owf, {} key bytes", layout.key_bytes());
+        witness_largest.add(&name, report, WITNESS_WIPE);
+    }
     let ok = if WIPES {
         println!(
             "data left between {LEFT} bytes and the wipe: {}",
@@ -210,7 +240,8 @@ fn main() -> ExitCode {
     } else {
         println!(
             "largest: prove {} bytes (wipes of {PROVE_WIPE} at 128, {WIDE_PROVE_WIPE} at 192 and \
-             256), faest::sign {} bytes (wipes of {SIGN_WIPE} and {WIDE_SIGN_WIPE}), write_witness \
+             256), faest::sign and faest::em::sign {} bytes (wipes of {SIGN_WIPE} and \
+             {WIDE_SIGN_WIPE}), write_witness \
              {} of {WITNESS_WIPE}",
             largest.depth, sign_largest.depth, witness_largest.depth
         );
@@ -250,6 +281,26 @@ fn statements<L: Level>(uov: &uov::Params, largest: &mut Largest) {
 }
 
 /// The reports for a FAEST v3 signature with the two parameter sets of the level `L`.
+fn em_sets<L: Level>(
+    small: faest::em::ParameterSet<L>,
+    fast: faest::em::ParameterSet<L>,
+    largest: &mut Largest,
+) {
+    let wipe = if L::LAMBDA == 128 {
+        SIGN_WIPE
+    } else {
+        WIDE_SIGN_WIPE
+    };
+    for set in [small, fast] {
+        let mut rng = ShakeRng::new("stack faest-em");
+        let (sk, _pk) = faest::em::keygen::<L, _>(&mut rng);
+        let report = deepest(wipe, || {
+            black_box(faest::em::sign(&set, &sk, b"", &mut rng).expect("a signature"));
+        });
+        largest.add(&format!("faest::em::sign, {}", set.name()), report, wipe);
+    }
+}
+
 fn faest_sets<L: Level>(
     small: faest::ParameterSet<L>,
     fast: faest::ParameterSet<L>,

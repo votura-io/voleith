@@ -151,6 +151,62 @@ impl Params {
         w_grind: 8,
         one_uhash: true,
     };
+
+    /// The VOLE parameters of FAEST-EM-128s v3 (Table 3.1 of its specification): those of
+    /// FAEST-128s but `T_open = 103`. FAEST-EM's leaves have no LeafHash, and so no key of it.
+    pub(crate) const FAEST_EM_V3_128S: Self = Self {
+        name: "faest-em-v3-128s",
+        t_open: 103,
+        one_uhash: false,
+        ..Self::FAEST_128S
+    };
+
+    /// The VOLE parameters of FAEST-EM-128f v3: those of FAEST-128f v3 but `T_open = 105`.
+    pub(crate) const FAEST_EM_V3_128F: Self = Self {
+        name: "faest-em-v3-128f",
+        t_open: 105,
+        one_uhash: false,
+        ..Self::FAEST_V3_128F
+    };
+
+    /// The VOLE parameters of FAEST-EM-192s v3: $`\tau = 16`$ instances, 8 of 12 bits and 8 of 11
+    /// bits, `w_grind = 8`, `T_open = 162`, 49,152 leaves.
+    pub(crate) const FAEST_EM_V3_192S: Self = Self {
+        name: "faest-em-v3-192s",
+        tau: 16,
+        k: 12,
+        tau1: 8,
+        t_open: 162,
+        w_grind: 8,
+        one_uhash: false,
+    };
+
+    /// The VOLE parameters of FAEST-EM-192f v3: $`\tau = 25`$ instances, 9 of 8 bits and 16 of 7
+    /// bits, `w_grind = 8`, `T_open = 171`, 4,352 leaves.
+    pub(crate) const FAEST_EM_V3_192F: Self = Self {
+        name: "faest-em-v3-192f",
+        tau: 25,
+        k: 8,
+        tau1: 9,
+        t_open: 171,
+        w_grind: 8,
+        one_uhash: false,
+    };
+
+    /// The VOLE parameters of FAEST-EM-256s v3: those of FAEST-256s but `T_open = 218`.
+    pub(crate) const FAEST_EM_V3_256S: Self = Self {
+        name: "faest-em-v3-256s",
+        t_open: 218,
+        one_uhash: false,
+        ..Self::FAEST_256S
+    };
+
+    /// The VOLE parameters of FAEST-EM-256f v3, those of FAEST-256f v3.
+    pub(crate) const FAEST_EM_V3_256F: Self = Self {
+        name: "faest-em-v3-256f",
+        one_uhash: false,
+        ..Self::FAEST_V3_256F
+    };
 }
 
 /// The parameters of the VOLE commitment of a proof at the level `L`: [`Profile::SMALL`] for

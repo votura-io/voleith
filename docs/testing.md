@@ -21,22 +21,26 @@ SHAKE128 and H1 over SHAKE256, and AES-192 and AES-256 against FIPS 197 (its exa
 round key of its key expansions against the schedule word by word). Where the vectors come from:
 `tests/data/faest/README.md`.
 
-## Known answers of FAEST v3
+## Known answers of FAEST v3 and FAEST-EM v3
 
-`tests/faest.rs` reproduces the known answers of the NIST round 3 submission of FAEST, with NIST's
-AES-256 CTR DRBG for the seeds, the messages and the randomness of each count: the keys of all 100
-counts at each level, and the signatures of the first 4 counts of each of the six sets, all 100
-with `VOLEITH_FAEST_KAT=all`, against their SHA-256 in `tests/data/faest-v3`. Each known signature
-must verify. Unit tests check the CRT tables against the identity of Appendix B.6 of the
-specification on every basis pair, that the VOLE commitment and its reconstruction correlate, the
-masks too (Proposition 6.1), at every set, `H5` of four gates against one at a time, and the AES
-of the gadget in the clear against RustCrypto's `aes` for AES-128, AES-192 and AES-256.
+`tests/faest.rs` reproduces the known answers of the NIST round 3 submission of FAEST, of FAEST and
+of FAEST-EM, with NIST's AES-256 CTR DRBG for the seeds, the messages and the randomness of each
+count: the keys of all 100 counts at each level, and the signatures of the first 4 counts of each
+of the twelve sets, all 100 with `VOLEITH_FAEST_KAT=all`, against their SHA-256 in
+`tests/data/faest-v3`. Each known signature must verify. Unit tests check the CRT tables of every
+set against the identity of Appendix B.6 of the specification on every basis pair, that the VOLE
+commitment and its reconstruction correlate, the masks too (Proposition 6.1), at every set with
+both kinds of leaves, `H5` of four gates against one at a time, the AES of the gadget in the clear
+against RustCrypto's `aes` for AES-128, AES-192 and AES-256, and FAEST-EM's Rijndael in the clear
+against the public keys of the known answers at the three levels, and against AES-128.
 
 The same file checks that a signature is refused with another message, public key or length,
 with a byte changed in each part, with every 7th bit of a FAEST-128f signature flipped alone, and
 with padding in its opening that is not zero, that keys encode and decode and refuse a key outside
-FAEST's key space, and that the same randomness gives the same signature. See
-[FAEST v3 signatures](faest.md).
+FAEST's key space, and that the same randomness gives the same signature, and the same for
+FAEST-EM but the flipped bits and the padding. `tests/gadgets.rs` proves and verifies statements
+of both one-way functions alone at every level, and has the prover refuse false witnesses. See
+[FAEST v3 and FAEST-EM v3 signatures](faest.md).
 
 ## Proofs
 
@@ -55,10 +59,11 @@ challenge. It also checks that the verifier rejects:
 
 ## Fuzzing
 
-`fuzz/` has cargo-fuzz targets for `verify`: arbitrary bytes cut or padded to the length of a
-proof, and valid proofs with changes that the fuzzer chooses, and one for `faest::verify`, valid
-signatures of the six sets with changes that it chooses. Every changed proof or signature must be
-refused without a panic, and every unchanged one accepted. CI runs each target for a minute.
+`fuzz/` has cargo-fuzz targets for `verify`: arbitrary bytes cut or padded to the length of a proof,
+and valid proofs with changes that the fuzzer chooses, and one for `faest::verify` and one for
+`faest::em::verify`, valid signatures of the six sets of each with changes that it chooses. Every
+changed proof or signature must be refused without a panic, and every unchanged one accepted. CI
+runs each target for a minute.
 
 ## Gadgets
 
@@ -109,7 +114,5 @@ and with the portable code, so that every backend makes the same proofs.
 
 ## Not tested
 
-* FAEST-EM, the sets of FAEST v3 on the Even-Mansour construction, which voleith does not
-  implement yet.
 * Your own statements. Constraints that miss a condition accept false witnesses, so test yours
   with false witnesses too: `prove` must refuse each of them.

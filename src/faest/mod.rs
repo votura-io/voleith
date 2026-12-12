@@ -1,6 +1,7 @@
 //! FAEST v3 signatures, the NIST round 3 submission: key generation, signing and verification
 //! for its six parameter sets FAEST-128s, 128f, 192s, 192f, 256s and 256f, byte for byte as the
-//! specification (FAEST v3, version 3.0) and its known answers.
+//! specification (FAEST v3, version 3.0) and its known answers. FAEST-EM, its variant over the
+//! Even-Mansour construction, is in [`em`].
 //!
 //! The one-way function is AES ([`crate::gadgets::aes`]): the secret key is an AES key $`k`$, the
 //! public key a block $`x`$ and $`y = \mathrm{AES}_k(x)`$, with a second block
@@ -37,6 +38,7 @@
 
 #[doc(hidden)]
 pub mod crt;
+pub mod em;
 mod hashes;
 mod owf;
 mod sign;
@@ -50,7 +52,10 @@ use core::marker::PhantomData;
 use rand_core::CryptoRng;
 
 use crate::{
-    gadgets::aes::{self, BLOCK_BYTES, Layout},
+    gadgets::{
+        aes::{self, BLOCK_BYTES, Layout},
+        em::Layout as EmLayout,
+    },
     level::{L128, L192, L256, Level},
     profile::{Params, Profile},
     proof::Error,
@@ -65,18 +70,85 @@ const D_ZK: usize = 7;
 /// QuickSilver check and four for the VOLE check.
 const N_MASK: usize = D_ZK + 3;
 
-/// The bytes of the largest secret or public key.
+/// The bytes of the largest secret or public key of FAEST.
 const MAX_KEY_BYTES: usize = 48;
 
-/// The parameter sets.
+/// The parameter sets of FAEST and FAEST-EM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Id {
+pub(crate) enum Id {
     S128,
     F128,
     S192,
     F192,
     S256,
     F256,
+    EmS128,
+    EmF128,
+    EmS192,
+    EmF192,
+    EmS256,
+    EmF256,
+}
+
+/// The one-way function of a parameter set: AES (FAEST) or the Even-Mansour construction over
+/// Rijndael (FAEST-EM).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Owf {
+    Aes(Layout),
+    Em(EmLayout),
+}
+
+impl Owf {
+    /// The bits of the witness, $`\ell`$.
+    pub(crate) const fn witness_bits(&self) -> usize {
+        match self {
+            Owf::Aes(l) => l.witness_bits(),
+            Owf::Em(l) => l.witness_bits(),
+        }
+    }
+
+    /// The bytes of the input $`x`$: a block of AES, or $`\lambda / 8`$ for Rijndael's key.
+    pub(crate) const fn input_bytes(&self) -> usize {
+        match self {
+            Owf::Aes(_) => BLOCK_BYTES,
+            Owf::Em(l) => l.key_bytes(),
+        }
+    }
+
+    /// The bytes of the output $`y`$.
+    pub(crate) const fn output_bytes(&self) -> usize {
+        match self {
+            Owf::Aes(l) => l.output_bytes(),
+            Owf::Em(l) => l.output_bytes(),
+        }
+    }
+
+    /// The $`\lambda`$-bit blocks of a leaf commitment, $`n_{leafcom}`$: 3 for FAEST, 2 for
+    /// FAEST-EM (Table 5.1).
+    pub(crate) const fn leaf_com_blocks(&self) -> usize {
+        match self {
+            Owf::Aes(_) => 3,
+            Owf::Em(_) => 2,
+        }
+    }
+
+    /// The one-way function of `key` at `input` into `output`. In time independent of `key`.
+    pub(crate) fn eval(&self, key: &[u8], input: &[u8], output: &mut [u8]) {
+        match self {
+            Owf::Aes(l) => aes::owf(l, key, input.try_into().expect("a block"), output),
+            Owf::Em(l) => crate::gadgets::em::owf(l, key, input, output),
+        }
+    }
+
+    /// The witness of `key` at `input` into `witness`. In time independent of `key`.
+    pub(crate) fn write_witness(&self, key: &[u8], input: &[u8], witness: &mut [u8]) {
+        match self {
+            Owf::Aes(l) => {
+                aes::write_witness(l, key, input.try_into().expect("a block"), witness, 0)
+            }
+            Owf::Em(l) => crate::gadgets::em::write_witness(l, key, input, witness, 0),
+        }
+    }
 }
 
 /// A parameter set: its VOLE parameters, its one-way function and its CRT tables.
@@ -84,44 +156,80 @@ enum Id {
 pub(crate) struct Set {
     pub(crate) name: &'static str,
     pub(crate) vole: Params,
-    pub(crate) layout: Layout,
+    pub(crate) owf: Owf,
     pub(crate) tables: &'static Tables,
 }
 
 static S128: Set = Set {
     name: "FAEST-128s",
     vole: Params::FAEST_V3_128S,
-    layout: Layout::AES128,
+    owf: Owf::Aes(Layout::AES128),
     tables: &tables::T128S,
 };
 static F128: Set = Set {
     name: "FAEST-128f",
     vole: Params::FAEST_V3_128F,
-    layout: Layout::AES128,
+    owf: Owf::Aes(Layout::AES128),
     tables: &tables::T128F,
 };
 static S192: Set = Set {
     name: "FAEST-192s",
     vole: Params::FAEST_V3_192S,
-    layout: Layout::AES192,
+    owf: Owf::Aes(Layout::AES192),
     tables: &tables::T192S,
 };
 static F192: Set = Set {
     name: "FAEST-192f",
     vole: Params::FAEST_V3_192F,
-    layout: Layout::AES192,
+    owf: Owf::Aes(Layout::AES192),
     tables: &tables::T192F,
 };
 static S256: Set = Set {
     name: "FAEST-256s",
     vole: Params::FAEST_V3_256S,
-    layout: Layout::AES256,
+    owf: Owf::Aes(Layout::AES256),
     tables: &tables::T256S,
 };
 static F256: Set = Set {
     name: "FAEST-256f",
     vole: Params::FAEST_V3_256F,
-    layout: Layout::AES256,
+    owf: Owf::Aes(Layout::AES256),
+    tables: &tables::T256F,
+};
+static EM_S128: Set = Set {
+    name: "FAEST-EM-128s",
+    vole: Params::FAEST_EM_V3_128S,
+    owf: Owf::Em(EmLayout::EM128),
+    tables: &tables::T128S,
+};
+static EM_F128: Set = Set {
+    name: "FAEST-EM-128f",
+    vole: Params::FAEST_EM_V3_128F,
+    owf: Owf::Em(EmLayout::EM128),
+    tables: &tables::T128F,
+};
+static EM_S192: Set = Set {
+    name: "FAEST-EM-192s",
+    vole: Params::FAEST_EM_V3_192S,
+    owf: Owf::Em(EmLayout::EM192),
+    tables: &tables::TEM192S,
+};
+static EM_F192: Set = Set {
+    name: "FAEST-EM-192f",
+    vole: Params::FAEST_EM_V3_192F,
+    owf: Owf::Em(EmLayout::EM192),
+    tables: &tables::TEM192F,
+};
+static EM_S256: Set = Set {
+    name: "FAEST-EM-256s",
+    vole: Params::FAEST_EM_V3_256S,
+    owf: Owf::Em(EmLayout::EM256),
+    tables: &tables::T256S,
+};
+static EM_F256: Set = Set {
+    name: "FAEST-EM-256f",
+    vole: Params::FAEST_EM_V3_256F,
+    owf: Owf::Em(EmLayout::EM256),
     tables: &tables::T256F,
 };
 
@@ -156,11 +264,16 @@ impl ParameterSet<L256> {
 }
 
 impl<L: Level> ParameterSet<L> {
-    const fn of(id: Id) -> Self {
+    pub(crate) const fn of(id: Id) -> Self {
         Self {
             id,
             level: PhantomData,
         }
+    }
+
+    /// The set's identifier.
+    pub(crate) const fn id(&self) -> Id {
+        self.id
     }
 
     /// The set's tables and parameters.
@@ -172,6 +285,12 @@ impl<L: Level> ParameterSet<L> {
             Id::F192 => &F192,
             Id::S256 => &S256,
             Id::F256 => &F256,
+            Id::EmS128 => &EM_S128,
+            Id::EmF128 => &EM_F128,
+            Id::EmS192 => &EM_S192,
+            Id::EmF192 => &EM_F192,
+            Id::EmS256 => &EM_S256,
+            Id::EmF256 => &EM_F256,
         }
     }
 
@@ -187,7 +306,7 @@ impl<L: Level> ParameterSet<L> {
 
     /// The bits of the witness, $`\ell`$.
     pub(crate) const fn ell(&self) -> usize {
-        self.set().layout.witness_bits()
+        self.set().owf.witness_bits()
     }
 
     /// The largest bit length of the small VOLE instances, $`d_0`$.
@@ -215,7 +334,7 @@ impl<L: Level> ParameterSet<L> {
             + 4 * lb
             + self.ell() / 8
             + (D_ZK - 1) * lb
-            + (3 * p.tau() + p.t_open()) * lb
+            + (self.set().owf.leaf_com_blocks() * p.tau() + p.t_open()) * lb
             + lb
             + 16
             + 4
@@ -355,16 +474,6 @@ impl<L: Level> PublicKey<L> {
     /// The encoding `x ‖ y`.
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes[..Self::BYTES]
-    }
-
-    /// $`x`$.
-    pub(crate) fn input(&self) -> &[u8; 16] {
-        self.bytes[..BLOCK_BYTES].try_into().expect("16 bytes")
-    }
-
-    /// $`y`$.
-    pub(crate) fn output(&self) -> &[u8] {
-        &self.bytes[BLOCK_BYTES..Self::BYTES]
     }
 }
 

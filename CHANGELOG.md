@@ -3,6 +3,53 @@
 All notable changes to this crate are listed here. The crate follows [semantic
 versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
+## [Unreleased]
+
+FAEST-EM v3 signatures, the variant of FAEST v3 on the Even-Mansour construction, at its six
+parameter sets, added to the API of 0.3.2 without a change. Their keys and signatures are those of
+the submission's known answers byte for byte (`tests/faest.rs`): all 600 signatures were reproduced
+on an Apple M4 and on an AMD EPYC. On the M4 FAEST-EM-128f signs in 0.573 ms and verifies in 0.290
+ms, and FAEST-EM-256s in 11.6 and 9.05 ms (`docs/performance.md`). voleith's proofs and FAEST's
+signatures are those of 0.3.2 byte for byte (`tests/pinned_proofs.rs`, `tests/faest.rs`). The proofs
+and their building blocks take 0.99 to 1.02 times the time of 0.3.2 on the M4 and 0.97 to 1.01 times
+on the EPYC, and FAEST's signatures and verifications 0.95 to 1.03 and 0.93 to 1.00 times: the 1.03,
+signing with FAEST-128f on the M4, was 0.97 with every function aligned to 64 bytes.
+
+### Added
+
+- `faest::em`: `keygen`, `sign`, `sign_with_randomness` and `verify` for
+  `em::ParameterSet::<L>::SMALL` and `FAST` at each level, FAEST-EM-128s to FAEST-EM-256f, with
+  `em::SecretKey<L>` and `em::PublicKey<L>` in FAEST-EM's encodings, `x ‖ k` and `x ‖ y`, λ/8 bytes
+  each part. It differs from FAEST in its one-way function, `y = Rijndael_x(k) ⊕ k`, in its leaf
+  commitments, the PRG's 2λ bits without LeafHash, and in its CRT tables at λ = 192, taken from the
+  reference implementation. The keys of all 100 counts of the submission's known answers at each
+  level, and the signatures of the first 4 counts of each set (all 100 with
+  `VOLEITH_FAEST_KAT=all`), are reproduced and the signatures verify. See `docs/faest.md`.
+- `gadgets::em`: Rijndael with blocks and keys of 128, 192 and 256 bits as FAEST-EM's one-way
+  function: `Layout`, the function in the clear (`owf`), the witness (`write_witness`) and the
+  constraints of degree 7 (`constrain_owf`), for voleith's own statements too. The Rijndael in the
+  clear has no tables and no bound that depends on a value in memory.
+- The checks of FAEST-EM: Memcheck over key generation, signing and verification with each of the
+  six sets (`tests/ctgrind.rs`), probes of the assembly checker and targets of the timing screen
+  for the Rijndael in the clear with 4, 6 and 8 columns, the inspection of freed and kept memory
+  (`tests/wipe.rs`) and the depth of the stack (`examples/stack_depth.rs`) of a signature, a fuzz
+  target of `faest::em::verify`, and benchmarks of signing and verifying.
+- CI keeps cargo's times of each unit that the first step of each test job builds, as an
+  artifact of the run.
+
+### Changed
+
+- The signing and the verification of FAEST, and of FAEST-EM, are compiled once, in the library,
+  for each level and kind of leaves: the public functions, generic over the level, call functions
+  that are not. A crate that signs no longer compiles them. On four cores of an AMD EPYC,
+  `tests/faest.rs` built in 4 s rather than 258 s, and a clean build of every test, FAEST-EM's
+  included, in 10 min 14 s against 10 min 28 s for 0.3.2 (2,171 against 2,253 s of CPU): the
+  library itself now takes 178 s, which the tests' crates wait for.
+- Hidden from the API, and free to change in any version: the vector commitment takes the kind of
+  its leaves as a type (`bavc::Leaves`, `Hashed` and `Plain`, `commit_with`, `reconstruct_with`),
+  `Level::Com` is kept in the process's buffers, and those of `[u8; 64]` are among the kept kinds
+  (`release_buffers` frees them too).
+
 ## [0.3.2] - 2026-12-12
 
 FAEST v3 signatures, the NIST round 3 submission, at its six parameter sets, added to the API of

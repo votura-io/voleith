@@ -27,8 +27,9 @@
 //! and the UOV equation and circuit (degree 16) with the parameters of the level (uov-III,
 //! uov-V). It then makes a FAEST v3 key pair and a signature with each of FAEST's six parameter
 //! sets: the AES key is secret, and key generation makes the block `x`, the public key and
-//! whether it discards a draw public, as FAEST does. Without the feature `ctgrind`, or outside
-//! Valgrind, it runs the same operations and checks nothing, and fails if `CTGRIND_REQUIRED=1`.
+//! whether it discards a draw public, as FAEST does. The same with FAEST-EM's six sets, whose
+//! secret is the plaintext of Rijndael. Without the feature `ctgrind`, or outside Valgrind, it
+//! runs the same operations and checks nothing, and fails if `CTGRIND_REQUIRED=1`.
 
 mod common;
 
@@ -39,7 +40,7 @@ use rand_core::{Rng, TryCryptoRng, TryRng};
 use side_channel_toolkit::ctgrind::{public, running_on_valgrind, secret};
 use voleith::{
     L128, L192, L256, Level, Profile, Statement,
-    faest::{self, ParameterSet},
+    faest::{self, ParameterSet, em},
     field,
     gadgets::keccak::Layout,
     oracle, prg, prove, verify,
@@ -194,7 +195,30 @@ fn main() {
     faest_check(ParameterSet::<L192>::FAST, &mut rng);
     faest_check(ParameterSet::<L256>::SMALL, &mut rng);
     faest_check(ParameterSet::<L256>::FAST, &mut rng);
+    em_check(em::ParameterSet::<L128>::SMALL, &mut rng);
+    em_check(em::ParameterSet::<L128>::FAST, &mut rng);
+    em_check(em::ParameterSet::<L192>::SMALL, &mut rng);
+    em_check(em::ParameterSet::<L192>::FAST, &mut rng);
+    em_check(em::ParameterSet::<L256>::SMALL, &mut rng);
+    em_check(em::ParameterSet::<L256>::FAST, &mut rng);
     eprintln!("ctgrind: done");
+}
+
+/// A FAEST-EM v3 key pair and a signature with `set`, as [`faest_check`].
+fn em_check<L: Level>(set: em::ParameterSet<L>, rng: &mut SecretRng) {
+    let name = set.name();
+    let (sk, pk) = step(&format!("{name}: key generation"), || {
+        em::keygen::<L, _>(rng)
+    });
+    let mut sig = step(&format!("{name}: signing"), || {
+        em::sign(&set, &sk, b"ctgrind", rng)
+    })
+    .expect("a signature");
+    public(&mut sig[..]);
+    step(&format!("{name}: verification"), || {
+        em::verify(&set, &pk, b"ctgrind", &sig)
+    })
+    .expect("the signature verifies");
 }
 
 /// A FAEST v3 key pair and a signature with `set`, the signature made public as a verifier

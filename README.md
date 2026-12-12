@@ -9,13 +9,14 @@ degree. Proofs are non-interactive and rest on symmetric primitives only, AES an
 [FAEST](https://faest.info), the post-quantum signature scheme whose building blocks voleith
 reuses (version 2 of its specification), at its three security levels, 128, 192 and 256 bits.
 
-Three gadgets come with it: one block of SHAKE256, the verification equation of the UOV
-signature scheme ([quadric-uov](https://crates.io/crates/quadric-uov)), and AES as FAEST's one-way
-function. The first two together prove that you hold a valid UOV signature on a message that you
-keep secret.
+Gadgets come with it: one block of SHAKE256, the verification equation of the UOV signature
+scheme ([quadric-uov](https://crates.io/crates/quadric-uov)), and the one-way functions of FAEST and
+FAEST-EM, AES and Rijndael. The first two together prove that you hold a valid UOV signature on a
+message that you keep secret.
 
-voleith also signs: FAEST version 3 itself, the NIST round 3 submission, at its six parameter sets,
-with the keys and signatures of its known answers reproduced byte for byte (`voleith::faest`).
+voleith also signs: FAEST version 3 itself, the NIST round 3 submission, and its variant FAEST-EM,
+each at its six parameter sets, with the keys and signatures of their known answers reproduced byte
+for byte (`voleith::faest`, `voleith::faest::em`).
 
 Version 0.3, not audited. Proofs at the 128-bit level are the same byte for byte as those of 0.1.0.
 
@@ -104,8 +105,9 @@ fn main() -> Result<(), voleith::Error> {
 }
 ```
 
-The keys of a level serve both of its sets. [docs/faest.md](docs/faest.md) has the parameter
-sets, the known answers and how it is built.
+The keys of a level serve both of its sets. FAEST-EM works the same way in `faest::em`, with
+shorter signatures. [docs/faest.md](docs/faest.md) has the parameter sets, the known answers and
+how it is built.
 
 ## Proof size and speed
 
@@ -160,13 +162,15 @@ proof. voleith runs on the calling thread, or with the feature `parallel` on ray
 ## Security
 
 * **Constant time.** The prover is written so that no branch and no memory address depends on the
-  witness, and FAEST's key generation and signing so that none depends on the secret key. Valgrind's Memcheck checks this over whole proofs in CI, on x86-64, arm64 and 32-bit x86
-  Linux. An assembly checker reads the machine code of the kernels that handle secrets, and a
+  witness, and the key generation and signing of FAEST and FAEST-EM so that none depends on the
+  secret key. Valgrind's Memcheck checks this over whole proofs in CI, on x86-64, arm64 and 32-bit
+  x86 Linux. An assembly checker reads the machine code of the kernels that handle secrets, and a
   timing test (dudect) screens them on an AMD EPYC and an Apple M4. Verification handles public
   data only.
 * **Wiping.** With `zeroize`, the secrets of a proof are wiped when they are dropped or kept for
   the next proof, and `prove` overwrites 16 KiB of stack when it returns (32 KiB at the 192- and
-  256-bit levels). FAEST's signing overwrites 24 KiB (40 KiB), and its secret key wipes itself.
+  256-bit levels). Signing with FAEST or FAEST-EM overwrites 24 KiB (40 KiB), and their secret
+  keys wipe themselves.
 * **Your part.** Wipe the witness that you pass in. In a statement, give back with
   `Eval::give_vals` every vector of values that you take from the evaluator or get from a gadget,
   so that the evaluator reuses it: such a vector, a `Vals`, wipes itself if you drop it, but a
@@ -187,7 +191,7 @@ How each of these is checked, the results and the limits are in
 * [What is tested](docs/testing.md), and what is not
 * [Side channels and wiping](docs/side-channels.md)
 * [Performance](docs/performance.md)
-* [FAEST v3 signatures](docs/faest.md)
+* [FAEST and FAEST-EM v3 signatures](docs/faest.md)
 * [Changelog](CHANGELOG.md)
 
 ## Minimum supported Rust version
@@ -198,5 +202,6 @@ Rust 1.95.
 
 Copyright 2026 Votura. Licensed under the [Apache License, Version 2.0](LICENSE). The building
 blocks of FAEST are ported from [faest-rs](https://github.com/ait-crypto/faest-rs) (Apache-2.0 or
-MIT), and the CRT tables of FAEST v3 come from its reference implementation (MIT), see
+MIT), and the CRT tables of FAEST v3 and FAEST-EM v3 come from their reference implementation
+(MIT), see
 [NOTICE](NOTICE).

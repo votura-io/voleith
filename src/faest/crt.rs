@@ -120,7 +120,9 @@ pub fn to_bytes(v: &[u64], out: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::faest::tables::{T128F, T128S, T192F, T192S, T256F, T256S, Tables};
+    use crate::faest::tables::{
+        T128F, T128S, T192F, T192S, T256F, T256S, TEM192F, TEM192S, Tables,
+    };
 
     /// A polynomial over GF(2) of any degree, bit `i` the coefficient of `x^i`.
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -307,6 +309,8 @@ mod tests {
     fn the_tables_of_192_satisfy_b6() {
         check(&T192S, 192, 16);
         check(&T192F, 192, 24);
+        check(&TEM192S, 192, 16);
+        check(&TEM192F, 192, 25);
     }
 
     #[test]

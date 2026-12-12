@@ -201,7 +201,7 @@ pub trait Level:
     /// An output of H1, the commitment of the vector commitment: $`2\lambda`$ bits. Hidden: not
     /// part of the API.
     #[doc(hidden)]
-    type Com: Bytes;
+    type Com: Bytes + Kept;
 
     /// The $`4\lambda`$ bits of a leaf's PRG: its seed, then the bits that LeafHash adds to its
     /// product. Hidden: not part of the API.

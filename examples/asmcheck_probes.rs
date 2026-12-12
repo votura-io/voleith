@@ -35,7 +35,9 @@
 //! FAEST v3's signatures add the plain AES of the AES gadget (its key schedule and encryption, on
 //! a secret key, without tables: key generation and the witness run it) and the kernels of the
 //! CRT-based masks on a secret mask (the linear forms of the tables, the residues modulo a tree
-//! modulus and the product of a mask's upper bits by `M_tree`).
+//! modulus and the product of a mask's upper bits by `M_tree`). FAEST-EM's add the plain
+//! Rijndael of its gadget with 4, 6 and 8 columns, on a secret plaintext: the checker takes the
+//! public key $`x`$ for secret too, which its schedule allows.
 
 // The probes are exported by their symbol names, which say what each checks.
 #![allow(missing_docs, unreachable_pub, unsafe_code)]
@@ -480,6 +482,26 @@ pub extern "C" fn voleith_probe_aes128_owf(key: &[u8; 16], x: &[u8; 16], out: &m
 #[unsafe(no_mangle)]
 pub extern "C" fn voleith_probe_aes256_owf(key: &[u8; 32], x: &[u8; 16], out: &mut [u8; 32]) {
     voleith::gadgets::aes::owf_kernel::<8>(key, x, out);
+}
+
+/// The plain Rijndael of FAEST-EM's gadget with 4 columns, AES-128 under the key `x`, of the
+/// secret plaintext `key`, plus `key`.
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_em128_owf(key: &[u8; 16], x: &[u8; 16], out: &mut [u8; 16]) {
+    voleith::gadgets::em::owf_kernel::<4, 16>(key, x, out);
+}
+
+/// Rijndael with 6 columns, blocks and keys of 192 bits.
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_em192_owf(key: &[u8; 24], x: &[u8; 24], out: &mut [u8; 24]) {
+    voleith::gadgets::em::owf_kernel::<6, 24>(key, x, out);
+}
+
+/// Rijndael with 8 columns, blocks and keys of 256 bits, whose ShiftRows shifts rows 2 and 3 by 3
+/// and 4 places.
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_em256_owf(key: &[u8; 32], x: &[u8; 32], out: &mut [u8; 32]) {
+    voleith::gadgets::em::owf_kernel::<8, 32>(key, x, out);
 }
 
 /// The kernels of FAEST's CRT-based masks on secrets in `input`: the linear forms of a matrix

@@ -653,6 +653,46 @@ const TARGETS: &[Target] = &[
         },
     },
     Target {
+        name: "Rijndael-128 of the FAEST-EM gadget (em::owf_kernel), secret plaintext",
+        kind: Kind::Clean,
+        run: |test, control| {
+            use voleith::gadgets::em::owf_kernel;
+            let fixed = |rng: &mut Rng| shares(SECRET, rng);
+            let random = |rng: &mut Rng| shares(u128_of(rng), rng);
+            expect(test.run(fixed, draw(control, fixed, random), |(a, b)| {
+                let mut out = [0u8; 16];
+                owf_kernel::<4, 16>(&(*a ^ *b).to_le_bytes(), &[0x3c; 16], &mut out);
+                let _ = black_box(out);
+            }))
+        },
+    },
+    Target {
+        name: "Rijndael-192 of the FAEST-EM gadget (em::owf_kernel), secret plaintext",
+        kind: Kind::Clean,
+        run: |test, control| {
+            use voleith::gadgets::em::owf_kernel;
+            let fixed = |_: &mut Rng| [0x6b; 24];
+            expect(test.run(fixed, draw(control, fixed, bytes::<24>), |key| {
+                let mut out = [0u8; 24];
+                owf_kernel::<6, 24>(key, &[0x3c; 24], &mut out);
+                let _ = black_box(out);
+            }))
+        },
+    },
+    Target {
+        name: "Rijndael-256 of the FAEST-EM gadget (em::owf_kernel), secret plaintext",
+        kind: Kind::Clean,
+        run: |test, control| {
+            use voleith::gadgets::em::owf_kernel;
+            let fixed = |_: &mut Rng| [0x6b; 32];
+            expect(test.run(fixed, draw(control, fixed, bytes::<32>), |key| {
+                let mut out = [0u8; 32];
+                owf_kernel::<8, 32>(key, &[0x3c; 32], &mut out);
+                let _ = black_box(out);
+            }))
+        },
+    },
+    Target {
         name: "the kernels of a FAEST CRT mask (faest::crt), secret mask",
         kind: Kind::Clean,
         run: |test, control| {
