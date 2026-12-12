@@ -211,7 +211,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
-      - run: cargo install side-channel-toolkit --version 0.1.8 --locked --features asmcheck --bin ct-asmcheck
+      - run: cargo install side-channel-toolkit --version 0.1.10 --locked --features asmcheck --bin ct-asmcheck
       - run: cargo build --locked --release --example asmcheck_probes
         env:
           RUSTFLAGS: ${{ matrix.native }}
