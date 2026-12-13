@@ -183,7 +183,7 @@ dependencies = [
  "aes",
  "rand_core",
  "shake",
- "side-channel-toolkit",
+ "side-channel-toolkit 0.1.11",
  "subtle",
  "zeroize",
 ]
@@ -236,6 +236,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "side-channel-toolkit"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "53daaf4b941bbf5752a7bd11351fe2cb38d911b54826ef795f2b7f608732428a"
+dependencies = [
+ "zeroize",
+]
+
+[[package]]
 name = "sponge-cursor"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -282,7 +291,7 @@ dependencies = [
  "quadric-uov",
  "rand_core",
  "shake",
- "side-channel-toolkit",
+ "side-channel-toolkit 0.2.0",
  "zeroize",
 ]
 

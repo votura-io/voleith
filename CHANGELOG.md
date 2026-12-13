@@ -58,9 +58,17 @@ Milestone 0.4.2, in progress: less memory, and `no_std`.
 - The timing screen takes `--batch N`, the calls of a measurement of the product in GF(2^128) of
   the build's backend rather than the toolkit's choice, and `--detail`, the largest statistic of
   each order with its crop, so that `screen.yml` compares batches on one runner (its input
-  `batches`). On GitHub's Apple M1 runners, whose clock ticks at 24 MHz, the toolkit's choice makes
-  a measurement of that product about 52 ticks, and the target's control flagged on 4 of 5 first
-  tries of CI from 0.3.2 on.
+  `batches`).
+- side-channel-toolkit 0.2. Its timing makes a measurement last about 600 steps of a clock that
+  two readings in a row see unchanged, as Apple's 24 MHz counter, rather than 50: with 50, the
+  control of the screen of the product in GF(2^128) flagged on 4 of 5 first tries of CI from 0.3.2
+  on, and in four runs of `screen.yml` with both batches on GitHub's M1 and M2 Pro runners, at
+  1,000,000 measurements, the toolkit's batch flagged in every run, the clean test failing twice on
+  the M2 Pro, and 16,384 calls, about 590 steps, in none of the eight tests. Its assembly checker
+  0.2.0, which CI runs on its three jobs again, finds voleith's probes as expected on arm64 Linux,
+  where 0.1.11 flagged the 3 of FAEST-EM's Rijndael and 2 of LeafHash in the portable build.
+  quadric-uov 0.2.4 still requires side-channel-toolkit 0.1, so that both are in the graph of
+  dependencies until it moves.
 
 ## [0.3.3] - 2026-12-13
 

@@ -128,9 +128,9 @@ jobs:
   # check fails if the binary runs others: PCLMULQDQ and AES-NI on x86-64 (Valgrind offers no VAES)
   # and PMULL and the AES instructions on arm64, all detected at run time, then the portable
   # product with the software AES of the `aes` crate on both. The first job three times, the second
-  # time with the feature `parallel`, whose tasks Memcheck follows on rayon's threads, the third with
-  # `low-memory`: the vector commitment streamed into the VOLE and the rows of V transposed in their
-  # own buffer, whose marks of the cells moved the assembly checker would take for secrets.
+  # time with the feature `parallel`, whose tasks Memcheck follows on rayon's threads, the third
+  # with `low-memory`: the vector commitment streamed into the VOLE and the rows of V transposed in
+  # their own buffer, whose marks of the cells moved the assembly checker would take for secrets.
   valgrind:
     strategy:
       fail-fast: false
@@ -217,13 +217,10 @@ jobs:
   # and AES themselves are read rather than their detection at run time, VAES and VPCLMULQDQ among
   # them on x86-64 (the AES-NI stream and the four products without them are Memcheck's), and on
   # macOS, whose Apple builds Memcheck cannot check, they are part of the target. Then the portable
-  # products. The checker is 0.1.11, which follows a secret stored through an address on the stack,
-  # but 0.1.10 on arm64 Linux: there 0.1.11 neither reads `mov xd, xzr` as a zero nor narrows a
-  # loop's counter that the code copies after comparing it, so that to it the S-boxes of FAEST-EM's
-  # Rijndael store a secret anywhere on the stack, the address of the output spilled there turns
-  # secret, and it flags the stores of the output in the 3 probes, and 2 probes of LeafHash in the
-  # portable build. With both closed in a copy of 0.1.11 all pass, as they do with 0.1.10 (reported
-  # to side-channel-toolkit on 2026-12-13).
+  # products. The checker is 0.2.0 on every job: on arm64 Linux 0.1.11 neither read `mov xd, xzr` as
+  # a zero nor narrowed a loop's counter that the code copies after comparing it, and flagged the 3
+  # probes of FAEST-EM's Rijndael and 2 of LeafHash in the portable build, which 0.2.0 passes, as
+  # 0.1.10 did (reported to side-channel-toolkit on 2026-12-13).
   asmcheck:
     strategy:
       fail-fast: false
@@ -232,15 +229,15 @@ jobs:
           - os: ubuntu-latest
             native: -C target-feature=+pclmulqdq,+aes,+ssse3,+avx2,+vaes,+vpclmulqdq
             lib: so
-            checker: 0.1.11
+            checker: 0.2.0
           - os: ubuntu-24.04-arm
             native: -C target-feature=+aes
             lib: so
-            checker: 0.1.10
+            checker: 0.2.0
           - os: macos-latest
             native: ""
             lib: dylib
-            checker: 0.1.11
+            checker: 0.2.0
     runs-on: ${{ matrix.os }}
     env:
       PROBES: target/release/examples/libasmcheck_probes.${{ matrix.lib }}

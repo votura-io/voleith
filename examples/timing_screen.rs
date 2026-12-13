@@ -154,12 +154,13 @@ fn tags(rng: &mut Rng) -> [Gf128; WITNESS_BITS] {
 }
 
 /// `--batch`: the calls of a measurement of the product in GF(2^128) of the build's backend, 0 (the
-/// default) for the toolkit's choice of about 50 steps of the clock. On GitHub's Apple M1 runners,
-/// whose clock ticks at 24 MHz, those were about 52 ticks, and the target's control flagged on 4 of
-/// 5 first tries of CI from 0.3.2 on, at 1,000,000 measurements once at |t| 21.77 with equal means
-/// (second order, the fastest 29.3 % of the measurements). 16,384 calls, about 600 ticks there,
-/// are to compare with it on one runner: as the default they made both the clean test and the
-/// control flag on an Intel Xeon 6975P-C (CI of 14fc088, |t| 10.42 and 10.13).
+/// default) for the toolkit's choice: about 50 steps of a clock that moves at every reading, as
+/// rdtsc, and since side-channel-toolkit 0.2 about 600 of a coarser one, as Apple's 24 MHz
+/// counter. With 50 steps there, the target's control flagged on 4 of 5 first tries of CI from
+/// 0.3.2 on, and in runs of `.github/workflows/screen.yml` with both batches on GitHub's M1 and M2
+/// Pro runners the toolkit's flagged in each of four, 16,384 calls (about 590 steps) in none of
+/// eight tests. On an Intel Xeon 6975P-C 16,384 calls made both the clean test and the control
+/// flag (CI of 14fc088, |t| 10.42 and 10.13).
 static BATCH: AtomicUsize = AtomicUsize::new(0);
 
 /// `test` with the calls of a measurement that `--batch` sets, if it sets them.
