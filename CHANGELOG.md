@@ -56,17 +56,23 @@ signing with FAEST-128f on the M4, was 0.97 with every function aligned to 64 by
   `Level::Com` is kept in the process's buffers, and those of `[u8; 64]` are among the kept kinds
   (`release_buffers` frees them too).
 - Dependencies: the lockfile has quadric-uov 0.2.4 and side-channel-toolkit 0.1.11, and CI's
-  assembly checker is 0.1.11. voleith still requires 0.2.2 and 0.1.8. Of what voleith calls,
-  neither changed: quadric-uov changed its key generation, its signing and the expansion of
-  compressed keys, and the toolkit its assembly checker and its masking. The checker of 0.1.3 to
-  0.1.10 missed a secret stored through a register that held an address on the stack, and with
-  0.1.11 voleith's probes are as expected on x86-64: 43 clean in the native build and 29 in the
-  portable one, beside the 2 leaky twins that it must flag. Against the lockfile before them, on an
-  AMD EPYC in 12 alternated rounds, proofs and verifications take 0.99 to 1.01 times the time and
-  their building blocks 1.00 to 1.02 times, but the transposition of 8,640 columns and a loop of
-  1,024 products 1.05 times, which with every function aligned to 64 bytes take 0.99 and 1.00
-  times (all of them 0.99 to 1.01): the placement of their code. A first run of 6 rounds, on a
-  core 80 % idle while other programs loaded the machine to 221, gave 0.98 to 1.09.
+  assembly checker is 0.1.11, but 0.1.10 on arm64 Linux. voleith still requires 0.2.2 and 0.1.8.
+  Of what voleith calls, neither changed: quadric-uov changed its key generation, its signing and
+  the expansion of compressed keys, and the toolkit its assembly checker and its masking. The
+  checker of 0.1.3 to 0.1.10 missed a secret stored through a register that held an address on the
+  stack, and with 0.1.11 voleith's probes are as expected on x86-64 (43 clean in the native build
+  and 29 in the portable one, beside the 2 leaky twins that it must flag) and on macOS. On arm64
+  Linux 0.1.11 fails the 3 probes of FAEST-EM's Rijndael, and in the portable build 2 of LeafHash
+  too: it neither reads `mov xd, xzr` as a zero nor narrows a loop's counter that the code copies
+  after comparing it. In the Rijndael's probes an S-box then stores a secret anywhere on the stack
+  to it, and the address of the output spilled there turns secret. With both closed in a copy of
+  0.1.11, the probes there are as expected in both builds (42 and 29 clean), as with 0.1.10, and
+  the toolkit has the report. Against the lockfile before them, on an AMD EPYC in 12 alternated
+  rounds, proofs and verifications take 0.99 to 1.01 times the time and their building blocks
+  1.00 to 1.02 times, but the transposition of 8,640 columns and a loop of 1,024 products 1.05
+  times, which with every function aligned to 64 bytes take 0.99 and 1.00 times (all of them 0.99
+  to 1.01): the placement of their code. A first run of 6 rounds, on a core 80 % idle while other
+  programs loaded the machine to 221, gave 0.98 to 1.09.
 
 ## [0.3.2] - 2026-12-12
 

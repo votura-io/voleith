@@ -202,7 +202,13 @@ jobs:
   # and AES themselves are read rather than their detection at run time, VAES and VPCLMULQDQ among
   # them on x86-64 (the AES-NI stream and the four products without them are Memcheck's), and on
   # macOS, whose Apple builds Memcheck cannot check, they are part of the target. Then the portable
-  # products.
+  # products. The checker is 0.1.11, which follows a secret stored through an address on the stack,
+  # but 0.1.10 on arm64 Linux: there 0.1.11 neither reads `mov xd, xzr` as a zero nor narrows a
+  # loop's counter that the code copies after comparing it, so that to it the S-boxes of FAEST-EM's
+  # Rijndael store a secret anywhere on the stack, the address of the output spilled there turns
+  # secret, and it flags the stores of the output in the 3 probes, and 2 probes of LeafHash in the
+  # portable build. With both closed in a copy of 0.1.11 all pass, as they do with 0.1.10 (reported
+  # to side-channel-toolkit on 2026-12-13).
   asmcheck:
     strategy:
       fail-fast: false
@@ -211,12 +217,15 @@ jobs:
           - os: ubuntu-latest
             native: -C target-feature=+pclmulqdq,+aes,+ssse3,+avx2,+vaes,+vpclmulqdq
             lib: so
+            checker: 0.1.11
           - os: ubuntu-24.04-arm
             native: -C target-feature=+aes
             lib: so
+            checker: 0.1.10
           - os: macos-latest
             native: ""
             lib: dylib
+            checker: 0.1.11
     runs-on: ${{ matrix.os }}
     env:
       PROBES: target/release/examples/libasmcheck_probes.${{ matrix.lib }}
@@ -225,7 +234,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
-      - run: cargo install side-channel-toolkit --version 0.1.11 --locked --features asmcheck --bin ct-asmcheck
+      - run: cargo install side-channel-toolkit --version ${{ matrix.checker }} --locked --features asmcheck --bin ct-asmcheck
       - run: cargo build --locked --release --example asmcheck_probes
         env:
           RUSTFLAGS: ${{ matrix.native }}
