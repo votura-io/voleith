@@ -123,6 +123,7 @@ mod tests {
     use crate::faest::tables::{
         T128F, T128S, T192F, T192S, T256F, T256S, TEM192F, TEM192S, Tables,
     };
+    use alloc::{vec, vec::Vec};
 
     /// A polynomial over GF(2) of any degree, bit `i` the coefficient of `x^i`.
     #[derive(Clone, Debug, PartialEq, Eq)]

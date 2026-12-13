@@ -40,21 +40,31 @@ keccak = { version = "0.2", default-features = false, features = ["parallel"] }
 # `rand` 0.10 have it. Re-exported as `voleith::rand_core`.
 rand_core = { version = "0.10", default-features = false }
 zeroize = { version = "1", default-features = false, features = ["alloc", "derive"] }
-# The UOV public map, for its gadget, and the arithmetic of GF(256). Its feature `std` detects AVX2,
-# SSSE3, AES-NI and VAES on x86-64 and the AES instructions on AArch64 at run time, as voleith does.
-uov = { package = "quadric-uov", version = "0.2.2", default-features = false, features = ["std"] }
+# The UOV public map, for its gadget, and the arithmetic of GF(256). Its feature `std`, which
+# voleith's turns on, detects AVX2, SSSE3, AES-NI and VAES on x86-64 and the AES instructions on
+# AArch64 at run time, as voleith does.
+uov = { package = "quadric-uov", version = "0.2.2", default-features = false }
 # Arm's DIT around a proof (with the feature `constant-time`), the hooks of the constant-time check
 # under Valgrind (`ctgrind`), the wiping of secrets (`wipe`), and the selections without a branch
 # on a secret (`ct`). 0.1.7 at least: its `wipe::wipe_stack_after` is inlined into `prove`, so that
 # the area wiped after a proof starts right below its frame, as `examples/stack_depth.rs` measures.
 # 0.1.6 runs `ct` on assembly on 32-bit Arm and RISC-V. 0.1.8 is the version tested: nothing that
 # voleith calls changed in it.
-side-channel-toolkit = { version = "0.1.8", default-features = false, features = ["std"] }
+side-channel-toolkit = { version = "0.1.8", default-features = false, features = ["alloc"] }
 # The threads of a proof (the feature `parallel`).
 rayon = { version = "1.12", default-features = false, optional = true }
 
 [features]
-default = ["zeroize"]
+default = ["std", "zeroize"]
+# The standard library: the run-time detection of the instructions that voleith and quadric-uov
+# use (AES, carry-less products, AVX2, VAES, VPCLMULQDQ, SHA3, DIT), the buffers kept from one
+# proof to the next, and the trace of `VOLEITH_TRACE`. Without it the crate is `no_std`, needs
+# `alloc`, and uses only the instructions that the target enables at compile time.
+std = ["uov/std", "side-channel-toolkit/std"]
+# Less memory: buffers freed when a proof is done with them rather than kept for the next one, and
+# the prover's passes over the constraints at one point each rather than four, each holding a
+# quarter of the values, in more passes. Proofs are the same.
+low-memory = []
 # Arm's DIT around a proof, and the constant-time measures of quadric-uov that cost time. The
 # prover's own constant-time code (the witness's bits, the products, the check of the witness)
 # costs nothing and stays.
@@ -70,7 +80,7 @@ zeroize = ["uov/zeroize", "shake/zeroize", "side-channel-toolkit/zeroize", "aes/
 # the VOLE commitment, the rows of the VOLE check and the transposition, beside the statement's own
 # work, and `prove_parallel` the passes of the constraints. With `constant-time`, on
 # side-channel-toolkit's pool, whose threads keep DIT set.
-parallel = ["dep:rayon", "side-channel-toolkit/rayon"]
+parallel = ["std", "dep:rayon", "side-channel-toolkit/rayon"]
 
 [dev-dependencies]
 # NIST's AES-256 CTR DRBG of the known answers of FAEST (`tests/faest_kat.rs`).

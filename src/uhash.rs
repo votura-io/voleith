@@ -269,6 +269,7 @@ fn leaf_key(uhash: &[u8; 48]) -> [u128; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec::Vec;
 
     /// `ZKHash` against its definition with explicit powers.
     #[test]

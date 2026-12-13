@@ -14,7 +14,7 @@ use shake::{
 };
 use uov::{Params, PublicKey, Signature};
 use voleith::{
-    Challenge, Eval, Field, Level, Statement,
+    Challenge, Eval, Field, Level, PublicStream, Statement,
     gadgets::{
         keccak::{Byte, Layout, constrain_permutation, shake256_block, shake256_input},
         uov::{combine, constrain, embed_bits},
@@ -349,9 +349,20 @@ impl Statement for UovEquation<'_> {
 
     fn write_public(&self, out: &mut Vec<u8>) {
         out.reserve(17 + self.pk_bytes.len() + self.t.len());
-        out.extend_from_slice(b"test/uov-preimage");
-        out.extend_from_slice(&self.pk_bytes);
-        out.extend_from_slice(&self.t);
+        self.stream_public(&mut PublicStream::new(&mut |piece| {
+            out.extend_from_slice(piece)
+        }));
+    }
+
+    // the key hashed where it is, rather than copied into the encoding
+    fn public_len(&self) -> Option<usize> {
+        Some(17 + self.pk_bytes.len() + self.t.len())
+    }
+
+    fn stream_public(&self, out: &mut PublicStream<'_>) {
+        out.write(b"test/uov-preimage");
+        out.write(&self.pk_bytes);
+        out.write(&self.t);
     }
 
     fn prepare<L: Level>(&self, chall2: &Challenge<L>) -> Self::Prepared<L> {
@@ -425,9 +436,20 @@ impl Statement for UovCircuit<'_> {
 
     fn write_public(&self, out: &mut Vec<u8>) {
         out.reserve(21 + 1 + self.pk_bytes.len());
-        out.extend_from_slice(b"test/uov-verification");
-        out.push(self.layout.degree() as u8);
-        out.extend_from_slice(&self.pk_bytes);
+        self.stream_public(&mut PublicStream::new(&mut |piece| {
+            out.extend_from_slice(piece)
+        }));
+    }
+
+    // the key hashed where it is, rather than copied into the encoding
+    fn public_len(&self) -> Option<usize> {
+        Some(21 + 1 + self.pk_bytes.len())
+    }
+
+    fn stream_public(&self, out: &mut PublicStream<'_>) {
+        out.write(b"test/uov-verification");
+        out.write(&[self.layout.degree() as u8]);
+        out.write(&self.pk_bytes);
     }
 
     fn prepare<L: Level>(&self, chall2: &Challenge<L>) -> Self::Prepared<L> {

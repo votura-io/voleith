@@ -12,6 +12,7 @@
 //! [`transpose`] turns the $`\lambda`$ rows into one field element per bit position: the VOLE
 //! relation $`q_c = v_c + u_c \Delta`$ in $`\mathrm{GF}(2^{128})`$.
 
+use alloc::vec::Vec;
 use side_channel_toolkit::wipe::Scratch;
 use side_channel_toolkit::wipe::Secret;
 
@@ -507,7 +508,7 @@ pub fn transpose_group(
     out: &mut [Gf128; GROUP],
 ) {
     assert!(data.len() >= 127 * stride + offset + 32);
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     if let Some(t) = x86::token() {
         return x86::transpose_group(t, data, stride, offset, m, out);
     }
@@ -598,7 +599,7 @@ fn exchange<const D: usize, const S: usize>(g: &mut [[u64; 4]; 8], mask: u64) {
 
 /// The transposition compiled with AVX2 on x86-64, where the processor has it: each word
 /// operation of [`exchange`] one instruction on the four words.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[allow(unsafe_code)]
 mod x86 {
     use crate::field::Gf128;
@@ -610,9 +611,8 @@ mod x86 {
     /// A [`Token`] if the processor has AVX2 and voleith may use it (std caches the detection).
     #[inline(always)]
     pub(super) fn token() -> Option<Token> {
-        (!cfg!(voleith_portable)
-            && (cfg!(target_feature = "avx2") || std::arch::is_x86_feature_detected!("avx2")))
-        .then_some(Token(()))
+        (!cfg!(voleith_portable) && (cfg!(target_feature = "avx2") || has_x86_feature!("avx2")))
+            .then_some(Token(()))
     }
 
     /// [`super::transpose_group_k`] with AVX2.
@@ -713,12 +713,12 @@ mod tests {
     }
 
     /// The transposition compiled with AVX2 against the one compiled without.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     #[test]
     fn the_transpositions_agree() {
         let Some(t) = x86::token() else { return };
         let mut rng = StdRng::seed_from_u64(0x7477_6f73);
-        let mut data = vec![0u8; 128 * 45 + 32];
+        let mut data = alloc::vec![0u8; 128 * 45 + 32];
         rng.fill(data.as_mut_slice());
         let mut m = [[0u64; 4]; 64];
         for offset in [0, 7, 13] {

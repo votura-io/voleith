@@ -21,7 +21,10 @@
 //!   when they are dropped (feature `zeroize`).
 //! * With the feature `parallel`, proofs and verifications run on rayon's threads.
 //! * A proof keeps its large buffers for the next one, a few MB, wiped where they held secrets:
-//!   [`release_buffers`] frees them.
+//!   [`release_buffers`] frees them. With the feature `low-memory` it frees them when it is done
+//!   with them, and evaluates the constraints at one point per pass rather than four.
+//! * Without the default feature `std` the crate is `no_std` and needs `alloc`: it then uses the
+//!   instructions that the target enables at compile time rather than detecting them at run time.
 //!
 //! Version 0.3, not audited. The design, a specification of the proofs, the tests, the
 //! side-channel checks and the measurements are described in the
@@ -85,6 +88,48 @@
 //! }
 //! ```
 
+#![no_std]
+
+extern crate alloc;
+// the standard library: the run-time detection of instructions, the kept buffers, the trace, the
+// threads of `parallel`, and the unit tests
+#[cfg(any(feature = "std", test))]
+extern crate std;
+
+use alloc::vec::Vec;
+
+/// Whether the processor has the x86-64 feature `$f`: detected at run time with the feature `std`
+/// (the standard library caches the detection), otherwise only if the target enables it at
+/// compile time, as in quadric-uov.
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+macro_rules! has_x86_feature {
+    ($f:tt) => {{
+        #[cfg(feature = "std")]
+        {
+            std::arch::is_x86_feature_detected!($f)
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            cfg!(target_feature = $f)
+        }
+    }};
+}
+
+/// Whether the processor has the AArch64 feature `$f`, as `has_x86_feature!` for x86-64.
+#[cfg(target_arch = "aarch64")]
+macro_rules! has_aarch64_feature {
+    ($f:tt) => {{
+        #[cfg(feature = "std")]
+        {
+            std::arch::is_aarch64_feature_detected!($f)
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            cfg!(target_feature = $f)
+        }
+    }};
+}
+
 mod aes;
 #[doc(hidden)]
 pub mod bavc;
@@ -109,7 +154,7 @@ pub mod uhash;
 pub mod vole;
 
 pub use crate::{
-    cs::{Challenge, Eval, Lanes, Statement, Val, Vals},
+    cs::{Challenge, Eval, Lanes, PublicStream, Statement, Val, Vals},
     field::{Field, Gf128, Gf192, Gf256},
     keep::release_buffers,
     level::{L128, L192, L256, Level},

@@ -33,14 +33,14 @@ pub(crate) type Block = [u8; 16];
 /// The round constants of AES-128.
 #[cfg(any(
     all(target_arch = "aarch64", target_endian = "little"),
-    target_arch = "x86_64"
+    all(target_arch = "x86_64", target_feature = "sse2")
 ))]
 const RCON: [u8; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
 
 /// The bytes of `RotWord` of the last word in each of the four columns (`TBL`, `PSHUFB`).
 #[cfg(any(
     all(target_arch = "aarch64", target_endian = "little"),
-    target_arch = "x86_64"
+    all(target_arch = "x86_64", target_feature = "sse2")
 ))]
 const ROT_WORD: Block = [
     13, 14, 15, 12, 13, 14, 15, 12, 13, 14, 15, 12, 13, 14, 15, 12,
@@ -74,10 +74,10 @@ pub(crate) enum Backend {
     #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
     Armv8,
     /// AES-NI of x86-64.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     AesNi,
     /// AES-NI of x86-64, with VAES for streams.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     Vaes,
     /// The `aes` crate.
     Crate,
@@ -92,7 +92,7 @@ impl Backend {
         if armv8::available() {
             return Self::Armv8;
         }
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
         if aesni::available() {
             return if aesni::vaes_available() {
                 Self::Vaes
@@ -108,9 +108,9 @@ impl Backend {
         match self {
             #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
             Self::Armv8 => "armv8",
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
             Self::AesNi => "aes-ni",
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
             Self::Vaes => "vaes",
             Self::Crate => "aes crate",
         }
@@ -132,7 +132,7 @@ pub(crate) fn counter_block(block: &Block, j: u32) -> Block {
 /// assembly checker does not follow. The branches are on the length, which is public.
 #[cfg(any(
     all(target_arch = "aarch64", target_endian = "little"),
-    target_arch = "x86_64"
+    all(target_arch = "x86_64", target_feature = "sse2")
 ))]
 #[inline]
 fn copy_short<const N: usize>(dst: &mut [u8], src: &[u8; N]) {
@@ -170,7 +170,7 @@ pub(crate) fn blocks<const N: usize, const B: usize>(
         #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
         // SAFETY: `Backend::Armv8` is detected only where the processor has the AES instructions.
         Backend::Armv8 => unsafe { armv8::blocks(keys, bases) },
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
         // SAFETY: both are detected only where the processor has AES-NI and SSSE3.
         Backend::AesNi | Backend::Vaes => unsafe { aesni::blocks(keys, bases) },
         Backend::Crate => soft::blocks(keys, bases),
@@ -190,13 +190,13 @@ pub(crate) fn stream(backend: Backend, key: &Block, block: &Block, out: &mut [u8
             armv8::schedule(&[*key], &mut rk);
             armv8::ctr(&rk[0], block, out);
         },
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
         // SAFETY: `Backend::AesNi` is detected only where the processor has AES-NI and SSSE3.
         Backend::AesNi => unsafe {
             aesni::schedule(&[*key], &mut rk);
             aesni::ctr(&rk[0], block, out);
         },
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
         // SAFETY: `Backend::Vaes` is detected only where the processor also has AVX2 and VAES.
         Backend::Vaes => unsafe {
             aesni::schedule(&[*key], &mut rk);
@@ -234,7 +234,7 @@ impl<const N: usize> Ciphers<N> {
             #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
             // SAFETY: the processor has the AES instructions (`Backend::Armv8`).
             Self::Native(Backend::Armv8, rk) => unsafe { armv8::schedule(keys, rk) },
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
             // SAFETY: the processor has AES-NI and SSSE3 (`Backend::AesNi`, `Backend::Vaes`).
             Self::Native(Backend::AesNi | Backend::Vaes, rk) => unsafe {
                 aesni::schedule(keys, rk)
@@ -256,10 +256,10 @@ impl<const N: usize> Ciphers<N> {
             #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
             // SAFETY: the processor has the AES instructions (`Backend::Armv8`).
             Self::Native(Backend::Armv8, rk) => unsafe { armv8::ctr(&rk[n], block, out) },
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
             // SAFETY: the processor has AES-NI and SSSE3 (`Backend::AesNi`).
             Self::Native(Backend::AesNi, rk) => unsafe { aesni::ctr(&rk[n], block, out) },
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
             // SAFETY: the processor has AES-NI, SSSE3, AVX2 and VAES (`Backend::Vaes`).
             Self::Native(Backend::Vaes, rk) => unsafe { aesni::ctr_vaes(&rk[n], block, out) },
             Self::Native(Backend::Crate, _) => unreachable!("no round keys for the aes crate"),
@@ -297,8 +297,7 @@ mod armv8 {
     /// Whether the processor has the AES instructions, and voleith may use them.
     #[inline]
     pub(super) fn available() -> bool {
-        !cfg!(voleith_portable)
-            && (cfg!(target_feature = "aes") || std::arch::is_aarch64_feature_detected!("aes"))
+        !cfg!(voleith_portable) && (cfg!(target_feature = "aes") || has_aarch64_feature!("aes"))
     }
 
     #[target_feature(enable = "aes")]
@@ -447,7 +446,7 @@ mod armv8 {
 }
 
 /// AES-128 with AES-NI of x86-64, and VAES for streams.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 mod aesni {
     use core::arch::x86_64::{
         __m128i, __m256i, _mm_add_epi32, _mm_aesenc_si128, _mm_aesenclast_si128, _mm_loadu_si128,
@@ -485,16 +484,14 @@ mod aesni {
     pub(super) fn available() -> bool {
         !cfg!(voleith_portable)
             && (cfg!(all(target_feature = "aes", target_feature = "ssse3"))
-                || (std::arch::is_x86_feature_detected!("aes")
-                    && std::arch::is_x86_feature_detected!("ssse3")))
+                || (has_x86_feature!("aes") && has_x86_feature!("ssse3")))
     }
 
     /// Whether the processor also has AVX2 and VAES.
     #[inline]
     pub(super) fn vaes_available() -> bool {
         cfg!(all(target_feature = "vaes", target_feature = "avx2"))
-            || (std::arch::is_x86_feature_detected!("vaes")
-                && std::arch::is_x86_feature_detected!("avx2"))
+            || (has_x86_feature!("vaes") && has_x86_feature!("avx2"))
     }
 
     #[target_feature(enable = "aes,ssse3")]
@@ -770,13 +767,14 @@ mod tests {
         Aes128Enc,
         cipher::{Array, BlockCipherEncrypt, KeyInit},
     };
+    use alloc::{vec, vec::Vec};
 
     use super::*;
 
     /// Every backend this processor has, the `aes` crate last.
     fn backends() -> Vec<Backend> {
         let mut all = vec![Backend::detect()];
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
         if all[0] == Backend::Vaes {
             all.push(Backend::AesNi);
         }

@@ -35,6 +35,7 @@
 //! # Ok::<(), voleith::Error>(())
 //! ```
 
+use alloc::vec::Vec;
 use core::marker::PhantomData;
 
 use rand_core::CryptoRng;

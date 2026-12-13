@@ -5,6 +5,7 @@
 //! so that a crate that signs or verifies does not compile them again. Compiled in each test crate
 //! that signed, they took most of the time of CI's tests.
 
+use alloc::{vec, vec::Vec};
 use rand_core::CryptoRng;
 use side_channel_toolkit::wipe::{Secret, SecretVec};
 

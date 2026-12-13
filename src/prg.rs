@@ -172,6 +172,7 @@ mod tests {
         Aes128,
         cipher::{Array, BlockCipherEncrypt, KeyInit},
     };
+    use alloc::{vec, vec::Vec};
 
     use super::*;
 

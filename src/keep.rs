@@ -17,11 +17,13 @@
 //! `zeroize`), and every buffer is zeroed when it is taken again. What leaves the slots for the
 //! allocator is wiped first, public values too, so that nothing freed holds data
 //! (`tests/wipe.rs`). Hidden: not part of the API, but for [`release_buffers`].
+//!
+//! Buffers are kept with the feature `std`, whose lock guards the slots, and without the feature
+//! `low-memory`. Otherwise a buffer is freed, wiped, when it goes back, and taken from the
+//! allocator each time.
 
-use std::sync::{
-    Mutex, MutexGuard, PoisonError,
-    atomic::{AtomicUsize, Ordering::Relaxed},
-};
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use crate::{
     cs::{L4, Lanes, Val},
@@ -30,19 +32,43 @@ use crate::{
 
 /// The vectors kept of each kind: more than a proof and a verification hold at once, with the
 /// feature `parallel` too (its four passes hold six vectors of values each).
+#[cfg(all(feature = "std", not(feature = "low-memory")))]
 const SLOTS: usize = 32;
 
 /// The kept vectors of one kind, empty, with their allocations.
-pub struct Slots<T: 'static>(Mutex<[Option<Vec<T>>; SLOTS]>);
+#[cfg(all(feature = "std", not(feature = "low-memory")))]
+pub struct Slots<T: 'static>(std::sync::Mutex<[Option<Vec<T>>; SLOTS]>);
+
+/// No vectors kept: without `std` or with `low-memory`.
+#[cfg(not(all(feature = "std", not(feature = "low-memory"))))]
+pub struct Slots<T: 'static>(core::marker::PhantomData<fn() -> T>);
 
 impl<T> Slots<T> {
     pub(crate) const fn new() -> Self {
-        Self(Mutex::new([const { None }; SLOTS]))
+        #[cfg(all(feature = "std", not(feature = "low-memory")))]
+        {
+            Self(std::sync::Mutex::new([const { None }; SLOTS]))
+        }
+        #[cfg(not(all(feature = "std", not(feature = "low-memory"))))]
+        {
+            Self(core::marker::PhantomData)
+        }
     }
 
-    fn lock(&self) -> MutexGuard<'_, [Option<Vec<T>>; SLOTS]> {
-        // the slots hold vectors, whole after any panic
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    /// `f` of the slots, under their lock: no slots when nothing is kept.
+    fn with<R>(&self, f: impl FnOnce(&mut [Option<Vec<T>>]) -> R) -> R {
+        #[cfg(all(feature = "std", not(feature = "low-memory")))]
+        {
+            // the slots hold vectors, whole after any panic
+            f(&mut *self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner))
+        }
+        #[cfg(not(all(feature = "std", not(feature = "low-memory"))))]
+        {
+            f(&mut [])
+        }
     }
 }
 
@@ -117,17 +143,18 @@ pub(crate) fn take<T: Kept>(n: usize) -> Vec<T> {
 
 /// The smallest vector of `slots` with room for `n` values, if one has it.
 fn take_kept<T>(slots: &'static Slots<T>, n: usize) -> Option<Vec<T>> {
-    let mut slots = slots.lock();
-    let best = slots
-        .iter()
-        .enumerate()
-        .filter_map(|(i, slot)| {
-            let capacity = slot.as_ref()?.capacity();
-            (capacity >= n).then_some((i, capacity))
-        })
-        .min_by_key(|&(_, capacity)| capacity)
-        .map(|(i, _)| i);
-    best.and_then(|i| slots[i].take())
+    slots.with(|slots| {
+        let best = slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, slot)| {
+                let capacity = slot.as_ref()?.capacity();
+                (capacity >= n).then_some((i, capacity))
+            })
+            .min_by_key(|&(_, capacity)| capacity)
+            .map(|(i, _)| i);
+        best.and_then(|i| slots[i].take())
+    })
 }
 
 /// Keeps `v` for a later [`take`], emptied, its whole allocation wiped first if `wipe` (with the
@@ -147,25 +174,23 @@ fn give_to<T: Copy>(slots: &'static Slots<T>, mut v: Vec<T>, wipe: bool) {
     } else {
         v.clear();
     }
-    let left = {
-        let mut slots = slots.lock();
+    let left = slots.with(|slots| {
         if let Some(free) = slots.iter_mut().find(|slot| slot.is_none()) {
             *free = Some(v);
             None
         } else {
-            let (i, smallest) = slots
+            // with no slots, `v` goes to the allocator
+            let smallest = slots
                 .iter()
                 .enumerate()
                 .map(|(i, slot)| (i, slot.as_ref().map_or(0, Vec::capacity)))
-                .min_by_key(|&(_, capacity)| capacity)
-                .expect("slots");
-            if v.capacity() > smallest {
-                slots[i].replace(v)
-            } else {
-                Some(v)
+                .min_by_key(|&(_, capacity)| capacity);
+            match smallest {
+                Some((i, smallest)) if v.capacity() > smallest => slots[i].replace(v),
+                _ => Some(v),
             }
         }
-    };
+    });
     // outside the lock: what goes to the allocator is wiped first
     if let Some(mut v) = left {
         crate::wipe_public(&mut v);
@@ -267,7 +292,7 @@ fn release<T: Kept>() {
 
 /// [`release`] of `slots`.
 fn release_from<T: Copy>(slots: &'static Slots<T>) {
-    let kept: Vec<Vec<T>> = slots.lock().iter_mut().filter_map(Option::take).collect();
+    let kept: Vec<Vec<T>> = slots.with(|slots| slots.iter_mut().filter_map(Option::take).collect());
     for mut v in kept {
         crate::wipe_public(&mut v);
     }
@@ -284,6 +309,9 @@ fn release_from<T: Copy>(slots: &'static Slots<T>) {
 /// (`docs/performance.md`). The buffers kept are about what one proof and one verification hold at
 /// their peak, a few MiB under the small profile, the secrets among them wiped. This function
 /// frees them, for a program that has finished proving: the next proof allocates them again.
+///
+/// Buffers are kept with the feature `std` and without the feature `low-memory`. Otherwise each
+/// buffer is freed, wiped, as soon as a proof is done with it, and this function does nothing.
 pub fn release_buffers() {
     release::<u8>();
     release::<bool>();
@@ -319,13 +347,15 @@ pub fn inspect(mut f: impl FnMut(&'static str, *const u8, usize)) {
         name: &'static str,
         f: &mut impl FnMut(&'static str, *const u8, usize),
     ) {
-        for v in slots.lock().iter().flatten() {
-            f(
-                name,
-                v.as_ptr().cast::<u8>(),
-                v.capacity() * core::mem::size_of::<T>(),
-            );
-        }
+        slots.with(|slots| {
+            for v in slots.iter().flatten() {
+                f(
+                    name,
+                    v.as_ptr().cast::<u8>(),
+                    v.capacity() * core::mem::size_of::<T>(),
+                );
+            }
+        });
     }
     of::<u8>("u8", &mut f);
     of::<bool>("bool", &mut f);

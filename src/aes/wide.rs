@@ -45,7 +45,7 @@ pub(crate) trait WideKey: Copy + Send + Sync + 'static {
     #[cfg_attr(
         not(any(
             all(target_arch = "aarch64", target_endian = "little"),
-            target_arch = "x86_64"
+            all(target_arch = "x86_64", target_feature = "sse2")
         )),
         allow(dead_code, reason = "only the backends of the instructions use it")
     )]
@@ -58,7 +58,7 @@ pub(crate) trait WideKey: Copy + Send + Sync + 'static {
     #[cfg_attr(
         not(any(
             all(target_arch = "aarch64", target_endian = "little"),
-            target_arch = "x86_64"
+            all(target_arch = "x86_64", target_feature = "sse2")
         )),
         allow(dead_code, reason = "only the backends of the instructions use it")
     )]
@@ -108,7 +108,7 @@ fn schedules<K: WideKey, const N: usize>(
         #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
         // SAFETY: `Backend::Armv8` is detected only where the processor has the AES instructions.
         Backend::Armv8 => unsafe { armv8::schedules(keys, out) },
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
         // SAFETY: both are detected only where the processor has AES-NI and SSSE3.
         Backend::AesNi | Backend::Vaes => unsafe { aesni::schedules(keys, out) },
         // the `aes` crate makes its own schedules
@@ -121,7 +121,7 @@ fn schedules<K: WideKey, const N: usize>(
 /// The bytes of `RotWord` of the last word, in each of the four columns (`TBL`, `PSHUFB`).
 #[cfg(any(
     all(target_arch = "aarch64", target_endian = "little"),
-    target_arch = "x86_64"
+    all(target_arch = "x86_64", target_feature = "sse2")
 ))]
 const ROT_W3: Block = [
     13, 14, 15, 12, 13, 14, 15, 12, 13, 14, 15, 12, 13, 14, 15, 12,
@@ -130,7 +130,7 @@ const ROT_W3: Block = [
 /// The bytes of the last word, in each of the four columns.
 #[cfg(any(
     all(target_arch = "aarch64", target_endian = "little"),
-    target_arch = "x86_64"
+    all(target_arch = "x86_64", target_feature = "sse2")
 ))]
 const SPLAT_W3: Block = [
     12, 13, 14, 15, 12, 13, 14, 15, 12, 13, 14, 15, 12, 13, 14, 15,
@@ -139,7 +139,7 @@ const SPLAT_W3: Block = [
 /// The bytes of `RotWord` of the second word, the last of a block of two, in each column.
 #[cfg(any(
     all(target_arch = "aarch64", target_endian = "little"),
-    target_arch = "x86_64"
+    all(target_arch = "x86_64", target_feature = "sse2")
 ))]
 const ROT_W1: Block = [5, 6, 7, 4, 5, 6, 7, 4, 5, 6, 7, 4, 5, 6, 7, 4];
 
@@ -192,7 +192,7 @@ pub(crate) fn blocks<K: WideKey, const N: usize, const B: usize>(
         // SAFETY: `Backend::Armv8` is detected only where the processor has the AES instructions,
         // and `first` points to the `N B` blocks of `out`.
         Backend::Armv8 => unsafe { armv8::blocks::<K, N, B>(keys, bases, first) },
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
         // SAFETY: both are detected only where the processor has AES-NI and SSSE3, and `first`
         // points to the `N B` blocks of `out`.
         Backend::AesNi | Backend::Vaes => unsafe { aesni::blocks::<K, N, B>(keys, bases, first) },
@@ -226,7 +226,7 @@ pub(crate) fn stream<K: WideKey>(backend: Backend, key: &K, block: &Block, out: 
             armv8::schedules(core::array::from_ref(key), &mut rk);
             armv8::ctr::<K>(&rk[0], block, out);
         },
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
         // SAFETY: both are detected only where the processor has AES-NI and SSSE3.
         Backend::AesNi | Backend::Vaes => unsafe {
             aesni::schedules(core::array::from_ref(key), &mut rk);
@@ -274,7 +274,7 @@ impl<K: WideKey, const N: usize> WideCiphers<K, N> {
             #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
             // SAFETY: the processor has the AES instructions (`Backend::Armv8`).
             Self::Native(Backend::Armv8, rk) => unsafe { armv8::ctr::<K>(&rk[n], block, out) },
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
             // SAFETY: the processor has AES-NI and SSSE3 (`Backend::AesNi`, `Backend::Vaes`).
             Self::Native(Backend::AesNi | Backend::Vaes, rk) => unsafe {
                 aesni::ctr::<K>(&rk[n], block, out)
@@ -572,7 +572,7 @@ mod armv8 {
 }
 
 /// AES-NI of x86-64.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 mod aesni {
     use core::arch::x86_64::{
         __m128i, _mm_add_epi32, _mm_aesenc_si128, _mm_aesenclast_si128, _mm_castpd_si128,
@@ -836,6 +836,7 @@ mod aesni {
 
 #[cfg(test)]
 mod tests {
+    use alloc::{vec, vec::Vec};
     use rand::{RngExt, SeedableRng, rngs::StdRng};
 
     use super::*;

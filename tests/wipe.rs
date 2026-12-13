@@ -59,6 +59,10 @@ struct Freed {
     kept_dirty_sizes: [(&'static str, usize); 4],
 }
 
+/// Whether proofs keep their buffers for the next one: with the feature `std`, without
+/// `low-memory`. Otherwise every buffer goes back to the allocator when a proof is done with it.
+const KEEPS: bool = cfg!(all(feature = "std", not(feature = "low-memory")));
+
 const NOTHING: Freed = Freed {
     blocks: 0,
     dirty: 0,
@@ -467,20 +471,35 @@ fn proofs_of<L: Level, S: Statement>(name: &str, st: &S, w: &[u8]) {
         let freed = watch(|| proof = Some(voleith::prove(&profile, st, w, b"wipe", &mut rng)));
         let proof = proof.expect("run").expect("a proof");
         assert!(
-            freed.blocks > 0 && freed.kept > 0,
+            freed.blocks > 0 && (freed.kept > 0 || !KEEPS),
             "{name}, {}: nothing freed or kept",
             profile.name()
         );
-        if cfg!(feature = "zeroize") {
+        // a statement that streams its encoding hashes it where it is, in no buffer
+        let streamed = st.public_len().is_some();
+        if cfg!(feature = "zeroize") && KEEPS {
             let [coms, kept_encoding, ..] = freed.kept_dirty_sizes;
             assert_eq!(
-                (freed.dirty, freed.kept_dirty, coms, kept_encoding.0),
-                (0, 2, (com_kind, profile.leaves() * com), "encoding"),
+                (freed.dirty, freed.kept_dirty, coms),
+                (
+                    0,
+                    1 + usize::from(!streamed),
+                    (com_kind, profile.leaves() * com)
+                ),
                 "{name}, {}: {freed:?}",
                 profile.name()
             );
-            assert!(
-                kept_encoding.1 >= encoding.len(),
+            if !streamed {
+                assert!(
+                    kept_encoding.0 == "encoding" && kept_encoding.1 >= encoding.len(),
+                    "{name}, {}: {freed:?}",
+                    profile.name()
+                );
+            }
+        } else if cfg!(feature = "zeroize") {
+            assert_eq!(
+                (freed.dirty, freed.kept_dirty),
+                (0, 0),
                 "{name}, {}: {freed:?}",
                 profile.name()
             );
@@ -609,15 +628,22 @@ fn em_at<L: Level>(set: em::ParameterSet<L>) {
     let freed = watch(|| sig = Some(em::sign(&set, &sk, b"wipe", &mut rng)));
     let sig = sig.expect("run").expect("a signature");
     assert!(
-        freed.blocks > 0 && freed.kept > 0,
+        freed.blocks > 0 && (freed.kept > 0 || !KEEPS),
         "{}: nothing freed or kept",
         set.name()
     );
-    if cfg!(feature = "zeroize") {
+    if cfg!(feature = "zeroize") && KEEPS {
         let [coms, ..] = freed.kept_dirty_sizes;
         assert_eq!(
             (freed.dirty, freed.kept_dirty, coms.0),
             (0, 1, com_kind),
+            "{}: {freed:?}",
+            set.name()
+        );
+    } else if cfg!(feature = "zeroize") {
+        assert_eq!(
+            (freed.dirty, freed.kept_dirty),
+            (0, 0),
             "{}: {freed:?}",
             set.name()
         );
@@ -649,15 +675,22 @@ fn faest_at<L: Level>(set: ParameterSet<L>) {
     let freed = watch(|| sig = Some(faest::sign(&set, &sk, b"wipe", &mut rng)));
     let sig = sig.expect("run").expect("a signature");
     assert!(
-        freed.blocks > 0 && freed.kept > 0,
+        freed.blocks > 0 && (freed.kept > 0 || !KEEPS),
         "{}: nothing freed or kept",
         set.name()
     );
-    if cfg!(feature = "zeroize") {
+    if cfg!(feature = "zeroize") && KEEPS {
         let [coms, ..] = freed.kept_dirty_sizes;
         assert_eq!(
             (freed.dirty, freed.kept_dirty, coms.0),
             (0, 1, com_kind),
+            "{}: {freed:?}",
+            set.name()
+        );
+    } else if cfg!(feature = "zeroize") {
+        assert_eq!(
+            (freed.dirty, freed.kept_dirty),
+            (0, 0),
             "{}: {freed:?}",
             set.name()
         );

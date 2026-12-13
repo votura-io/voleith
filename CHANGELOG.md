@@ -3,6 +3,33 @@
 All notable changes to this crate are listed here. The crate follows [semantic
 versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
+## [Unreleased]
+
+Milestone 0.4.2, in progress: less memory, and `no_std`.
+
+### Added
+
+- `Statement::public_len` and `Statement::stream_public`, with `PublicStream`: a statement can
+  pass its public encoding piece by piece, which `prove` and `verify` hash as it comes, rather
+  than write it into a vector. The default methods keep `write_public`, and proofs do not change.
+  The UOV statements of the tests stream their keys, and their peak heap is lower by the size of
+  the key, 321 kB at uov-Ip, 1.35 MB at uov-III and 3.23 MB at uov-V.
+- The feature `low-memory`: a proof frees its buffers when it is done with them rather than keeping
+  them for the next one, and the prover evaluates the constraints at one point per pass rather than
+  four, in more passes. Proofs do not change. On an AMD EPYC its peaks are 0.48 to 0.996 times those
+  of the default build (`tests/peak_heap.rs`).
+
+### Changed
+
+- **Breaking.** The crate is `no_std` and needs `alloc`, with the standard library behind the
+  default feature `std`. Without it, the instructions that voleith and quadric-uov use are those
+  that the target enables at compile time rather than detected at run time, no buffers are kept,
+  and `VOLEITH_TRACE` prints nothing. The feature `parallel` turns `std` on. `voleith::Error`
+  implements `core::error::Error`. The crate builds without `std` for `thumbv7em-none-eabihf`,
+  `riscv32imac-unknown-none-elf` and `x86_64-unknown-none`, whose code for x86-64 needs SSE2: the
+  AES and carry-less code of x86 is compiled where the target has SSE2, as for every x86-64 and
+  i686 target with an operating system.
+
 ## [0.3.3] - 2026-12-13
 
 FAEST-EM v3 signatures, the variant of FAEST v3 on the Even-Mansour construction, at its six

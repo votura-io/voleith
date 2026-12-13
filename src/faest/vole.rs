@@ -10,6 +10,7 @@
 //! $`\bar q_m = \bar v_m + \bar u_m \Delta`$. The rows of the witness positions are lifted by
 //! `W_crt`, so that $`Q[j] = V[j] + u[j] \Delta`$ with $`\Delta = W_{crt} \Delta'`$.
 
+use alloc::{vec, vec::Vec};
 use side_channel_toolkit::wipe::SecretVec;
 
 use super::{

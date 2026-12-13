@@ -5,6 +5,7 @@
 //! LeafHash and the oracles (`level::Level`'s hidden items). FAEST-EM's leaves commit with the PRG
 //! alone ([`Plain`], FAEST v3 Fig. 5.3), which the functions `*_with` take.
 
+use alloc::{vec, vec::Vec};
 use core::ops::Range;
 
 use crate::{

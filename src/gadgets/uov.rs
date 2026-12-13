@@ -16,6 +16,7 @@
 //! strength are uov-Ip at $`\lambda = 128`$, uov-III at $`192`$ and uov-V at $`256`$ (NIST levels
 //! 1, 3 and 5).
 
+use alloc::vec::Vec;
 use uov::PublicKey;
 
 use crate::{

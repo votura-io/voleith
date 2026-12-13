@@ -37,19 +37,20 @@
 //!
 //! and accepts iff the hash of the transcript is `chall3`.
 
+use alloc::{vec, vec::Vec};
 use rand_core::CryptoRng;
 use side_channel_toolkit::wipe::{Secret, SecretVec};
 
 use crate::{
     bavc,
     cs::{
-        Challenge, CheckPass, Eval, Kernel, L4, Lanes, ProverPass, Statement, VerifierEval,
-        VerifierPass, batch_inverse,
+        Challenge, CheckPass, Eval, Kernel, L4, Lanes, ProverPass, PublicStream, Statement,
+        VerifierEval, VerifierPass, batch_inverse,
     },
     field::{Field, Gf128, Products, WithProducts},
     keep::{Buf, Encoding},
     level::{Bytes, L128, Level, Wiped},
-    oracle::{Oracle, XofHasher},
+    oracle::{Oracle, Xof, XofHasher},
     par,
     profile::Profile,
     uhash::{B_BITS, VoleHash, ZkHashKey},
@@ -73,40 +74,52 @@ const fn vole_hash_bytes<L: Level>() -> usize {
     (L::LAMBDA + B_BITS) / 8
 }
 
-/// Phase timings on standard error when the environment variable `VOLEITH_TRACE` is set (a
-/// probe for the report, off by default, and then a check of one cached flag per phase). The
-/// clock is read only when the probe is on: on targets without one, such as
-/// wasm32-unknown-unknown, reading it panics.
+/// Phase timings on standard error when the environment variable `VOLEITH_TRACE` is set, with
+/// the feature `std` (a probe for the report, off by default, and then a check of one cached flag
+/// per phase). The clock is read only when the probe is on: on targets without one, such as
+/// wasm32-unknown-unknown, reading it panics. Without `std` it does nothing.
 pub(crate) struct Trace {
     /// The start of the proof or verification and of the current phase, when on.
+    #[cfg(feature = "std")]
     clock: Option<(std::time::Instant, std::time::Instant)>,
+    #[cfg(feature = "std")]
     what: &'static str,
 }
 
 impl Trace {
+    #[cfg_attr(not(feature = "std"), allow(unused_variables))]
     pub(crate) fn new(what: &'static str) -> Self {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let on = *ON.get_or_init(|| std::env::var_os("VOLEITH_TRACE").is_some());
-        Self {
-            clock: on.then(|| {
-                let now = std::time::Instant::now();
-                (now, now)
-            }),
-            what,
+        #[cfg(feature = "std")]
+        {
+            static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let on = *ON.get_or_init(|| std::env::var_os("VOLEITH_TRACE").is_some());
+            Self {
+                clock: on.then(|| {
+                    let now = std::time::Instant::now();
+                    (now, now)
+                }),
+                what,
+            }
         }
+        #[cfg(not(feature = "std"))]
+        Self {}
     }
 
+    #[cfg_attr(not(feature = "std"), allow(unused_variables, clippy::unused_self))]
     pub(crate) fn phase(&mut self, name: &str) {
+        #[cfg(feature = "std")]
         if let Some((_, last)) = &mut self.clock {
             let now = std::time::Instant::now();
-            eprintln!("[voleith {}] {name}: {:?}", self.what, now - *last);
+            std::eprintln!("[voleith {}] {name}: {:?}", self.what, now - *last);
             *last = now;
         }
     }
 
+    #[cfg_attr(not(feature = "std"), allow(clippy::unused_self))]
     pub(crate) fn done(&self) {
+        #[cfg(feature = "std")]
         if let Some((start, _)) = self.clock {
-            eprintln!("[voleith {}] total: {:?}", self.what, start.elapsed());
+            std::eprintln!("[voleith {}] total: {:?}", self.what, start.elapsed());
         }
     }
 }
@@ -159,7 +172,7 @@ impl core::fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl core::error::Error for Error {}
 
 /// The sizes of the proofs of a statement shape under a profile of the level `L`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -253,20 +266,35 @@ fn public_of<S: Statement>(statement: &S) -> Encoding {
 }
 
 /// `µ = H2^0(…)`, $`2\lambda`$ bits: the domain, the profile, the shape, the statement's public
-/// encoding `public` and the context, each with its length, so that the encoding is injective.
-fn hash_mu<L: Level>(shape: &Shape<L>, public: &[u8], ctx: &[u8]) -> L::Com {
-    let mut h = XofHasher::<L::Xof>::new(Oracle::H2_0);
-    for item in [
-        b"voleith-v1".as_slice(),
-        shape.profile.name().as_bytes(),
-        &(shape.witness_bits as u64).to_le_bytes(),
-        &(shape.degree as u64).to_le_bytes(),
-        public,
-        ctx,
-    ] {
-        h.update(&(item.len() as u64).to_le_bytes());
-        h.update(item);
+/// encoding and the context, each with its length, so that the encoding is injective. The encoding
+/// is hashed as the statement streams it, if it gives its length ([`Statement::public_len`]),
+/// else from the vector that [`Statement::write_public`] fills.
+fn hash_mu<L: Level, S: Statement>(shape: &Shape<L>, statement: &S, ctx: &[u8]) -> L::Com {
+    fn item<X: Xof>(h: &mut XofHasher<X>, bytes: &[u8]) {
+        h.update(&(bytes.len() as u64).to_le_bytes());
+        h.update(bytes);
     }
+    let mut h = XofHasher::<L::Xof>::new(Oracle::H2_0);
+    item(&mut h, b"voleith-v1");
+    item(&mut h, shape.profile.name().as_bytes());
+    item(&mut h, &(shape.witness_bits as u64).to_le_bytes());
+    item(&mut h, &(shape.degree as u64).to_le_bytes());
+    match statement.public_len() {
+        Some(len) => {
+            h.update(&(len as u64).to_le_bytes());
+            let mut streamed = 0;
+            statement.stream_public(&mut PublicStream::new(&mut |piece| {
+                streamed += piece.len();
+                h.update(piece);
+            }));
+            assert_eq!(
+                streamed, len,
+                "the statement streamed another number of bytes than its public_len"
+            );
+        }
+        None => item(&mut h, &public_of(statement)),
+    }
+    item(&mut h, ctx);
     let mut mu = L::Com::ZERO;
     h.finish().read(mu.as_bytes_mut());
     mu
@@ -469,8 +497,8 @@ impl<Lv: Level, S: Statement> WithProducts<Lv::Field> for PlainCheck<'_, Lv, S> 
 }
 
 /// The prover's hashes of the constraints at the points $`1, \dots, d`$ ([`ProverPass`]): four
-/// points per pass, the remainder one per pass. With the values of kernels dehomogenized where the
-/// statement runs kernels, else homogeneous only.
+/// points per pass, the remainder one per pass ([`fours`]). With the values of kernels
+/// dehomogenized where the statement runs kernels, else homogeneous only.
 struct ProverPasses<'a, Lv: Level, S: Statement> {
     statement: &'a S,
     prepared: &'a S::Prepared<Lv>,
@@ -562,7 +590,7 @@ impl<Lv: Level, S: Statement> ProverPasses<'_, Lv, S> {
         let (mut points, mut inverses) = self.points(p);
         let at = (points.as_slice(), inverses.as_slice());
         let mut z = SecretVec::from_vec(vec![<Lv::Field as Field>::ZERO; d]);
-        let full = d / 4;
+        let full = fours(d);
         let (fours, ones) = z.split_at_mut(4 * full);
         for (pass, out) in fours.chunks_mut(4).enumerate() {
             self.four::<P, FORMS>(p, at, pass, out);
@@ -572,6 +600,17 @@ impl<Lv: Level, S: Statement> ProverPasses<'_, Lv, S> {
         }
         wipe_points(&mut points, &mut inverses);
         z
+    }
+}
+
+/// The passes of four points among the $`d`$ points of the prover: as many as fit, each holding the
+/// values of four points at once, or none with the feature `low-memory`, whose passes take one
+/// point each, a quarter of the values, in more passes.
+const fn fours(d: usize) -> usize {
+    if cfg!(feature = "low-memory") {
+        0
+    } else {
+        d / 4
     }
 }
 
@@ -592,7 +631,7 @@ trait Passes<Lv: Level, S: Statement> {
 }
 
 /// The passes one after the other, on the calling thread: four points per pass, the remainder
-/// one per pass.
+/// one per pass ([`fours`]).
 #[cfg(not(feature = "parallel"))]
 struct InOrder;
 
@@ -638,7 +677,7 @@ impl<Lv: Level, S: Statement> TaskPasses<'_, Lv, S> {
         let (mut points, mut inverses) = passes.points(p);
         let at = (points.as_slice(), inverses.as_slice());
         let mut z = SecretVec::from_vec(vec![<Lv::Field as Field>::ZERO; d]);
-        let full = d / 4;
+        let full = fours(d);
         let (fours, ones) = z.split_at_mut(4 * full);
         crate::par::join(
             crate::par::Data::secret::<Lv>(),
@@ -862,7 +901,6 @@ fn prove_body<L: Level, S: Statement, T: Passes<L, S>>(
     let mut trace = Trace::new("prove");
     let lhat = shape.lhat_bytes();
     let mut proof = vec![0u8; shape.proof_bytes()];
-    let public = public_of(statement);
 
     // 1. µ, the root seed and the IV, and 2. the VOLE commitment, as a task beside the plain
     // evaluation, which refuses a witness that violates a constraint. It also finds whether the
@@ -871,7 +909,7 @@ fn prove_body<L: Level, S: Statement, T: Passes<L, S>>(
     // first, and a witness that violates a constraint commits nothing.
     let mut committed = None;
     let mut commit = || {
-        let mu = hash_mu(shape, &public, ctx);
+        let mu = hash_mu(shape, statement, ctx);
         let mut h3 = XofHasher::<L::Xof>::new(Oracle::H3);
         h3.update(witness);
         h3.update(mu.as_bytes());
@@ -1186,7 +1224,7 @@ fn verify_body<L: Level, S: Statement>(
     if !profile.challenge_is_ground(chall3) {
         return Err(Error::ChallengeNotGround);
     }
-    let mu = hash_mu(&shape, &public_of(statement), ctx);
+    let mu = hash_mu(&shape, statement, ctx);
     let iv = {
         let mut h4 = XofHasher::<L::Xof>::new(Oracle::H4);
         h4.update(parts.iv_pre);

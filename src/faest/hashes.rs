@@ -84,6 +84,7 @@ pub(crate) fn h5_many<L: Level>(iv: &Iv, es: &[u32], labels: &[&[u8]], out: &mut
 mod tests {
     use super::*;
     use crate::level::{L128, L192, L256};
+    use alloc::{vec, vec::Vec};
 
     fn many_is_one<L: Level>() {
         let iv = [9u8; 16];

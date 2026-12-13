@@ -27,6 +27,7 @@ use crate::{
     cs::{Eval, Kernel, Lanes, Val, Vals},
     field::Field,
 };
+use alloc::vec::Vec;
 
 /// The number of rounds of Keccak-f\[1600\].
 pub const ROUNDS: usize = 24;
@@ -547,6 +548,7 @@ pub fn shake256_input<E: Eval>(e: &E, input: &[Byte]) -> Vals<E::L> {
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec;
     use rand::{RngExt, SeedableRng, rngs::StdRng};
     use shake::{
         Shake256,

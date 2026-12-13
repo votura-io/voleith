@@ -7,6 +7,7 @@
 //! bits of $`\Delta`$. The last `w_grind` bits of the challenge `chall3` must be zero, which the
 //! prover reaches by grinding a counter.
 
+use alloc::vec::Vec;
 use core::marker::PhantomData;
 
 use crate::level::Level;
@@ -394,6 +395,7 @@ impl<L: Level> Profile<L> {
 mod tests {
     use super::*;
     use crate::level::L128;
+    use alloc::vec;
 
     #[test]
     fn the_instances_cover_delta_and_the_leaves() {

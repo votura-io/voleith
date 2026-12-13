@@ -319,6 +319,20 @@ jobs:
       - run: cargo check --locked --lib --target wasm32-unknown-unknown
       - run: cargo check --locked --lib --target wasm32-unknown-unknown --no-default-features
 
+  # The library without the standard library, for processors without an operating system: built
+  # for a Cortex-M4, checked for a 32-bit RISC-V core and for x86-64 without SSE.
+  no-std:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          targets: thumbv7em-none-eabihf, riscv32imac-unknown-none-elf, x86_64-unknown-none
+      - run: cargo build --locked --lib --no-default-features --target thumbv7em-none-eabihf
+      - run: cargo check --locked --lib --no-default-features --features low-memory --target riscv32imac-unknown-none-elf
+      - run: cargo check --locked --lib --no-default-features --target x86_64-unknown-none
+
   docs:
     runs-on: ubuntu-latest
     env:

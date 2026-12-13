@@ -496,6 +496,7 @@ fn encryption<E: Eval>(
 mod tests {
     use super::*;
     use crate::gadgets::aes;
+    use alloc::{vec, vec::Vec};
 
     #[test]
     fn the_layouts_have_faest_em_parameters() {

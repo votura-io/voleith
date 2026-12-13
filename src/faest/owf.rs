@@ -7,6 +7,7 @@ use crate::{
     gadgets::{aes, em},
     level::Level,
 };
+use alloc::vec::Vec;
 
 /// The constraints of FAEST v3's proof, in its order: each witness bit is a bit,
 /// $`w_0 w_1 = 0`$ (the key space less one bit), then the constraints of the one-way function's

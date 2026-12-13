@@ -128,7 +128,8 @@ M4 take 2.2 to 3.1 and 3.8 to 6.7 times as long to prove.
 
 With the feature `parallel` and 4 threads, `prove` proves the first two in 2.59 / 1.29 ms and
 3.11 / 1.76 ms on the desktop in use, whose runs vary by about 10 %. A proof keeps its large
-buffers for the next one, a few MB, which `voleith::release_buffers()` frees.
+buffers for the next one, a few MB, which `voleith::release_buffers()` frees, unless the feature
+`low-memory` is on.
 
 At degree 16 the SHAKE256 gadget commits 4 intermediate states of the permutation, at degree 2
 all 23 of them, so degree 16 gives proofs about 3.8 times smaller. Results on an AMD EPYC server,
@@ -138,12 +139,17 @@ the building blocks and the method are in [docs/performance.md](docs/performance
 
 | feature | default | what it does |
 |---|---|---|
+| `std` | on | The standard library: detects the instructions that voleith and quadric-uov use at run time, keeps a proof's buffers for the next one, and prints the phases of a proof when `VOLEITH_TRACE` is set. |
 | `zeroize` | on | Wipes the secrets of a proof when they are dropped, and the stack after a proof. |
+| `low-memory` | off | Frees a proof's buffers when it is done with them rather than keeping them, and evaluates the constraints at one point per pass rather than four, in more passes. The proofs are the same. |
 | `constant-time` | off | Sets Arm's DIT (data-independent timing) around a proof, and turns on the timing measures of quadric-uov that cost time. voleith's own constant-time code needs no feature. |
 | `ctgrind` | off | Valgrind's client requests, for the constant-time test `tests/ctgrind.rs`. |
 | `parallel` | off | Proves and verifies on rayon's threads while the calling thread waits: the VOLE commitment, the VOLE check, the transposition and the prover's passes over the constraints run as tasks, beside the statement's own work. Each task wipes the stack it used, and with `constant-time` the threads keep DIT set. The proofs are the same. |
 
-`zeroize` and `constant-time` are passed on to quadric-uov.
+`std`, `zeroize` and `constant-time` are passed on to quadric-uov. Without `std` the crate is
+`no_std` and needs `alloc`: it uses the instructions that the target enables at compile time, for
+example with `-C target-feature=+aes,+pclmulqdq`, and keeps no buffers. It builds for targets
+without an operating system, such as `thumbv7em-none-eabihf` and `riscv32imac-unknown-none-elf`.
 
 ## Platforms
 
@@ -154,8 +160,8 @@ the building blocks and the method are in [docs/performance.md](docs/performance
 | AES-128 | AES-NI, and VAES for the leaves | `AESE` and `AESMC` | the `aes` crate |
 | AES-192 and AES-256 | AES-NI | `AESE` and `AESMC` | the `aes` crate |
 
-The instructions are detected at run time, unless the target guarantees them, as Apple's targets
-do. `voleith::backends()` names the code in use, and `--cfg voleith_portable`
+With the feature `std` the instructions are detected at run time, unless the target guarantees
+them, as Apple's targets do. `voleith::backends()` names the code in use, and `--cfg voleith_portable`
 selects the portable code everywhere. With the same randomness, every backend gives the same
 proof. voleith runs on the calling thread, or with the feature `parallel` on rayon's threads.
 

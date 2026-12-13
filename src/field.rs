@@ -51,10 +51,10 @@ pub(crate) enum Backend {
     #[cfg(target_arch = "aarch64")]
     Pmull(arm::Token),
     /// PCLMULQDQ of x86-64.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     Pclmul(x86::Token),
     /// PCLMULQDQ, and VPCLMULQDQ with AVX2 for four products at once.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     Vpclmul(x86::Token, x86::WideToken),
     /// The portable carry-less multiplication.
     Portable,
@@ -69,7 +69,7 @@ impl Backend {
         if let Some(t) = arm::token() {
             return Self::Pmull(t);
         }
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
         if let Some(t) = x86::token() {
             return match x86::wide_token() {
                 Some(w) => Self::Vpclmul(t, w),
@@ -83,9 +83,9 @@ impl Backend {
         match self {
             #[cfg(target_arch = "aarch64")]
             Self::Pmull(_) => "pmull",
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
             Self::Pclmul(_) => "pclmulqdq",
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
             Self::Vpclmul(..) => "vpclmulqdq",
             Self::Portable => "portable",
         }
@@ -564,7 +564,10 @@ trait Clmul {
     /// $`\mathrm{GF}(2^{64})`$ and the single product of x86-64, so unused on the targets whose
     /// only implementation is the portable one.
     #[cfg_attr(
-        not(any(target_arch = "x86_64", target_arch = "aarch64")),
+        not(any(
+            all(target_arch = "x86_64", target_feature = "sse2"),
+            target_arch = "aarch64"
+        )),
         allow(dead_code)
     )]
     fn clmul64(a: u64, b: u64) -> u128;
@@ -623,7 +626,7 @@ fn mul_k<C: Clmul>(a: u128, b: u128) -> u128 {
 /// this way than with its operands kept in vector registers as in the kernels ([`mul_k`]): the
 /// plain check of a statement of degree 16 on an AMD EPYC (Zen 3), 1.17 against 1.24 ms, nine
 /// alternated runs, and only a chain of dependent products gained.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[inline(always)]
 fn mul_halves_k<C: Clmul>(a: u128, b: u128) -> u128 {
     let (a0, a1) = (a as u64, (a >> 64) as u64);
@@ -818,7 +821,7 @@ fn mul(a: u128, b: u128) -> u128 {
     if let Some(t) = arm::token() {
         return arm::mul(t, a, b);
     }
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     if let Some(t) = x86::token() {
         return x86::mul(t, a, b);
     }
@@ -856,9 +859,9 @@ pub fn mul4_batched(a: &[Gf128; 4], b: &[Gf128; 4]) -> [Gf128; 4] {
     let p = match Backend::detect() {
         #[cfg(target_arch = "aarch64")]
         Backend::Pmull(t) => arm::mul4(t, &a, &b),
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
         Backend::Pclmul(t) => x86::mul4(t, &a, &b),
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
         Backend::Vpclmul(t, w) => x86::mul4_wide(t, w, &a, &b),
         Backend::Portable => mul4_k::<Portable>(&a, &b),
     };
@@ -998,23 +1001,29 @@ large_products!(
     |a: Gf256, b: Gf256| a.mul_portable(b),
     PmullProducts => |p: PmullProducts, a: Gf256, b: Gf256| Gf256(arm::mul256(p.0, &a.0, &b.0)),
 );
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 large_products!(
     Gf192,
     |a: Gf192, b: Gf192| a.mul_portable(b),
     PclmulProducts => |p: PclmulProducts, a: Gf192, b: Gf192| Gf192(x86::mul192(p.0, &a.0, &b.0)),
     VpclmulProducts => |p: VpclmulProducts, a: Gf192, b: Gf192| Gf192(x86::mul192(p.0, &a.0, &b.0)),
 );
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 large_products!(
     Gf256,
     |a: Gf256, b: Gf256| a.mul_portable(b),
     PclmulProducts => |p: PclmulProducts, a: Gf256, b: Gf256| Gf256(x86::mul256(p.0, &a.0, &b.0)),
     VpclmulProducts => |p: VpclmulProducts, a: Gf256, b: Gf256| Gf256(x86::mul256(p.0, &a.0, &b.0)),
 );
-#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+#[cfg(not(any(
+    target_arch = "aarch64",
+    all(target_arch = "x86_64", target_feature = "sse2")
+)))]
 large_products!(Gf192, |a: Gf192, b: Gf192| a.mul_portable(b));
-#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+#[cfg(not(any(
+    target_arch = "aarch64",
+    all(target_arch = "x86_64", target_feature = "sse2")
+)))]
 large_products!(Gf256, |a: Gf256, b: Gf256| a.mul_portable(b));
 
 /// [`WithProducts::run`] for a larger field with the backend of this processor, chosen once.
@@ -1027,9 +1036,9 @@ macro_rules! large_with_products {
                 match Backend::detect() {
                     #[cfg(target_arch = "aarch64")]
                     Backend::Pmull(t) => w.run(PmullProducts(t)),
-                    #[cfg(target_arch = "x86_64")]
+                    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
                     Backend::Pclmul(t) => w.run(PclmulProducts(t)),
-                    #[cfg(target_arch = "x86_64")]
+                    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
                     Backend::Vpclmul(t, wide) => w.run(VpclmulProducts(t, wide)),
                     Backend::Portable => w.run(PortableProducts),
                 }
@@ -1125,11 +1134,11 @@ impl Products for PmullProducts {
 }
 
 /// PCLMULQDQ of x86-64.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[derive(Clone, Copy)]
 pub(crate) struct PclmulProducts(x86::Token);
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 impl Products for PclmulProducts {
     #[inline(always)]
     fn run_kernel<E: Eval, K: Kernel<E::L>>(self, k: K, e: &mut E) -> K::Output {
@@ -1156,11 +1165,11 @@ impl Products for PclmulProducts {
 }
 
 /// PCLMULQDQ, and VPCLMULQDQ with AVX2 for four products at once.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[derive(Clone, Copy)]
 pub(crate) struct VpclmulProducts(x86::Token, x86::WideToken);
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 impl Products for VpclmulProducts {
     #[inline(always)]
     fn run_kernel<E: Eval, K: Kernel<E::L>>(self, k: K, e: &mut E) -> K::Output {
@@ -1207,9 +1216,9 @@ pub(crate) fn with_products<W: WithProducts>(w: W) -> W::Output {
     match Backend::detect() {
         #[cfg(target_arch = "aarch64")]
         Backend::Pmull(t) => w.run(PmullProducts(t)),
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
         Backend::Pclmul(t) => w.run(PclmulProducts(t)),
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
         Backend::Vpclmul(t, wide) => w.run(VpclmulProducts(t, wide)),
         Backend::Portable => w.run(PortableProducts),
     }
@@ -1228,7 +1237,7 @@ pub fn zk_absorb(h: [Gf128; 2], xs: &[Gf128], pows: [&[Gf128]; 2]) -> [Gf128; 2]
     match Backend::detect() {
         #[cfg(target_arch = "aarch64")]
         Backend::Pmull(t) => arm::zk_absorb(t, h, xs, pows),
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
         Backend::Pclmul(t) | Backend::Vpclmul(t, _) => x86::zk_absorb(t, h, xs, pows),
         Backend::Portable => zk_absorb_k::<Portable>(h, xs, pows),
     }
@@ -1243,9 +1252,9 @@ pub(crate) fn vole_hash(p: &VolePowers, x0: &[u8]) -> (Gf128, Gf64) {
     let (h0, h1) = match Backend::detect() {
         #[cfg(target_arch = "aarch64")]
         Backend::Pmull(k) => arm::vole_hash(k, p, x0),
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
         Backend::Pclmul(k) => x86::vole_hash(k, p, x0),
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
         Backend::Vpclmul(k, w) => x86::vole_hash_wide(k, w, p, x0),
         Backend::Portable => vole_hash_k::<Portable>(p, x0),
     };
@@ -1261,7 +1270,7 @@ pub(crate) fn leaf_hash(u: &[u128; 3], x: &[u8; 64]) -> [u8; 48] {
     match Backend::detect() {
         #[cfg(target_arch = "aarch64")]
         Backend::Pmull(t) => arm::leaf_hash(t, u, x),
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
         Backend::Pclmul(t) | Backend::Vpclmul(t, _) => x86::leaf_hash(t, u, x),
         Backend::Portable => leaf_hash_k::<Portable>(u, x),
     }
@@ -1276,7 +1285,7 @@ pub(crate) fn leaf_hashes(u: &[u128; 3], x0s: &[[u8; 16]], coms: &mut [[u8; 48]]
     match Backend::detect() {
         #[cfg(target_arch = "aarch64")]
         Backend::Pmull(t) => arm::leaf_hashes(t, u, x0s, coms),
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
         Backend::Pclmul(t) | Backend::Vpclmul(t, _) => x86::leaf_hashes(t, u, x0s, coms),
         Backend::Portable => leaf_hashes_k::<Portable>(u, x0s, coms),
     }
@@ -1303,9 +1312,8 @@ mod arm {
     /// A [`Token`] if the processor has PMULL and voleith may use it (std caches the detection).
     #[inline(always)]
     pub(super) fn token() -> Option<Token> {
-        (!cfg!(voleith_portable)
-            && (cfg!(target_feature = "aes") || std::arch::is_aarch64_feature_detected!("aes")))
-        .then_some(Token(()))
+        (!cfg!(voleith_portable) && (cfg!(target_feature = "aes") || has_aarch64_feature!("aes")))
+            .then_some(Token(()))
     }
 
     /// PMULL, in vector registers.
@@ -1506,7 +1514,7 @@ mod arm {
 /// vector registers, a single product moves their halves through the general registers
 /// ([`super::mul_halves_k`]), and four at once run on VPCLMULQDQ and AVX2 where the processor has
 /// them.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[allow(unsafe_code)]
 mod x86 {
     use core::arch::x86_64::{
@@ -1533,8 +1541,7 @@ mod x86 {
     #[inline(always)]
     pub(super) fn token() -> Option<Token> {
         (!cfg!(voleith_portable)
-            && (cfg!(target_feature = "pclmulqdq")
-                || std::arch::is_x86_feature_detected!("pclmulqdq")))
+            && (cfg!(target_feature = "pclmulqdq") || has_x86_feature!("pclmulqdq")))
         .then_some(Token(()))
     }
 
@@ -1542,8 +1549,7 @@ mod x86 {
     #[inline(always)]
     pub(super) fn wide_token() -> Option<WideToken> {
         (cfg!(all(target_feature = "vpclmulqdq", target_feature = "avx2"))
-            || (std::arch::is_x86_feature_detected!("vpclmulqdq")
-                && std::arch::is_x86_feature_detected!("avx2")))
+            || (has_x86_feature!("vpclmulqdq") && has_x86_feature!("avx2")))
         .then_some(WideToken(()))
     }
 
@@ -1989,7 +1995,7 @@ impl Mul for Gf64 {
         if let Some(t) = arm::token() {
             return Self(arm::gf64_mul(t, a, b));
         }
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
         if let Some(t) = x86::token() {
             return Self(x86::gf64_mul(t, a, b));
         }
@@ -2032,6 +2038,7 @@ static EMBED: [Gf128; 256] = {
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec::Vec;
     use rand::{RngExt, SeedableRng, rngs::StdRng};
 
     use super::*;
@@ -2097,7 +2104,7 @@ mod tests {
                 assert_eq!(expected[i], a[i].mul_const(b[i]).0);
             }
             assert_eq!(mul4(&a, &b).map(|x| x.0), expected, "{backend:?}");
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
             if let Some(t) = x86::token() {
                 assert_eq!(x86::mul4(t, &ua, &ub), expected);
                 if let Some(w) = x86::wide_token() {
@@ -2182,7 +2189,7 @@ mod tests {
             assert_eq!(vole_hash(&powers, x0), (h0, h1), "length {len}");
             assert_eq!(vole_hash_k::<Portable>(&powers, x0), (h0.0, h1.0));
             // both kernels of x86-64 where the processor has them, whichever the dispatch takes
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
             if let Some(k) = x86::token() {
                 assert_eq!(x86::vole_hash(k, &powers, x0), (h0.0, h1.0), "length {len}");
                 if let Some(w) = x86::wide_token() {

@@ -153,7 +153,7 @@ fn mul192(a: &[u64; 3], b: &[u64; 3]) -> [u64; 3] {
     if let Some(t) = super::arm::token() {
         return super::arm::mul192(t, a, b);
     }
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     if let Some(t) = super::x86::token() {
         return super::x86::mul192(t, a, b);
     }
@@ -168,7 +168,7 @@ fn mul256(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
     if let Some(t) = super::arm::token() {
         return super::arm::mul256(t, a, b);
     }
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     if let Some(t) = super::x86::token() {
         return super::x86::mul256(t, a, b);
     }
@@ -682,13 +682,16 @@ pub(crate) fn leaf_hash192(uhash: &[u8; 72], x: &[u8; 96]) -> [u8; 72] {
         } else {
             leaf_hash192_k::<Portable>(&u, &x0, &x1)
         }
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
         if let Some(t) = super::x86::token() {
             super::x86::leaf_hash192(t, &u, &x0, &x1)
         } else {
             leaf_hash192_k::<Portable>(&u, &x0, &x1)
         }
-        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+        #[cfg(not(any(
+            target_arch = "aarch64",
+            all(target_arch = "x86_64", target_feature = "sse2")
+        )))]
         leaf_hash192_k::<Portable>(&u, &x0, &x1)
     };
     let mut out = [0u8; 72];
@@ -708,13 +711,16 @@ pub(crate) fn leaf_hash256(uhash: &[u8; 96], x: &[u8; 128]) -> [u8; 96] {
         } else {
             leaf_hash256_k::<Portable>(&u, &x0, &x1)
         }
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
         if let Some(t) = super::x86::token() {
             super::x86::leaf_hash256(t, &u, &x0, &x1)
         } else {
             leaf_hash256_k::<Portable>(&u, &x0, &x1)
         }
-        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+        #[cfg(not(any(
+            target_arch = "aarch64",
+            all(target_arch = "x86_64", target_feature = "sse2")
+        )))]
         leaf_hash256_k::<Portable>(&u, &x0, &x1)
     };
     let mut out = [0u8; 96];

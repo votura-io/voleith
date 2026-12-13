@@ -105,7 +105,7 @@ pub(crate) fn hash_many<const R: usize, const N: usize>(
 ) {
     assert!(N <= R && out.len() == msgs.len());
     assert!(msgs.iter().all(|m| m.len() == msgs[0].len()));
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     if let Some(t) = x86::token() {
         for (m, o) in msgs.chunks(4).zip(out.chunks_mut(4)) {
             hash_lanes::<_, R, N>(&mut x86::Lanes4::new(t), m, sep, o);
@@ -133,7 +133,7 @@ pub(crate) fn hash_many<const R: usize, const N: usize>(
 /// The permutation of several states at once on this processor: `"avx2"`, `"sha3"` or
 /// `"keccak"` (`oracle::backend`).
 pub(crate) fn backend() -> &'static str {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     if x86::token().is_some() {
         return "avx2";
     }
@@ -152,7 +152,7 @@ pub(crate) fn backend() -> &'static str {
 /// processor has it, else one state at a time.
 #[inline]
 pub(crate) fn f1600_x4(s: &mut [[u64; 4]; 25]) {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     if let Some(t) = x86::token() {
         return x86::f1600_x4(t, s);
     }
@@ -235,7 +235,7 @@ pub(crate) fn grind<const R: usize, const N: usize, T>(
     pre[(at + 5) / 8] ^= u64::from(DOMAIN) << (8 * ((at + 5) % 8));
     pre[R / 8 - 1] ^= 0x80u64 << 56;
     let g = Grind { pre, at, accept };
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     if let Some(t) = x86::token() {
         return g.run(&mut x86::Lanes4::new(t));
     }
@@ -346,7 +346,7 @@ impl<B: Backend> Drop for Par<B> {
 }
 
 /// Four states in the registers of AVX2, where the processor has it.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[allow(unsafe_code)]
 pub(crate) mod x86 {
     use core::arch::x86_64::{
@@ -364,9 +364,8 @@ pub(crate) mod x86 {
     /// A [`Token`] if the processor has AVX2 and voleith may use it (std caches the detection).
     #[inline(always)]
     pub(crate) fn token() -> Option<Token> {
-        (!cfg!(voleith_portable)
-            && (cfg!(target_feature = "avx2") || std::arch::is_x86_feature_detected!("avx2")))
-        .then_some(Token(()))
+        (!cfg!(voleith_portable) && (cfg!(target_feature = "avx2") || has_x86_feature!("avx2")))
+            .then_some(Token(()))
     }
 
     /// Four states, word `j` of state `k` in `s[j][k]`, as a vector holds them.
@@ -558,6 +557,7 @@ pub(crate) mod x86 {
 
 #[cfg(test)]
 mod tests {
+    use alloc::{vec, vec::Vec};
     use rand::{RngExt, SeedableRng, rngs::StdRng};
     use shake::{
         Shake128, Shake256,
@@ -643,7 +643,7 @@ mod tests {
     }
 
     /// The four states of AVX2 against keccak's permutation.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     #[test]
     fn the_four_states_permute_as_one() {
         let Some(t) = x86::token() else { return };

@@ -29,6 +29,7 @@
 //! Embedded $`\mathrm{GF}(2^8)`$ values (the field of UOV) are linear in their bits, so they are
 //! [`Val`]s of degree 1 ([`Eval::byte`]).
 
+use alloc::{vec, vec::Vec};
 use side_channel_toolkit::{ct::Mask, wipe::SecretVec};
 
 use crate::{
@@ -534,6 +535,24 @@ pub fn fold_failure(failed: Mask, leading: usize, value: u128) -> (Mask, usize) 
     (failed, leading + (!failed).select(1usize, 0))
 }
 
+/// Where a statement passes its public encoding piece by piece ([`Statement::stream_public`]).
+pub struct PublicStream<'a> {
+    write: &'a mut dyn FnMut(&[u8]),
+}
+
+impl<'a> PublicStream<'a> {
+    /// A stream that hands each piece to `write`: for a statement's tests, which can compare what
+    /// it streams with what it writes.
+    pub fn new(write: &'a mut dyn FnMut(&[u8])) -> Self {
+        Self { write }
+    }
+
+    /// Passes the next bytes of the encoding.
+    pub fn write(&mut self, bytes: &[u8]) {
+        (self.write)(bytes);
+    }
+}
+
 /// A statement: a constraint system over a committed witness of `witness_bits` bits, with
 /// constraints of degree at most `degree`.
 ///
@@ -559,6 +578,26 @@ pub trait Statement: Sync {
     /// The encoding of the relation and its public inputs, hashed into $`\mu`$, so that a proof
     /// is bound to its statement. It must determine the constraints.
     fn write_public(&self, out: &mut Vec<u8>);
+
+    /// The length in bytes of the encoding of [`write_public`](Self::write_public), for a
+    /// statement that passes it piece by piece ([`stream_public`](Self::stream_public)) rather
+    /// than whole: public inputs too large to hold a second time, such as a UOV public key, are
+    /// then hashed as they come. `None`, the default, has [`prove`](crate::prove) and
+    /// [`verify`](crate::verify) take the encoding from `write_public`.
+    fn public_len(&self) -> Option<usize> {
+        None
+    }
+
+    /// Passes the encoding of [`write_public`](Self::write_public) to `out` piece by piece, the
+    /// same bytes in the same order, for a statement whose [`public_len`](Self::public_len) gives
+    /// their number: [`prove`](crate::prove) and [`verify`](crate::verify) hash the length first,
+    /// then the pieces, and panic if their sum differs from it. The default writes the encoding
+    /// with `write_public` and passes it whole.
+    fn stream_public(&self, out: &mut PublicStream<'_>) {
+        let mut encoding = Vec::new();
+        self.write_public(&mut encoding);
+        out.write(&encoding);
+    }
 
     /// What the constraints need from `chall2`, which the prover receives after it has committed
     /// to the witness. It must depend on the statement and `chall2` alone: the prover and the

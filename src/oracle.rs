@@ -122,6 +122,7 @@ impl<R: XofReader> Reader<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec::Vec;
 
     fn hex(s: &str) -> Vec<u8> {
         (0..s.len() / 2)
