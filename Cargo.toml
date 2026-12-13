@@ -107,6 +107,11 @@ harness = false
 name = "ctgrind"
 harness = false
 
+# One thread and no harness, so that only the call measured allocates.
+[[test]]
+name = "peak_heap"
+harness = false
+
 # The kernels on secrets for side-channel-toolkit's assembly checker `ct-asmcheck` (see the file).
 [[example]]
 name = "asmcheck_probes"

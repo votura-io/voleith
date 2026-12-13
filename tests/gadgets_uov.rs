@@ -1,0 +1,239 @@
+//! The UOV gadgets at every level: the UOV equation on a signature of `uov`, and the UOV
+//! verification circuit `P(s) = SHAKE256(msg ‖ salt)` over one shared witness, with the parameter
+//! set of each level (uov-Ip at λ = 128, uov-III at 192, uov-V at 256).
+//!
+//! Each statement is checked by the plain evaluation, proved and verified under both profiles, and
+//! a false instance proved by a prover that skips its checks is rejected. One crate per gadget, so
+//! that the gadgets' tests compile in parallel (`tests/gadgets_*.rs`).
+
+use rand::{RngExt, SeedableRng, rngs::StdRng};
+use uov::{Params, PublicKey, keygen, target};
+use voleith::{
+    Challenge, Error, Eval, Field, Gf128, L128, Level, Profile, Statement,
+    cs::CheckEval,
+    gadgets::{
+        keccak::{
+            Byte, Layout, constrain_permutation, shake256_block, shake256_input, write_state,
+        },
+        uov::{combine, constrain, embed_bits},
+    },
+    level::{L192, L256},
+    proof::prove_unchecked,
+    prove, verify,
+};
+
+/// Knowledge of `s` with `P(s) = t` for a public target `t`.
+struct UovPreimage<'a> {
+    pk: &'a PublicKey,
+    t: Vec<u8>,
+}
+
+impl Statement for UovPreimage<'_> {
+    type Prepared<L: Level> = (Vec<L::Field>, Vec<L::Field>);
+
+    fn witness_bits(&self) -> usize {
+        8 * self.pk.params().n()
+    }
+
+    fn degree(&self) -> usize {
+        2
+    }
+
+    fn write_public(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(b"test/uov-preimage");
+        out.extend_from_slice(&self.pk.to_bytes());
+        out.extend_from_slice(&self.t);
+    }
+
+    fn prepare<L: Level>(&self, chall2: &Challenge<L>) -> Self::Prepared<L> {
+        let gamma = chall2.coefficients(b"test/uov", self.pk.params().m());
+        let combined = combine(self.pk, &gamma);
+        (gamma, combined)
+    }
+
+    fn constraints<L: Level, E: Eval<F = L::Field>>(
+        &self,
+        (gamma, combined): &Self::Prepared<L>,
+        e: &mut E,
+    ) {
+        let mut target = e.take_vals(self.t.len());
+        target.extend(self.t.iter().map(|&b| e.constant(L::Field::embed(b))));
+        constrain(e, self.pk.params().n(), combined, 0, gamma, &target);
+        e.give_vals(target);
+    }
+}
+
+/// A key over GF(16), uov-Is, is refused: the gadget's embedding is that of GF(256).
+#[test]
+#[should_panic(expected = "not uov-Is over GF(16)")]
+fn the_uov_gadget_refuses_a_key_over_gf16() {
+    let mut rng = StdRng::seed_from_u64(0x756f_7649);
+    let pair = keygen(&Params::IS, &mut rng);
+    let gamma = vec![Gf128::ONE; Params::IS.m()];
+    combine(&pair.public.expand(), &gamma);
+}
+
+fn uov_equation_on_a_signature_at<L: Level>(params: &Params) {
+    let mut rng = StdRng::seed_from_u64(0x756f_7631);
+    let pair = keygen(params, &mut rng);
+    let pk = pair.public.expand();
+    let msg = [9u8; 32];
+    let sig = pair.secret.sign(&msg, &mut rng).unwrap();
+    let t = target(params, &msg, sig.salt());
+    let st = UovPreimage {
+        pk: &pk,
+        t: t.clone(),
+    };
+    let w = sig.s().to_vec();
+    for profile in Profile::<L>::ALL {
+        let proof = prove(&profile, &st, &w, b"", &mut rng).unwrap();
+        assert_eq!(
+            verify(&profile, &st, b"", &proof),
+            Ok(()),
+            "{} {}",
+            params.name(),
+            profile.name()
+        );
+    }
+    // another target: refused, and a forged proof is rejected
+    let mut t2 = t;
+    t2[0] ^= 1;
+    let st2 = UovPreimage { pk: &pk, t: t2 };
+    assert!(prove(&Profile::<L>::FAST, &st2, &w, b"", &mut rng).is_err());
+    let forged = prove_unchecked(&Profile::<L>::FAST, &st2, &w, b"", &mut rng).unwrap();
+    assert_eq!(
+        verify(&Profile::<L>::FAST, &st2, b"", &forged),
+        Err(Error::Rejected)
+    );
+}
+
+#[test]
+fn uov_equation_on_a_signature() {
+    uov_equation_on_a_signature_at::<L128>(&Params::IP);
+    uov_equation_on_a_signature_at::<L192>(&Params::III);
+    uov_equation_on_a_signature_at::<L256>(&Params::V);
+}
+
+/// The UOV verification circuit: knowledge of `(msg, salt, s)` with `P(s) = SHAKE256(msg ‖
+/// salt)[..m]`, `msg` of 32 bytes. The target is internal to the proof.
+struct UovVerification<'a> {
+    pk: &'a PublicKey,
+    layout: Layout,
+}
+
+impl UovVerification<'_> {
+    const MSG: usize = 0;
+    const SALT: usize = 8 * 32;
+    const S: usize = 8 * 48;
+    fn states(&self) -> usize {
+        Self::S + 8 * self.pk.params().n()
+    }
+}
+
+impl Statement for UovVerification<'_> {
+    type Prepared<L: Level> = (Vec<L::Field>, Vec<L::Field>);
+
+    fn witness_bits(&self) -> usize {
+        self.states() + self.layout.committed_bits()
+    }
+
+    fn degree(&self) -> usize {
+        self.layout.degree()
+    }
+
+    fn write_public(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(b"test/uov-verification");
+        out.push(self.layout.degree() as u8);
+        out.extend_from_slice(&self.pk.to_bytes());
+    }
+
+    fn prepare<L: Level>(&self, chall2: &Challenge<L>) -> Self::Prepared<L> {
+        let gamma = chall2.coefficients(b"test/uov", self.pk.params().m());
+        let combined = combine(self.pk, &gamma);
+        (gamma, combined)
+    }
+
+    fn constraints<L: Level, E: Eval<F = L::Field>>(
+        &self,
+        (gamma, combined): &Self::Prepared<L>,
+        e: &mut E,
+    ) {
+        let m = self.pk.params().m();
+        let mut input: Vec<Byte> = (0..32).map(|i| Byte::Witness(Self::MSG + 8 * i)).collect();
+        input.extend((0..16).map(|i| Byte::Witness(Self::SALT + 8 * i)));
+        let state = shake256_input(e, &input);
+        let out = constrain_permutation(e, &self.layout, state, self.states(), 8 * m);
+        let mut target = e.take_vals(m);
+        target.extend(
+            out.as_chunks::<8>()
+                .0
+                .iter()
+                .map(|bits| embed_bits(e, bits)),
+        );
+        e.give_vals(out);
+        constrain(e, self.pk.params().n(), combined, Self::S, gamma, &target);
+        e.give_vals(target);
+    }
+}
+
+fn uov_verification_circuit_over_one_witness_at<L: Level>(params: &Params) {
+    let mut rng = StdRng::seed_from_u64(0x756f_7632);
+    let pair = keygen(params, &mut rng);
+    let pk = pair.public.expand();
+    let msg: [u8; 32] = rng.random();
+    let sig = pair.secret.sign(&msg, &mut rng).unwrap();
+    let n = params.n();
+    for layout in [Layout::DEGREE_2, Layout::DEGREE_16] {
+        let st = UovVerification { pk: &pk, layout };
+        let mut w = vec![0u8; st.witness_bits() / 8];
+        w[..32].copy_from_slice(&msg);
+        w[32..48].copy_from_slice(sig.salt());
+        w[48..48 + n].copy_from_slice(sig.s());
+        let mut input = msg.to_vec();
+        input.extend_from_slice(sig.salt());
+        let (committed, _) = layout.witness(&shake256_block(&input));
+        for (k, s) in committed.iter().enumerate() {
+            write_state(&mut w, st.states() + 1600 * k, s);
+        }
+        let mut check = CheckEval::<L::Field>::new(&w, st.degree() as u32);
+        let challenge = vec![1; 3 * L::LAMBDA / 8 + 8];
+        st.constraints::<L, _>(
+            &st.prepare(&Challenge::<L>::from_slice(&challenge).expect("a challenge")),
+            &mut check,
+        );
+        assert_eq!(check.first_failure(), None);
+        for profile in Profile::<L>::ALL {
+            let proof = prove(&profile, &st, &w, b"", &mut rng).unwrap();
+            assert_eq!(
+                verify(&profile, &st, b"", &proof),
+                Ok(()),
+                "{} {} {}",
+                params.name(),
+                layout.degree(),
+                profile.name()
+            );
+        }
+        // a signature on another message: the states are consistent, the equation is not
+        let mut bad = w.clone();
+        bad[0] ^= 1;
+        let mut input = bad[..48].to_vec();
+        let (committed, _) = layout.witness(&shake256_block(&input));
+        for (k, s) in committed.iter().enumerate() {
+            write_state(&mut bad, st.states() + 1600 * k, s);
+        }
+        input.clear();
+        assert!(prove(&Profile::<L>::FAST, &st, &bad, b"", &mut rng).is_err());
+        let forged = prove_unchecked(&Profile::<L>::FAST, &st, &bad, b"", &mut rng).unwrap();
+        assert_eq!(
+            verify(&Profile::<L>::FAST, &st, b"", &forged),
+            Err(Error::Rejected)
+        );
+    }
+}
+
+#[test]
+fn uov_verification_circuit_over_one_witness() {
+    uov_verification_circuit_over_one_witness_at::<L128>(&Params::IP);
+    uov_verification_circuit_over_one_witness_at::<L192>(&Params::III);
+    uov_verification_circuit_over_one_witness_at::<L256>(&Params::V);
+}

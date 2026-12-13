@@ -39,9 +39,9 @@ The same file checks that a signature is refused with another message, public ke
 with a byte changed in each part, with every 7th bit of a FAEST-128f signature flipped alone, and
 with padding in its opening that is not zero, that keys encode and decode and refuse a key outside
 FAEST's key space, and that the same randomness gives the same signature, and the same for
-FAEST-EM but the flipped bits and the padding. `tests/gadgets.rs` proves and verifies statements
-of both one-way functions alone at every level, and has the prover refuse false witnesses. See
-[FAEST v3 and FAEST-EM v3 signatures](faest.md).
+FAEST-EM but the flipped bits and the padding. `tests/gadgets_aes.rs` and `tests/gadgets_em.rs`
+prove and verify statements of both one-way functions alone at every level, and have the prover
+refuse false witnesses. See [FAEST v3 and FAEST-EM v3 signatures](faest.md).
 
 ## Proofs
 
@@ -68,10 +68,11 @@ runs each target for a minute.
 
 ## Gadgets
 
-`tests/gadgets.rs` proves at every level a SHAKE256 preimage under both layouts, checked against
-RustCrypto's SHAKE256, the UOV equation on a signature made by quadric-uov, and the whole UOV
-verification, P(s) = SHAKE256(msg ‖ salt), over one witness, with the UOV parameters of the level
-(uov-Ip at λ = 128, uov-III at 192, uov-V at 256), and AES as FAEST's one-way function at every
+The tests of the gadgets, one crate each so that they compile in parallel (`tests/gadgets_*.rs`),
+prove at every level a SHAKE256 preimage under both layouts, checked against RustCrypto's
+SHAKE256, the UOV equation on a signature made by quadric-uov, and the whole UOV verification,
+P(s) = SHAKE256(msg ‖ salt), over one witness, with the UOV parameters of the level (uov-Ip at
+λ = 128, uov-III at 192, uov-V at 256), and AES as FAEST's one-way function at every
 level, AES-128 at 256 too, with a key outside FAEST's key space. For each, a forged proof is
 rejected, and for AES a false witness is refused. Unit tests check the plain rounds against
 RustCrypto's Keccak-f[1600], χ⁻¹ against χ, and one block against SHAKE256.
@@ -83,6 +84,15 @@ deterministic random number generator, covering every kind of statement above un
 profiles. Those of λ = 128 were recorded with 0.1.0, and those of 192 and 256 with 0.3.1, so a
 release that keeps them makes the same proofs. CI checks them with the instructions of each runner
 and with the portable code, so that every backend makes the same proofs.
+
+## Peak heap
+
+`tests/peak_heap.rs` counts the bytes that one proof and one verification of each statement of the
+tests allocate at their peak, at each profile and level, and those of signing and verifying with
+FAEST and FAEST-EM at each of their sets, 180 cases, with a global allocator that counts. The
+kept buffers are released before each call, so that the call allocates every buffer it uses, and
+after the calls the process must hold what it held before. The peaks are pinned for Linux on
+x86-64 with the default features: one above its pin fails. The other builds print theirs.
 
 ## Unit tests
 

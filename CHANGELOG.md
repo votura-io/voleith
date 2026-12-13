@@ -18,6 +18,9 @@ Milestone 0.4.2, in progress: less memory, and `no_std`.
   them for the next one, and the prover evaluates the constraints at one point per pass rather than
   four, in more passes. Proofs do not change. On an AMD EPYC its peaks are 0.48 to 0.996 times those
   of the default build (`tests/peak_heap.rs`).
+- `tests/peak_heap.rs`: the peak heap of one proof and one verification of each statement of the
+  tests at each profile and level, and of FAEST and FAEST-EM at each set, pinned for Linux on
+  x86-64 with the default features.
 
 ### Changed
 
@@ -29,6 +32,8 @@ Milestone 0.4.2, in progress: less memory, and `no_std`.
   `riscv32imac-unknown-none-elf` and `x86_64-unknown-none`, whose code for x86-64 needs SSE2: the
   AES and carry-less code of x86 is compiled where the target has SSE2, as for every x86-64 and
   i686 target with an operating system.
+- The tests of the gadgets are four crates, `tests/gadgets_*.rs`, rather than `tests/gadgets.rs`,
+  so that they compile in parallel: CI's build of the tests waited for that one crate.
 
 ## [0.3.3] - 2026-12-13
 

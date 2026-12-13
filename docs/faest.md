@@ -130,7 +130,7 @@ second round, computed forward from the state before the first, where the S-box 
 degree 7 in the conjugates of its input, equal those computed backward from the committed state.
 A statement that uses the gadget must have degree 7 at least. In voleith's own proofs the witness
 needs no check that it is bits, and the gadget leaves out FAEST's key space constraint, so every
-AES key proves (`tests/gadgets.rs`).
+AES key proves (`tests/gadgets_aes.rs`).
 
 ## The Rijndael gadget
 
@@ -139,7 +139,7 @@ AES key proves (`tests/gadgets.rs`).
 last two. The constraints are those of the AES gadget's encryption, one of degree 7 per byte and
 pair of rounds, on a state of 4, 6 or 8 columns, with the round keys of `x` as public constants,
 the state before the first round `k ⊕ k₀` and the output `k ⊕ y`: 80, 144 and 224 constraints at
-the three levels. In voleith's own proofs too every `k` proves (`tests/gadgets.rs`).
+the three levels. In voleith's own proofs too every `k` proves (`tests/gadgets_em.rs`).
 
 ## Known answers
 
