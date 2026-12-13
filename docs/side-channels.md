@@ -224,6 +224,7 @@ of 64 bytes to the same place in every call, and a load of 64 bytes XORed into o
 |---|---|---|---|
 | the transposition of 192 rows | 0x6d in every byte (the screen's), zero, other constant bytes, 0x6d with one random byte in each row, a random row repeated | 65 | 8, \|t\| 7.6 to 23.1 |
 | | one random array | 10 | 0 |
+| | fresh random bytes with about 1 or 7 of their 8 bits set | 8 | 0 |
 | the transposition of 128 rows | 0x6d in every byte, zero, 0xff, a random row repeated | 24 | 1, \|t\| 5.4 |
 | | one random array | 9 | 0 |
 | a copy, and an XOR of the rows into one, of the same bytes | 0x6d in every byte | 24 | 0 |
