@@ -2,8 +2,8 @@
 
 All numbers are for voleith 0.3.0 at λ = 128, with one thread but in the section on threads, but
 those of the levels λ = 192 and 256 and of 0.3.1 against 0.3.0, which are for 0.3.1, those of
-FAEST v3's signatures, which are for 0.3.2, and those of FAEST-EM v3's, which are for the code
-after 0.3.2, not yet released. Times are given as small / fast, for `Profile::<L>::SMALL` and
+FAEST v3's signatures, which are for 0.3.2, and those of FAEST-EM v3's, which are for 0.3.3.
+Times are given as small / fast, for `Profile::<L>::SMALL` and
 `Profile::<L>::FAST`.
 
 ## Proof sizes
