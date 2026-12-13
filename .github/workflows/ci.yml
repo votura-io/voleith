@@ -63,6 +63,15 @@ jobs:
           - { name: no-default-features, args: "--no-default-features" }
           - { name: parallel, args: "--features parallel" }
           - { name: parallel-constant-time, args: "--features parallel,constant-time" }
+        # low-memory on one x86-64 and one AArch64 runner: the streamed vector commitment and the
+        # buffers freed rather than kept, which no other set runs
+        include:
+          - os: ubuntu-latest
+            toolchain: stable
+            features: { name: low-memory, args: "--features low-memory" }
+          - os: macos-latest
+            toolchain: stable
+            features: { name: low-memory, args: "--features low-memory" }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7

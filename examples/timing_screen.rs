@@ -26,9 +26,9 @@
 //! rows stay as they are. On AArch64 the targets run with DIT set, as `prove` sets it with the
 //! feature `constant-time`, unless `--no-dit`.
 //!
-//! `--batch N` sets the calls of a measurement of the targets that choose their own
-//! ([`SHORT_BATCH`]), `--batch 0` leaves them the toolkit's choice: for comparing the two on one
-//! machine (`.github/workflows/screen.yml`). `--detail` adds a line to each test: the calls of a
+//! `--batch N` sets the calls of a measurement of the product in GF(2^128) of the build's backend,
+//! rather than the toolkit's choice ([`BATCH`]), to compare the two on one machine
+//! (`.github/workflows/screen.yml`). `--detail` adds a line to each test: the calls of a
 //! measurement and the largest first-order and second-order statistics with their crops.
 
 #[path = "../tests/common/mod.rs"]
@@ -153,25 +153,18 @@ fn tags(rng: &mut Rng) -> [Gf128; WITNESS_BITS] {
     core::array::from_fn(|_| Gf128(u128_of(rng)))
 }
 
-/// The calls of a measurement of a product of about a nanosecond, rather than the toolkit's
-/// default of about 50 steps of the clock: on GitHub's Apple M1 runners, whose clock ticks at
-/// 24 MHz, those were about 52 ticks, and the control of the product in GF(2^128) flagged on 4 of
+/// `--batch`: the calls of a measurement of the product in GF(2^128) of the build's backend, 0 (the
+/// default) for the toolkit's choice of about 50 steps of the clock. On GitHub's Apple M1 runners,
+/// whose clock ticks at 24 MHz, those were about 52 ticks, and the target's control flagged on 4 of
 /// 5 first tries of CI from 0.3.2 on, at 1,000,000 measurements once at |t| 21.77 with equal means
-/// (second order, the fastest 29.3 % of the measurements). The likely cause, not confirmed, is
-/// that the toolkit's work before a measurement differs between the classes and moves where the
-/// measurement starts within a tick, which over so few ticks shows in their counts. With these
-/// calls a measurement takes about 600 ticks there (25 us).
-const SHORT_BATCH: usize = 1 << 14;
+/// (second order, the fastest 29.3 % of the measurements). 16,384 calls, about 600 ticks there,
+/// are to compare with it on one runner: as the default they made both the clean test and the
+/// control flag on an Intel Xeon 6975P-C (CI of 14fc088, |t| 10.42 and 10.13).
+static BATCH: AtomicUsize = AtomicUsize::new(0);
 
-/// `--batch`: the calls of a measurement of the targets that choose their own, 0 for the toolkit's
-/// choice, `usize::MAX` (the default) for their own.
-static BATCH: AtomicUsize = AtomicUsize::new(usize::MAX);
-
-/// `test` with the calls of a measurement of a target that chooses `own`, unless `--batch` says
-/// otherwise.
-fn batched(test: Test, own: usize) -> Test {
+/// `test` with the calls of a measurement that `--batch` sets, if it sets them.
+fn batched(test: Test) -> Test {
     match BATCH.load(Relaxed) {
-        usize::MAX => test.batch(own),
         0 => test,
         n => test.batch(n),
     }
@@ -184,13 +177,11 @@ const TARGETS: &[Target] = &[
         run: |test, control| {
             let fixed = |rng: &mut Rng| (shares(SECRET, rng), u128_of(rng));
             let random = |rng: &mut Rng| (shares(u128_of(rng), rng), u128_of(rng));
-            expect(batched(test, SHORT_BATCH).run(
-                fixed,
-                draw(control, fixed, random),
-                |((a, b), p)| {
+            expect(
+                batched(test).run(fixed, draw(control, fixed, random), |((a, b), p)| {
                     let _ = black_box(Gf128(*a ^ *b) * Gf128(*p));
-                },
-            ))
+                }),
+            )
         },
     },
     Target {
