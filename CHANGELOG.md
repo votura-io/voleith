@@ -55,8 +55,6 @@ Milestone 0.4.2, in progress: less memory, and `no_std`.
   `riscv32imac-unknown-none-elf` and `x86_64-unknown-none`, whose code for x86-64 needs SSE2: the
   AES and carry-less code of x86 is compiled where the target has SSE2, as for every x86-64 and
   i686 target with an operating system.
-- The tests of the gadgets are four crates, `tests/gadgets_*.rs`, rather than `tests/gadgets.rs`,
-  so that they compile in parallel: CI's build of the tests waited for that one crate.
 - The timing screen takes `--batch N`, the calls of a measurement of the product in GF(2^128) of
   the build's backend rather than the toolkit's choice, and `--detail`, the largest statistic of
   each order with its crop, so that `screen.yml` compares batches on one runner (its input
