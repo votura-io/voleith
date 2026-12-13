@@ -126,8 +126,8 @@ fn vole_layer(c: &mut Criterion) {
         };
         let i_delta = profile.decode_challenge(&chall);
         if let Some(opening) = bavc::open(&profile, &vc.decom, &i_delta) {
-            let coms: Vec<[u8; 48]> = opening.coms.iter().map(|x| **x).collect();
-            let mut nodes: Vec<[u8; 16]> = opening.nodes.iter().map(|x| **x).collect();
+            let coms: Vec<[u8; 48]> = opening.coms;
+            let mut nodes: Vec<[u8; 16]> = opening.nodes;
             nodes.resize(profile.t_open(), [0; 16]);
             group.bench_with_input(
                 BenchmarkId::new("reconstruct", profile.name()),

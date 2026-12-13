@@ -1045,9 +1045,7 @@ fn prove_body<L: Level, S: Statement, T: Passes<L, S>>(
     for (at, out) in a_tilde.iter().zip(a_bytes.chunks_exact_mut(lb)) {
         at.write_le(out);
     }
-    // public buffers, reused across the counters and wiped after, as every buffer of a proof (the
-    // marks in a buffer that the process keeps, wiped when it goes back)
-    let mut marked = Buf::zeroed(2 * profile.leaves() - 1, true);
+    // public buffers, reused across the counters and wiped after, as every buffer of a proof
     let mut i_delta = Vec::with_capacity(profile.tau());
     let found = L::grind(
         &[chall2.as_bytes(), &a_bytes],
@@ -1061,7 +1059,7 @@ fn prove_body<L: Level, S: Statement, T: Passes<L, S>>(
                 return None;
             }
             profile.decode_challenge_into(&chall3[..lb], &mut i_delta);
-            if !bavc::opening_fits(profile, &mut marked, &i_delta) {
+            if !bavc::opening_fits(profile, &i_delta) {
                 return None;
             }
             let opening = bavc::open(profile, &vc.decom, &i_delta).expect("the opening fits");
@@ -1070,7 +1068,6 @@ fn prove_body<L: Level, S: Statement, T: Passes<L, S>>(
     );
     crate::wipe_public(&mut a_tilde);
     crate::wipe_public(&mut a_bytes);
-    drop(marked);
     crate::wipe_public(&mut i_delta);
     let Some((ctr, chall3, mut opening)) = found else {
         return Err(Error::GrindingFailed);

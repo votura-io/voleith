@@ -175,9 +175,7 @@ pub(crate) fn commit<L: Level, K: Leaves<L>>(
     let (lb, lambda_bytes) = (ell / 8, L::LAMBDA / 8);
     let lhat_bytes = set.lhat().div_ceil(8);
     let w_grind = profile.w_grind();
-    let bavc::Commitment { com, decom, seeds } = bavc::commit_with::<L, K>(&profile, r, iv);
-    let (rows, us) = vole::expand(&profile, &seeds, iv, lhat_bytes);
-    drop(seeds);
+    let (com, decom, rows, us) = vole::commit_with::<L, K>(&profile, r, iv, lhat_bytes);
     trace.phase("tree, leaves, expansion");
     // u and the corrections of the witness positions
     let u = SecretVec::from_vec(us[..lb].to_vec());
@@ -306,8 +304,16 @@ pub(crate) fn reconstruct<L: Level, K: Leaves<L>>(
     let lhat_bytes = set.lhat().div_ceil(8);
     let n_delta = profile.delta_bits();
     let i_delta = profile.decode_challenge(chall3);
-    let (com, seeds) = bavc::reconstruct_with::<L, K>(&profile, coms, nodes, &i_delta, iv)?;
-    let rows = vole::reconstruct_rows(&profile, &seeds, &i_delta, iv, lhat_bytes, c, set.ell() / 8);
+    let (com, rows) = vole::reconstruct_with::<L, K>(
+        &profile,
+        coms,
+        nodes,
+        &i_delta,
+        iv,
+        lhat_bytes,
+        c,
+        set.ell() / 8,
+    )?;
     // Delta' is the first n_delta bits of chall3, Delta its lift
     let mut delta_prime = [0u64; crt::LAMBDA_WORDS];
     for j in 0..n_delta {
@@ -386,10 +392,7 @@ mod tests {
             }
             let i_delta = profile.decode_challenge(&chall3);
             if let Some(o) = bavc::open(&profile, &vc.decom, &i_delta) {
-                opening = Some((
-                    o.coms.iter().map(|c| **c).collect::<Vec<_>>(),
-                    o.nodes.iter().map(|n| **n).collect::<Vec<_>>(),
-                ));
+                opening = Some((o.coms, o.nodes));
                 break;
             }
         }

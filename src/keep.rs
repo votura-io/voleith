@@ -301,7 +301,7 @@ fn release_from<T: Copy>(slots: &'static Slots<T>) {
 /// Frees the buffers that proofs and verifications keep for the next ones, wiped first with the
 /// feature `zeroize`.
 ///
-/// A proof or a verification takes its large buffers (the node keys and the leaves of the vector
+/// A proof or a verification takes its large buffers (the seeds of the leaves of the vector
 /// commitment, the rows of the VOLE, the columns of the witness tags and the values of the
 /// constraints) from buffers that the process keeps, and gives them back when it is done, so that
 /// the next one need not ask the allocator for them again: on glibc, whose allocator gives the top

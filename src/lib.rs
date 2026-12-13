@@ -22,7 +22,8 @@
 //! * With the feature `parallel`, proofs and verifications run on rayon's threads.
 //! * A proof keeps its large buffers for the next one, a few MB, wiped where they held secrets:
 //!   [`release_buffers`] frees them. With the feature `low-memory` it frees them when it is done
-//!   with them, and evaluates the constraints at one point per pass rather than four.
+//!   with them, evaluates the constraints at one point per pass rather than four, and streams the
+//!   seeds of its vector commitment into the VOLE where that takes less memory.
 //! * Without the default feature `std` the crate is `no_std` and needs `alloc`: it then uses the
 //!   instructions that the target enables at compile time rather than detecting them at run time.
 //!

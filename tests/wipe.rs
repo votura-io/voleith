@@ -398,8 +398,8 @@ fn a_dropped_gadget_output_is_wiped() {
 
 /// While it works, the VOLE commitment gives back the seeds of the leaves, the partial sums and
 /// the `u_i`, all wiped, and frees the universal-hash keys of the leaf commitments, public but
-/// wiped too. Dropped, it wipes `u`, which it frees, and the rows of `V` and the node keys, which
-/// it keeps for the next proof.
+/// wiped too. Dropped, it wipes `u`, which it frees, and the rows of `V` and the corrections,
+/// which it keeps for the next proof.
 #[test]
 fn the_vole_commitment_frees_no_secret() {
     let _serial = serial();
@@ -442,30 +442,24 @@ fn vole_commitment_at<L: Level>() {
         let blocks = [
             vc.u.as_ptr() as usize,
             vc.v.row(0).as_ptr() as usize,
-            vc.decom.parts().0.as_ptr() as usize,
+            vc.c.as_ptr() as usize,
         ];
         let after = watch_blocks(blocks, || drop(vc));
         let expected = if zeroize { Block::Zero } else { Block::NotZero };
-        assert_eq!(after, [expected; 3], "u, V, keys: {}", profile.name());
+        assert_eq!(after, [expected; 3], "u, V, c: {}", profile.name());
     }
 }
 
 /// One proof of `st` for `w` under each profile of the level `L`, watched: with the feature
 /// `zeroize`, nothing that `prove` frees on any thread holds data, and of what it keeps for the
-/// next proof, two buffers do, the leaf commitments of the vector commitment (a commitment of
-/// $`3\lambda`$ bits per leaf) and the statement's encoding: the buffers of public values that it
-/// does not wipe. Without it more do. The proof, which it returns, is not freed.
+/// next proof, one buffer does, the statement's encoding, the buffer of public values that it does
+/// not wipe, unless the statement streams it. Without it more do. The proof, which it returns, is
+/// not freed.
 fn proofs_of<L: Level, S: Statement>(name: &str, st: &S, w: &[u8]) {
     // the encoding, for its length
     let mut encoding = Vec::new();
     st.write_public(&mut encoding);
     let mut rng = ShakeRng::new(name);
-    let com = 3 * L::LAMBDA / 8;
-    let com_kind = match com {
-        48 => "[u8; 48]",
-        72 => "[u8; 72]",
-        _ => "[u8; 96]",
-    };
     for profile in Profile::<L>::ALL {
         let mut proof = None;
         let freed = watch(|| proof = Some(voleith::prove(&profile, st, w, b"wipe", &mut rng)));
@@ -478,14 +472,10 @@ fn proofs_of<L: Level, S: Statement>(name: &str, st: &S, w: &[u8]) {
         // a statement that streams its encoding hashes it where it is, in no buffer
         let streamed = st.public_len().is_some();
         if cfg!(feature = "zeroize") && KEEPS {
-            let [coms, kept_encoding, ..] = freed.kept_dirty_sizes;
+            let [kept_encoding, ..] = freed.kept_dirty_sizes;
             assert_eq!(
-                (freed.dirty, freed.kept_dirty, coms),
-                (
-                    0,
-                    1 + usize::from(!streamed),
-                    (com_kind, profile.leaves() * com)
-                ),
+                (freed.dirty, freed.kept_dirty),
+                (0, usize::from(!streamed)),
                 "{name}, {}: {freed:?}",
                 profile.name()
             );
@@ -583,10 +573,10 @@ fn proofs_at<L: Level>(uov: &uov::Params, all: bool) {
 }
 
 /// A FAEST v3 signature with each parameter set frees nothing with data in it, secret or public,
-/// with the feature `zeroize`, and keeps no buffer with data in it but the leaf commitments of the
-/// vector commitment, as a proof does. Without it more do. The signature, which it returns, is not
-/// freed. With the feature `parallel`, a signature enters the pool once from this thread, as a
-/// proof does, which takes one slot of the queue that [`a_proof_frees_no_secret`] counts.
+/// with the feature `zeroize`, and keeps no buffer with data in it. Without it more do. The
+/// signature, which it returns, is not freed. With the feature `parallel`, a signature enters the
+/// pool once from this thread, as a proof does, which takes one slot of the queue that
+/// [`a_proof_frees_no_secret`] counts.
 #[test]
 fn a_faest_signature_frees_no_secret() {
     let _serial = serial();
@@ -598,8 +588,7 @@ fn a_faest_signature_frees_no_secret() {
     faest_at(ParameterSet::<L256>::FAST);
 }
 
-/// [`a_faest_signature_frees_no_secret`] for FAEST-EM: every parameter set, whose leaf
-/// commitments, the buffer kept with data, have $`2\lambda`$ bits.
+/// [`a_faest_signature_frees_no_secret`] for FAEST-EM: every parameter set.
 #[test]
 fn a_faest_em_signature_frees_no_secret() {
     let _serial = serial();
@@ -619,11 +608,6 @@ fn em_at<L: Level>(set: em::ParameterSet<L>) {
     let _ = watch(|| {
         assert!(em::sign(&set, &sk, b"warm-up", &mut rng).is_ok());
     });
-    let com_kind = match 2 * L::LAMBDA / 8 {
-        32 => "[u8; 32]",
-        48 => "[u8; 48]",
-        _ => "[u8; 64]",
-    };
     let mut sig = None;
     let freed = watch(|| sig = Some(em::sign(&set, &sk, b"wipe", &mut rng)));
     let sig = sig.expect("run").expect("a signature");
@@ -632,15 +616,7 @@ fn em_at<L: Level>(set: em::ParameterSet<L>) {
         "{}: nothing freed or kept",
         set.name()
     );
-    if cfg!(feature = "zeroize") && KEEPS {
-        let [coms, ..] = freed.kept_dirty_sizes;
-        assert_eq!(
-            (freed.dirty, freed.kept_dirty, coms.0),
-            (0, 1, com_kind),
-            "{}: {freed:?}",
-            set.name()
-        );
-    } else if cfg!(feature = "zeroize") {
+    if cfg!(feature = "zeroize") {
         assert_eq!(
             (freed.dirty, freed.kept_dirty),
             (0, 0),
@@ -665,12 +641,6 @@ fn faest_at<L: Level>(set: ParameterSet<L>) {
     let _ = watch(|| {
         assert!(faest::sign(&set, &sk, b"warm-up", &mut rng).is_ok());
     });
-    let com = 3 * L::LAMBDA / 8;
-    let com_kind = match com {
-        48 => "[u8; 48]",
-        72 => "[u8; 72]",
-        _ => "[u8; 96]",
-    };
     let mut sig = None;
     let freed = watch(|| sig = Some(faest::sign(&set, &sk, b"wipe", &mut rng)));
     let sig = sig.expect("run").expect("a signature");
@@ -679,15 +649,7 @@ fn faest_at<L: Level>(set: ParameterSet<L>) {
         "{}: nothing freed or kept",
         set.name()
     );
-    if cfg!(feature = "zeroize") && KEEPS {
-        let [coms, ..] = freed.kept_dirty_sizes;
-        assert_eq!(
-            (freed.dirty, freed.kept_dirty, coms.0),
-            (0, 1, com_kind),
-            "{}: {freed:?}",
-            set.name()
-        );
-    } else if cfg!(feature = "zeroize") {
+    if cfg!(feature = "zeroize") {
         assert_eq!(
             (freed.dirty, freed.kept_dirty),
             (0, 0),

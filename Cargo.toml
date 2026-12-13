@@ -61,9 +61,10 @@ default = ["std", "zeroize"]
 # proof to the next, and the trace of `VOLEITH_TRACE`. Without it the crate is `no_std`, needs
 # `alloc`, and uses only the instructions that the target enables at compile time.
 std = ["uov/std", "side-channel-toolkit/std"]
-# Less memory: buffers freed when a proof is done with them rather than kept for the next one, and
-# the prover's passes over the constraints at one point each rather than four, each holding a
-# quarter of the values, in more passes. Proofs are the same.
+# Less memory: buffers freed when a proof is done with them rather than kept for the next one, the
+# prover's passes over the constraints at one point each rather than four, each holding a quarter of
+# the values, in more passes, and the seeds of the vector commitment's leaves streamed into the VOLE
+# rather than all held at once, where that takes less memory (on one thread). Proofs are the same.
 low-memory = []
 # Arm's DIT around a proof, and the constant-time measures of quadric-uov that cost time. The
 # prover's own constant-time code (the witness's bits, the products, the check of the witness)

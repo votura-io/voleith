@@ -11,6 +11,8 @@
 
 use keccak::{Backend, BackendClosure, Keccak, ParFn1600, ParState1600};
 
+use crate::keep::Buf;
+
 /// The rate of SHAKE128 in bytes, the oracles of $`\lambda = 128`$.
 pub(crate) const RATE_128: usize = 168;
 
@@ -163,6 +165,162 @@ pub(crate) fn f1600_x4(s: &mut [[u64; 4]; 25]) {
             w[k] = v;
         }
     }
+}
+
+/// The blocks of input that [`Sponge4`] gathers for each state before it absorbs them, in one call
+/// of the permutation's backend, which keeps the states in its own form from block to block: two
+/// with the feature `low-memory`, whose streamed commitment keeps a sponge for every group of
+/// four instances at once (`bavc`): a sponge's input then takes 1.3 or 1.1 KiB (the rates of
+/// SHAKE128 and SHAKE256) rather than 5.3 or 4.3.
+const GATHER_BLOCKS: usize = if cfg!(feature = "low-memory") { 2 } else { 8 };
+
+/// Four SHAKE states of rate `rate` that absorb in step, as [`hash_many`] hashes four inputs of
+/// the same length, but piece by piece: H1 over the leaf commitments of four instances as their
+/// leaves are committed, without a buffer of all of them (`bavc`). It gathers up to
+/// [`GATHER_BLOCKS`] blocks of each input and absorbs the whole ones at once, as `hash_many` does.
+/// Fewer than four inputs leave the other states unused. The rate is a value, the level's
+/// (`Level::XOF_RATE`). The states and the input live on the heap, in buffers wiped when they go
+/// back, so that a sponge takes a few words of a frame and leaves no block with data.
+pub(crate) struct Sponge4 {
+    /// The four states, 200 bytes each, their words little-endian.
+    states: Buf<u8>,
+    /// The input of each state not yet absorbed, `len` bytes from `GATHER_BLOCKS * rate * k`.
+    buf: Buf<u8>,
+    len: usize,
+    /// The rate in bytes, [`RATE_128`] or [`RATE_256`].
+    rate: usize,
+}
+
+impl Sponge4 {
+    pub(crate) fn new(rate: usize) -> Self {
+        assert!(rate == RATE_128 || rate == RATE_256);
+        Self {
+            states: Buf::zeroed(4 * 200, true),
+            buf: Buf::zeroed(4 * GATHER_BLOCKS * rate, true),
+            len: 0,
+            rate,
+        }
+    }
+
+    /// Absorbs `pieces[k]` into state `k`, at most four pieces of the same length.
+    ///
+    /// # Panics
+    /// If the pieces are more than four or differ in length.
+    pub(crate) fn absorb(&mut self, pieces: &[&[u8]]) {
+        assert!(pieces.len() <= 4);
+        let n = pieces.first().map_or(0, |p| p.len());
+        assert!(pieces.iter().all(|p| p.len() == n));
+        let cap = GATHER_BLOCKS * self.rate;
+        let mut at = 0;
+        while at < n {
+            let take = (cap - self.len).min(n - at);
+            for (k, piece) in pieces.iter().enumerate() {
+                let to = k * cap + self.len;
+                self.buf[to..to + take].copy_from_slice(&piece[at..at + take]);
+            }
+            self.len += take;
+            at += take;
+            if self.len == cap {
+                self.absorb_gathered();
+            }
+        }
+    }
+
+    /// Absorbs the whole blocks gathered, and keeps the rest of each input at its front.
+    fn absorb_gathered(&mut self) {
+        let (rate, cap) = (self.rate, GATHER_BLOCKS * self.rate);
+        let blocks = self.len / rate;
+        if blocks == 0 {
+            return;
+        }
+        let mut s = [[0u64; 25]; 4];
+        for (st, bytes) in s.iter_mut().zip(self.states.as_chunks::<200>().0) {
+            for (w, b) in st.iter_mut().zip(bytes.as_chunks::<8>().0) {
+                *w = u64::from_le_bytes(*b);
+            }
+        }
+        {
+            let msgs: [&[u8]; 4] =
+                core::array::from_fn(|k| &self.buf[k * cap..k * cap + blocks * rate]);
+            match rate {
+                RATE_128 => absorb_states::<RATE_128>(&mut s, &msgs, blocks),
+                _ => absorb_states::<RATE_256>(&mut s, &msgs, blocks),
+            }
+        }
+        for (st, bytes) in s.iter().zip(self.states.as_chunks_mut::<200>().0) {
+            for (w, b) in st.iter().zip(bytes.as_chunks_mut::<8>().0) {
+                *b = w.to_le_bytes();
+            }
+        }
+        if cfg!(feature = "zeroize") {
+            zeroize::Zeroize::zeroize(s.as_flattened_mut());
+        }
+        let rest = self.len - blocks * rate;
+        for k in 0..4 {
+            let from = k * cap + blocks * rate;
+            self.buf.copy_within(from..from + rest, k * cap);
+        }
+        self.len = rest;
+    }
+
+    /// The byte `sep`, the padding, and the first bytes (at most the rate) of each of the first
+    /// `out.len()` states into `out`, as many as an element of `out` has.
+    pub(crate) fn finish<B: crate::level::Bytes>(mut self, sep: u8, out: &mut [B]) {
+        assert!(out.len() <= 4);
+        let sep = [sep];
+        self.absorb(&[&sep[..]; 4]);
+        // the padding completes the last block, in the buffer: the gathered input is shorter
+        // than the room, a whole number of blocks
+        let (rate, cap) = (self.rate, GATHER_BLOCKS * self.rate);
+        let pos = self.len % rate;
+        let start = self.len - pos;
+        for k in 0..4 {
+            let block = &mut self.buf[k * cap + start..k * cap + start + rate];
+            block[pos..].fill(0);
+            block[pos] ^= DOMAIN;
+            block[rate - 1] ^= 0x80;
+        }
+        self.len = start + rate;
+        self.absorb_gathered();
+        for (o, state) in out.iter_mut().zip(self.states.as_chunks::<200>().0) {
+            let o = o.as_bytes_mut();
+            assert!(o.len() <= rate);
+            o.copy_from_slice(&state[..o.len()]);
+        }
+    }
+}
+
+/// Absorbs the first `blocks` blocks of rate `R` of each of `msgs` into the states `s`, one
+/// permutation per block: four in step in the registers of AVX2 where the processor has it, else
+/// as many at a time as keccak's backend permutes (two with the SHA3 instructions of AArch64), the
+/// states in the backend's form from the first block to the last.
+fn absorb_states<const R: usize>(s: &mut [[u64; 25]; 4], msgs: &[&[u8]; 4], blocks: usize) {
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    if let Some(t) = x86::token() {
+        return x86::absorb_states::<R>(t, s, msgs, blocks);
+    }
+    struct Run<'a, const R: usize> {
+        s: &'a mut [[u64; 25]; 4],
+        msgs: &'a [&'a [u8]; 4],
+        blocks: usize,
+    }
+    impl<const R: usize> BackendClosure for Run<'_, R> {
+        fn call_once<B: Backend>(self) {
+            let mut l = Par::<B>::new();
+            let w = l.width();
+            for first in (0..4).step_by(w) {
+                let states = first..(first + w).min(4);
+                for (k, st) in states.clone().zip(l.s.iter_mut()) {
+                    *st = self.s[k];
+                }
+                l.absorb_blocks::<R>(&self.msgs[states.clone()], self.blocks);
+                for (k, st) in states.zip(l.s.iter()) {
+                    self.s[k] = *st;
+                }
+            }
+        }
+    }
+    Keccak::new().with_backend(Run::<R> { s, msgs, blocks });
 }
 
 /// A SHAKE state of rate `R` of one input, which absorbs byte by byte: for short inputs.
@@ -418,6 +576,26 @@ pub(crate) mod x86 {
         }
     }
 
+    /// [`super::absorb_states`] with AVX2: the four states in its registers' form for all the
+    /// blocks.
+    pub(super) fn absorb_states<const R: usize>(
+        t: Token,
+        s: &mut [[u64; 25]; 4],
+        msgs: &[&[u8]; 4],
+        blocks: usize,
+    ) {
+        let mut l = Lanes4::new(t);
+        for (j, w) in l.s.iter_mut().enumerate() {
+            *w = core::array::from_fn(|k| s[k][j]);
+        }
+        <Lanes4 as super::Lanes>::absorb_blocks::<R>(&mut l, msgs, blocks);
+        for (j, w) in l.s.iter().enumerate() {
+            for (k, v) in w.iter().enumerate() {
+                s[k][j] = *v;
+            }
+        }
+    }
+
     /// Keccak-f\[1600\] on four states, word `j` of state `k` in `s[j][k]`. Public (through
     /// `oracle`) for the assembly checker.
     #[inline(always)]
@@ -633,6 +811,42 @@ mod tests {
             });
             assert_eq!(found, Some(seen - 1), "rate {R}, length {len}");
         }
+    }
+
+    /// Messages of every length around two blocks of rate `R`, one to four at once, absorbed in
+    /// pieces of random lengths: the hashes of [`hash_many`].
+    fn sponge4_is_hash_many<const R: usize, const N: usize>()
+    where
+        [u8; N]: crate::level::Bytes,
+    {
+        let mut rng = StdRng::seed_from_u64(0x7370_6f34);
+        for len in (0..=2 * R + 16).step_by(7).chain([3 * R, 3 * R + 1, 4096]) {
+            for count in 1..=4 {
+                let msgs: Vec<Vec<u8>> = (0..count)
+                    .map(|_| (0..len).map(|_| rng.random()).collect())
+                    .collect();
+                let mut sponge = Sponge4::new(R);
+                let mut at = 0;
+                while at < len {
+                    let n = rng.random_range(1..=(len - at).min(2 * R));
+                    let pieces: Vec<&[u8]> = msgs.iter().map(|m| &m[at..at + n]).collect();
+                    sponge.absorb(&pieces);
+                    at += n;
+                }
+                let mut out = vec![[0u8; N]; count];
+                sponge.finish(1, &mut out);
+                let refs: Vec<&[u8]> = msgs.iter().map(Vec::as_slice).collect();
+                let mut expected = vec![[0u8; N]; count];
+                hash_many::<R, N>(&refs, 1, &mut expected);
+                assert_eq!(out, expected, "{len} bytes, {count} states");
+            }
+        }
+    }
+
+    #[test]
+    fn sponge4_is_hash_many_at_both_rates() {
+        sponge4_is_hash_many::<RATE_128, 32>();
+        sponge4_is_hash_many::<RATE_256, 48>();
     }
 
     #[test]

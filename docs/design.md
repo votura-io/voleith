@@ -163,10 +163,16 @@ of AVX2 on x86-64, two with the SHA3 instructions of AArch64 (`keccak`'s own per
 states), one at a time elsewhere (`voleith::backends` names the choice). H1 hashes the leaf
 commitments of up to four instances with the same number of leaves at once, and the prover grinds
 `chall3` over as many counters at once, trying them in order, so that it finds the same counter as
-one at a time.
+one at a time. H1 absorbs the commitments of the four instances in step as their leaves are
+committed, a few at a time, so that no buffer holds the commitments of all the leaves.
 
 The vector commitment expands eight nodes of its tree at a time and commits four leaves at a time,
-making their key schedules as their rounds run. The expansion of the leaves makes eight key
+making their key schedules as their rounds run. It keeps no node but the leaves: the tree expands
+level by level down to subtrees of 256 positions, each of which expands on its own into the keys of
+its leaves, written in one buffer in the order of the instances, where each key becomes its leaf's
+seed as the leaf is committed. Every node expands once. The opening expands again, from the root,
+the paths of the hidden leaves, at most `2τ + T_open` nodes, and the verifier rebuilds the leaves'
+seeds in the same way from the revealed nodes. The expansion of the leaves makes eight key
 schedules at a time and runs eight blocks of a stream at a time (sixteen with VAES). This keeps the
 AES units busy instead of waiting on one key's chain of rounds. AES-192 and AES-256 make their
 schedules in vector registers, AES-256's two round keys at a time and AES-192's six words at a time,
@@ -181,9 +187,9 @@ Two configuration flags help testing:
 
 ## Memory
 
-A proof and a verification take their large buffers, from the node keys of the vector commitment
-to the vectors of values of the evaluators, from buffers that the process keeps, at most 32 of each
-kind, and give them back when they are done. After the first proof, the next ones allocate little
-of their own, and their time does not depend on what the allocator does with megabytes freed and
-asked for again (`docs/performance.md`). Buffers of secrets are wiped as they go back
-(`docs/side-channels.md`), and `release_buffers` frees them all, wiped.
+A proof and a verification take their large buffers, from the seeds of the leaves of the vector
+commitment to the vectors of values of the evaluators, from buffers that the process keeps, at
+most 32 of each kind, and give them back when they are done. After the first proof, the next ones
+allocate little of their own, and their time does not depend on what the allocator does with
+megabytes freed and asked for again (`docs/performance.md`). Buffers of secrets are wiped as they
+go back (`docs/side-channels.md`), and `release_buffers` frees them all, wiped.

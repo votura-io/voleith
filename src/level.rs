@@ -212,6 +212,11 @@ pub trait Level:
     #[doc(hidden)]
     type Xof: Xof;
 
+    /// The rate of [`Self::Xof`] in bytes, for H1 over several instances in step
+    /// (`sponge::Sponge4`). Hidden: not part of the API.
+    #[doc(hidden)]
+    const XOF_RATE: usize;
+
     /// The schedules of the leaves that the VOLE expands together. Hidden: not part of the API.
     #[doc(hidden)]
     type Expansion: Expansion<Self::Seed>;
@@ -265,6 +270,7 @@ impl Level for L128 {
     type Com = [u8; 32];
     type LeafBits = [[u8; 16]; 4];
     type Xof = shake::Shake128;
+    const XOF_RATE: usize = crate::sponge::RATE_128;
     type Expansion = Expansion128;
     type VoleHasher = crate::uhash::VoleHasher;
 

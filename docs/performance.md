@@ -95,11 +95,12 @@ M4's time at 192 and 256, against 1.8 to 2.3 times at 128.
 ### Memory and the allocator
 
 A proof and a verification keep their large buffers for the next ones rather than free them: the
-node keys, the seeds and the commitments of the leaves, the rows of the VOLE, the columns of the
-tags and the vectors of values of the evaluators, among others (`docs/side-channels.md` lists them
-and how they are wiped). After a proof and a verification of the statements above, the process keeps
-1.4 to 3.9 MB, and 2.6 to 6.3 MB with the feature `parallel`, whose passes run at once.
-`voleith::release_buffers()` frees them.
+seeds of the leaves, the rows of the VOLE, the columns of the tags and the vectors of values of the
+evaluators, among others (`docs/side-channels.md` lists them and how they are wiped). After a proof
+and a verification of a SHAKE256 preimage at λ = 128, of degree 2 or 16 with either profile, the
+process keeps 1.2 to 1.9 MB, and 2.2 to 3.3 MB with the feature `parallel`, whose passes run at
+once: 0.3.0 kept 1.4 to 3.9 MB and 2.6 to 6.3 MB, with the node keys and the commitments of the
+leaves. `voleith::release_buffers()` frees them.
 
 Kept buffers make a proof's time independent of what the allocator does with megabytes that are
 freed and asked for again. glibc gives the top of its heap back to the system when a free leaves

@@ -68,6 +68,7 @@ macro_rules! wide_level {
             type Com = [u8; 2 * $n];
             type LeafBits = [[u8; 16]; $leaf_blocks];
             type Xof = Shake256;
+            const XOF_RATE: usize = crate::sponge::RATE_256;
             type Expansion = $expansion;
             type VoleHasher = crate::uhash::wide::VoleHasher<$field>;
 

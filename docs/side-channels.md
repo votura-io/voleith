@@ -318,16 +318,16 @@ With the feature `zeroize`, the secrets of a proof are wiped when they are dropp
   key schedules of AES
 
 The buffers of public values are wiped too, so that a proof neither frees nor keeps a block with
-data in it, but two that can take a megabyte or so each, which it keeps for the next proof as they
-are: the leaf commitments of the vector commitment, 3λ/8 bytes for each of its leaves (48 bytes for
-each of the 22,528 or 3,072 leaves of λ = 128), which the verifier recomputes but for the hidden
-ones that the proof carries, and the encoding of your statement, which `prove` hashes into µ.
+data in it, but one, which it keeps for the next proof as it is: the encoding of your statement,
+which `prove` hashes into µ, unless the statement passes it piece by piece
+(`Statement::stream_public`). The leaf commitments of the vector commitment are hashed as they are
+made, a few at a time, and no buffer holds them all.
 
 A proof and a verification keep their large buffers for the next ones rather than free them, so
 that their time does not depend on what the allocator does with megabytes freed and asked for again
-(`docs/performance.md`): the node keys, the seeds and the commitments of the leaves, the rows of
-the VOLE, the partial sums of the leaves, the `u_i`, the columns of the tags, the marks of the
-tree, the vectors of values of the evaluators, the tables of the UOV gadget and the statement's
+(`docs/performance.md`): the seeds of the leaves, the states and input of the hashes of their
+commitments, the rows of the VOLE, the partial sums of the leaves, the `u_i`, the columns of the
+tags, the vectors of values of the evaluators, the tables of the UOV gadget and the statement's
 encoding go back to buffers that the process keeps, at most 32 of each kind, a few megabytes in
 all. A buffer of secrets is wiped as it goes back, its whole allocation, and a buffer is zeroed
 when a proof takes it again. A buffer that leaves them for the allocator, given up for a larger one

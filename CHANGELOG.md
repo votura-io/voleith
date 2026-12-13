@@ -15,15 +15,33 @@ Milestone 0.4.2, in progress: less memory, and `no_std`.
   The UOV statements of the tests stream their keys, and their peak heap is lower by the size of
   the key, 321 kB at uov-Ip, 1.35 MB at uov-III and 3.23 MB at uov-V.
 - The feature `low-memory`: a proof frees its buffers when it is done with them rather than keeping
-  them for the next one, and the prover evaluates the constraints at one point per pass rather than
-  four, in more passes. Proofs do not change. On an AMD EPYC its peaks are 0.48 to 0.996 times those
-  of the default build (`tests/peak_heap.rs`).
+  them for the next one, the prover evaluates the constraints at one point per pass rather than
+  four, in more passes, and the vector commitment hands each leaf's seed to `ConvertToVOLE` as it
+  is made rather than gathering all L seeds first, where the instances' stacks of partial sums
+  take less than those seeds, without the feature `parallel`. Proofs do not change. On an AMD EPYC
+  its peaks are 0.05 to 0.93 times those of the default build (median 0.47) and 0.009 to 0.86
+  times those of 0.3.3 (`tests/peak_heap.rs`): a proof of the smallest statement takes 36 kB at
+  128s and 106 kB at 256s, signing with FAEST-128s 84 kB. On an Apple M4, signing with FAEST and
+  FAEST-EM takes 0.97 to 1.03 times as long as with the default features (`VOLEITH_TRACE`, four
+  rounds alternated).
 - `tests/peak_heap.rs`: the peak heap of one proof and one verification of each statement of the
   tests at each profile and level, and of FAEST and FAEST-EM at each set, pinned for Linux on
   x86-64 with the default features.
 
 ### Changed
 
+- The vector commitment keeps no tree. Its leaf keys expand subtree by subtree, each node once,
+  into one buffer of seeds in the order of the instances, where each key becomes its leaf's seed
+  as the leaf is committed. H1 absorbs the commitments of four instances in step as they are made
+  (`sponge::Sponge4`), so that no buffer holds them all, and the opening expands again, from the
+  root, the paths of the hidden leaves. The verifier rebuilds the seeds in the same way from the
+  revealed nodes. Proofs and signatures do not change (`tests/pinned_proofs.rs`, the known answers
+  of FAEST and FAEST-EM, faest-rs's vectors of the vector commitment). On an AMD EPYC with the
+  default features, every peak heap of `tests/peak_heap.rs` is 0.17 to 0.92 times what it was
+  (median 0.36): a proof of the smallest statement takes 397 kB at 128s instead of 2.27 MB and
+  2.08 MB at 256s instead of 12.1 MB, signing with FAEST-128s 663 kB instead of 2.53 MB. On an
+  Apple M4, FAEST and FAEST-EM signatures take 0.98 to 1.01 times as long as before, the tree and
+  its leaves 0.94 to 1.03 times (`VOLEITH_TRACE`, four rounds alternated).
 - **Breaking.** The crate is `no_std` and needs `alloc`, with the standard library behind the
   default feature `std`. Without it, the instructions that voleith and quadric-uov use are those
   that the target enables at compile time rather than detected at run time, no buffers are kept,

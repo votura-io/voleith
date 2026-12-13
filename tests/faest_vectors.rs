@@ -278,13 +278,15 @@ fn vector_commitments_of<L: Level>(lambda: u64) -> usize {
             "{}",
             profile.name()
         );
-        let (keys, coms) = commitment.decom.parts();
+        // the commitment keeps neither the node keys nor the leaf commitments: they are made again
+        let keys = bavc::node_keys(&profile, &r, &iv);
         assert_eq!(
-            hash_array(L::Seed::slice_bytes(keys)),
+            hash_array(L::Seed::slice_bytes(&keys)),
             bytes(&entry["hashedK"])
         );
+        let coms = bavc::leaf_commitments(&profile, &r, &iv);
         assert_eq!(
-            hash_array(L::LeafCom::slice_bytes(coms)),
+            hash_array(L::LeafCom::slice_bytes(&coms)),
             bytes(&entry["hashedCom"])
         );
 
@@ -315,6 +317,16 @@ fn vector_commitments_of<L: Level>(lambda: u64) -> usize {
         let (rec_com, rec_seeds) =
             bavc::reconstruct(&profile, &coms, &nodes, &i_delta, &iv).expect("reconstruct");
         assert_eq!(rec_com, commitment.com);
+        // the seeds of every leaf but the hidden ones, which faest-rs's reconstruction leaves out
+        let hidden: Vec<usize> = (0..profile.tau())
+            .map(|i| profile.leaf_offset(i) + i_delta[i])
+            .collect();
+        let rec_seeds: Vec<L::Seed> = rec_seeds
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| !hidden.contains(at))
+            .map(|(_, sd)| *sd)
+            .collect();
         assert_eq!(
             hash_array(L::Seed::slice_bytes(&rec_seeds)),
             bytes(&entry["hashedRecSd"]),
@@ -377,8 +389,8 @@ fn vole_of<L: Level>(lambda: u64, l_bytes: usize) -> usize {
         let chall = bytes(&entry["chall"]);
         let i_delta = profile.decode_challenge(&chall);
         let opening = bavc::open(&profile, &vc.decom, &i_delta).expect("within T_open");
-        let coms: Vec<L::LeafCom> = opening.coms.iter().map(|c| **c).collect();
-        let mut nodes: Vec<L::Seed> = opening.nodes.iter().map(|n| **n).collect();
+        let coms: Vec<L::LeafCom> = opening.coms;
+        let mut nodes: Vec<L::Seed> = opening.nodes;
         nodes.resize(profile.t_open(), L::Seed::ZERO);
         let (com, q) = vole::reconstruct(&profile, &i_delta, &coms, &nodes, &vc.c, &iv, lhat_bytes)
             .expect("reconstruct");

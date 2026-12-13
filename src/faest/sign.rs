@@ -15,7 +15,6 @@ use super::{
 use crate::{
     bavc::{self, Hashed, Leaves, Plain},
     field::Field,
-    keep::Buf,
     level::{Bytes, L128, L192, L256, Level, Wiped},
     oracle::{Oracle, XofHasher},
     par,
@@ -363,7 +362,6 @@ fn sign_body<L: Level, K: Leaves<L>>(
     let mut a_bytes = [0u8; D_ZK * MAX_LB];
     write_elements(&a_tilde, &mut a_bytes);
     // chall3 by grinding: the last w_grind bits zero and an opening within T_open nodes
-    let mut marked = Buf::zeroed(2 * profile.leaves() - 1, true);
     let mut i_delta = Vec::with_capacity(profile.tau());
     let found = L::grind(
         &[chall2.as_bytes(), &a_bytes[..D_ZK * lb]],
@@ -376,14 +374,13 @@ fn sign_body<L: Level, K: Leaves<L>>(
                 return None;
             }
             profile.decode_challenge_into(&chall3[..lb], &mut i_delta);
-            if !bavc::opening_fits(&profile, &mut marked, &i_delta) {
+            if !bavc::opening_fits(&profile, &i_delta) {
                 return None;
             }
             let opening = bavc::open(&profile, &vc.decom, &i_delta).expect("the opening fits");
             Some((ctr, chall3, opening))
         },
     );
-    drop(marked);
     crate::wipe_public(&mut i_delta);
     let Some((ctr, chall3, mut opening)) = found else {
         crate::wipe_public(&mut d);

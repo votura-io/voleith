@@ -101,62 +101,179 @@ fn xor_into(acc: &mut [u8], x: &[u8]) {
 fn convert_to_vole<'a, L: Level>(
     profile: &Profile<L>,
     round: usize,
-    mut seeds: impl Iterator<Item = Option<&'a L::Seed>>,
+    seeds: impl Iterator<Item = Option<&'a L::Seed>>,
     iv: &Iv,
     rows: &mut [u8],
     lhat_bytes: usize,
     u: Option<&mut [u8]>,
 ) {
-    let block = first_block(iv, round as u32 + TWEAK_OFFSET);
-    let n = profile.leaves_of(round);
-    let depth = profile.depth(round);
-    let l = lhat_bytes;
-    debug_assert!(n.is_multiple_of(LEAVES));
-    rows.fill(0);
-    // The stack of partial sums of subtrees, in `depth` slots of `l` bytes: after pair `i` it
-    // holds one sum per set bit of `i` and the new pair, `popcount(i) + 1 ≤ depth` of them. The
-    // expansions of the leaf seeds and their sums add up to `u_i`, which masks the witness: the
-    // slots are reused rather than allocated per leaf, in a buffer that the process keeps, wiped
-    // when it goes back if they are the prover's.
-    let mut slots = Buf::<u8>::zeroed(depth.max(1) * l, u.is_some());
-    let mut right = Scratch::zeroed(l);
-    let mut top = 0;
-    let mut batch: [Option<&L::Seed>; LEAVES] = [None; LEAVES];
     // the schedules of the leaves at hand, replaced in place and wiped on return
     let mut ciphers = L::Expansion::new(&[L::Seed::ZERO; LEAVES]);
-    for i in 0..n / 2 {
-        if (2 * i).is_multiple_of(LEAVES) {
-            // the next leaves' schedules, a missing seed's from a zero key, unused
-            batch = core::array::from_fn(|_| seeds.next().expect("N_i seeds"));
-            ciphers.rekey(&batch.map(|sd| sd.copied().unwrap_or(L::Seed::ZERO)));
-        }
-        let expand = |k: usize, out: &mut [u8]| match batch[k] {
-            Some(_) => ciphers.ctr(k, &block, out),
-            None => out.fill(0),
-        };
-        let k = (2 * i) % LEAVES;
-        let left = &mut slots[top * l..(top + 1) * l];
-        expand(k, left);
-        expand(k + 1, &mut right);
-        // level 0: the right leaf counts for bit 0, the parent is the sum of both
-        xor_into(&mut rows[..l], &right);
-        xor_into(left, &right);
-        top += 1;
-        // merge complete subtrees: level d + 1 closes after 2^(d + 1) pairs
-        for d in 0..depth - 1 {
-            if (i + 1) % (1 << (d + 1)) != 0 {
-                break;
-            }
-            let (below, above) = slots.split_at_mut((top - 1) * l);
-            let r = &above[..l];
-            xor_into(&mut rows[(d + 1) * l..(d + 2) * l], r);
-            xor_into(&mut below[(top - 2) * l..], r);
-            top -= 1;
+    let mut converter = Converter::<L>::new(profile, round, iv, rows, lhat_bytes, u.is_some());
+    let mut count = 0;
+    for seed in seeds {
+        converter.push(seed, &mut ciphers);
+        count += 1;
+    }
+    debug_assert_eq!(count, profile.leaves_of(round));
+    converter.finish(u);
+}
+
+/// `ConvertToVOLE` of one instance, fed its leaf seeds in order ([`Converter::push`]) and done
+/// when all have come ([`Converter::finish`]): the stack of the partial sums of its subtrees, in
+/// `depth` slots of $`\hat\ell / 8`$ bytes, and its rows of $`V`$. After pair `i` the stack holds
+/// one sum per set bit of `i` and the new pair, `popcount(i) + 1 <= depth` of them. The
+/// expansions of the leaf seeds and their sums add up to `u_i`, which masks the witness: the slots
+/// are reused rather than allocated per leaf, in a buffer wiped when it goes back if they are the
+/// prover's. The schedules of the leaves expand [`LEAVES`] seeds at a time, in an `Expansion`
+/// that the caller passes, so that the converters of several instances share one.
+pub(crate) struct Converter<'a, L: Level> {
+    block: [u8; 16],
+    depth: usize,
+    l: usize,
+    rows: &'a mut [u8],
+    slots: Buf<u8>,
+    right: Scratch,
+    top: usize,
+    pairs: usize,
+    /// The seeds of the next batch, secret, zero for a leaf that contributes zero, which
+    /// `present` marks false: wiped once, when the converter is dropped.
+    batch: [L::Seed; LEAVES],
+    present: [bool; LEAVES],
+    filled: usize,
+}
+
+impl<'a, L: Level> Converter<'a, L> {
+    /// The converter of instance `round`, whose `depth` rows are `rows`, zeroed here; `secret`
+    /// for the prover's, whose slots are wiped.
+    pub(crate) fn new(
+        profile: &Profile<L>,
+        round: usize,
+        iv: &Iv,
+        rows: &'a mut [u8],
+        lhat_bytes: usize,
+        secret: bool,
+    ) -> Self {
+        let n = profile.leaves_of(round);
+        let depth = profile.depth(round);
+        debug_assert!(n.is_multiple_of(LEAVES));
+        rows.fill(0);
+        Self {
+            block: first_block(iv, round as u32 + TWEAK_OFFSET),
+            depth,
+            l: lhat_bytes,
+            rows,
+            slots: Buf::<u8>::zeroed(depth.max(1) * lhat_bytes, secret),
+            right: Scratch::zeroed(lhat_bytes),
+            top: 0,
+            pairs: 0,
+            batch: [L::Seed::ZERO; LEAVES],
+            present: [false; LEAVES],
+            filled: 0,
         }
     }
-    debug_assert_eq!(top, 1);
-    if let Some(u) = u {
-        u.copy_from_slice(&slots[..l]);
+
+    /// The next leaf's seed, `None` for a leaf that contributes zero.
+    #[inline]
+    pub(crate) fn push(&mut self, seed: Option<&L::Seed>, ciphers: &mut L::Expansion) {
+        // a missing seed's schedule from a zero key, unused
+        self.batch[self.filled] = seed.copied().unwrap_or(L::Seed::ZERO);
+        self.present[self.filled] = seed.is_some();
+        self.filled += 1;
+        if self.filled == LEAVES {
+            self.run_batch(ciphers);
+            self.filled = 0;
+        }
+    }
+
+    /// The pairs of the batch at hand ([`run_pairs`]).
+    fn run_batch(&mut self, ciphers: &mut L::Expansion) {
+        run_pairs::<L>(
+            Pairs {
+                block: &self.block,
+                depth: self.depth,
+                l: self.l,
+                rows: self.rows,
+                slots: &mut self.slots,
+                right: &mut self.right,
+                top: &mut self.top,
+                pairs: &mut self.pairs,
+            },
+            &self.batch,
+            &self.present,
+            ciphers,
+        );
+    }
+
+    /// Done: $`u_i`$, the sum of every leaf's expansion, into `u`.
+    pub(crate) fn finish(self, u: Option<&mut [u8]>) {
+        debug_assert_eq!((self.filled, self.top), (0, 1));
+        if let Some(u) = u {
+            u.copy_from_slice(&self.slots[..self.l]);
+        }
+    }
+}
+
+/// The state of one instance's `ConvertToVOLE` that a batch of leaves advances: its rows, the
+/// stack of partial sums, a scratch row, the stack's height and the pairs done.
+struct Pairs<'s> {
+    block: &'s [u8; 16],
+    depth: usize,
+    l: usize,
+    rows: &'s mut [u8],
+    slots: &'s mut [u8],
+    right: &'s mut [u8],
+    top: &'s mut usize,
+    pairs: &'s mut usize,
+}
+
+/// The pairs of a batch of [`LEAVES`] leaves, `batch` their seeds, `present` false for a leaf that
+/// contributes zero: each pair's left leaf onto the stack, its right one added to it and to row 0,
+/// then the subtrees that close merged.
+fn run_pairs<L: Level>(
+    st: Pairs<'_>,
+    batch: &[L::Seed; LEAVES],
+    present: &[bool; LEAVES],
+    ciphers: &mut L::Expansion,
+) {
+    ciphers.rekey(batch);
+    let l = st.l;
+    for k in (0..LEAVES).step_by(2) {
+        let i = *st.pairs;
+        let left = &mut st.slots[*st.top * l..(*st.top + 1) * l];
+        for (n, out) in [(k, &mut *left), (k + 1, &mut *st.right)] {
+            if present[n] {
+                ciphers.ctr(n, st.block, out);
+            } else {
+                out.fill(0);
+            }
+        }
+        // level 0: the right leaf counts for bit 0, the parent is the sum of both
+        xor_into(&mut st.rows[..l], st.right);
+        xor_into(left, st.right);
+        *st.top += 1;
+        // merge complete subtrees: level d + 1 closes after 2^(d + 1) pairs
+        for d in 0..st.depth - 1 {
+            if !(i + 1).is_multiple_of(1 << (d + 1)) {
+                break;
+            }
+            let (below, above) = st.slots.split_at_mut((*st.top - 1) * l);
+            let r = &above[..l];
+            xor_into(&mut st.rows[(d + 1) * l..(d + 2) * l], r);
+            xor_into(&mut below[(*st.top - 2) * l..], r);
+            *st.top -= 1;
+        }
+        *st.pairs += 1;
+    }
+}
+
+impl<L: Level> Drop for Converter<'_, L> {
+    fn drop(&mut self) {
+        if side_channel_toolkit::wipe::ENABLED {
+            for seed in &mut self.batch {
+                side_channel_toolkit::wipe::wipe(seed.as_bytes_mut());
+            }
+        }
     }
 }
 
@@ -199,8 +316,7 @@ pub fn commit<L: Level>(
     iv: &Iv,
     lhat_bytes: usize,
 ) -> VoleCommitment<L> {
-    let Commitment { com, decom, seeds } = bavc::commit(profile, r, iv);
-    let (v, us) = expand(profile, &seeds, iv, lhat_bytes);
+    let (com, decom, v, us) = commit_with::<L, bavc::Hashed>(profile, r, iv, lhat_bytes);
     let (l, tau) = (lhat_bytes, profile.tau());
     let mut c = Buf::zeroed((tau - 1) * l, true);
     let (u0, rest) = us.split_at(l);
@@ -210,9 +326,8 @@ pub fn commit<L: Level>(
         }
     }
     let u = Secret::new(u0.to_vec());
-    // wiped as they go back
+    // wiped as it goes back
     drop(us);
-    drop(seeds);
     VoleCommitment {
         com,
         decom,
@@ -278,16 +393,218 @@ pub fn reconstruct<L: Level>(
     iv: &Iv,
     lhat_bytes: usize,
 ) -> Option<(L::Com, Rows)> {
-    let (com, seeds) = bavc::reconstruct(profile, coms, nodes, i_delta, iv)?;
-    Some((
-        com,
-        reconstruct_rows(profile, &seeds, i_delta, iv, lhat_bytes, c, lhat_bytes),
-    ))
+    reconstruct_with::<L, bavc::Hashed>(
+        profile, coms, nodes, i_delta, iv, lhat_bytes, c, lhat_bytes,
+    )
 }
 
-/// `ConvertToVOLE` of every instance, the verifier's, from the seeds of every leaf but the hidden
-/// ones: the $`\lambda`$ rows of $`Q`$, the corrections $`c_i`$ (of `c_bytes` bytes each, the
-/// first bytes of a row that they correct) added to the rows of the set bits of $`\Delta_i`$.
+/// Whether the vector commitment streams the seeds of its leaves into `ConvertToVOLE` rather
+/// than gather all $`L`$ of them first: with the feature `low-memory`, on one thread, where the
+/// instances' stacks of partial sums, which then live at once, take less than the seeds.
+fn streams<L: Level>(profile: &Profile<L>, lhat_bytes: usize) -> bool {
+    if !cfg!(feature = "low-memory") || par::PARALLEL {
+        return false;
+    }
+    let stacks: usize = (0..profile.tau())
+        .map(|i| (profile.depth(i) + 1) * lhat_bytes)
+        .sum();
+    stacks < profile.leaves() * core::mem::size_of::<L::Seed>()
+}
+
+/// The most instances of a profile: 33, of FAEST-256f v3.
+const MAX_TAU: usize = 33;
+
+/// `ConvertToVOLE` of every instance at once, fed by a streamed commitment or reconstruction
+/// (`bavc::SeedSink`): each instance's state ([`Pairs`]) in buffers of plain values, its stack of
+/// partial sums and its batch of seeds on the heap, wiped when they go back if they are the
+/// prover's, so that nothing freed holds a copy of a seed, and one scratch row and one set of
+/// schedules for all of them.
+struct Converters<'a, L: Level> {
+    profile: &'a Profile<L>,
+    l: usize,
+    /// The rows of every instance, one after the other.
+    rows: &'a mut [u8],
+    /// The stack of partial sums of every instance, `depth.max(1)` rows each, one after the other.
+    slots: Buf<u8>,
+    right: Buf<u8>,
+    /// The batch of seeds at hand of every instance, [`LEAVES`] each.
+    batches: Buf<L::Seed>,
+    present: [[bool; LEAVES]; MAX_TAU],
+    filled: [usize; MAX_TAU],
+    top: [usize; MAX_TAU],
+    pairs: [usize; MAX_TAU],
+    blocks: [[u8; 16]; MAX_TAU],
+    ciphers: L::Expansion,
+}
+
+impl<'a, L: Level> Converters<'a, L> {
+    /// The converters of the instances, whose rows `rows` holds one after the other, zeroed here;
+    /// `secret` for the prover's.
+    fn new(profile: &'a Profile<L>, iv: &Iv, rows: &'a mut [u8], l: usize, secret: bool) -> Self {
+        let tau = profile.tau();
+        assert!(tau <= MAX_TAU);
+        rows.fill(0);
+        let slots = (0..tau).map(|i| profile.depth(i).max(1)).sum::<usize>() * l;
+        Self {
+            profile,
+            l,
+            rows,
+            slots: Buf::zeroed(slots, secret),
+            right: Buf::zeroed(l, secret),
+            batches: Buf::zeroed(tau * LEAVES, secret),
+            present: [[false; LEAVES]; MAX_TAU],
+            filled: [0; MAX_TAU],
+            top: [0; MAX_TAU],
+            pairs: [0; MAX_TAU],
+            blocks: core::array::from_fn(|i| first_block(iv, i as u32 + TWEAK_OFFSET)),
+            ciphers: L::Expansion::new(&[L::Seed::ZERO; LEAVES]),
+        }
+    }
+
+    /// The offsets of instance `i`'s rows and stack.
+    fn offsets(&self, i: usize) -> (usize, usize) {
+        let rows = self.profile.bit_offset(i) * self.l;
+        let slots: usize = (0..i).map(|k| self.profile.depth(k).max(1)).sum::<usize>() * self.l;
+        (rows, slots)
+    }
+
+    /// The next leaf's seed of instance `i`, `None` for a leaf that contributes zero.
+    fn push(&mut self, i: usize, seed: Option<&L::Seed>) {
+        let k = self.filled[i];
+        // a missing seed's schedule from a zero key, unused
+        self.batches[i * LEAVES + k] = seed.copied().unwrap_or(L::Seed::ZERO);
+        self.present[i][k] = seed.is_some();
+        self.filled[i] += 1;
+        if self.filled[i] < LEAVES {
+            return;
+        }
+        self.filled[i] = 0;
+        let (depth, l) = (self.profile.depth(i), self.l);
+        let (rows_at, slots_at) = self.offsets(i);
+        let batch: &[L::Seed; LEAVES] = (&self.batches[i * LEAVES..(i + 1) * LEAVES])
+            .try_into()
+            .expect("a batch");
+        run_pairs::<L>(
+            Pairs {
+                block: &self.blocks[i],
+                depth,
+                l,
+                rows: &mut self.rows[rows_at..rows_at + depth * l],
+                slots: &mut self.slots[slots_at..slots_at + depth.max(1) * l],
+                right: &mut self.right,
+                top: &mut self.top[i],
+                pairs: &mut self.pairs[i],
+            },
+            batch,
+            &self.present[i],
+            &mut self.ciphers,
+        );
+    }
+
+    /// Done: each instance's sum of all its leaves' expansions into `totals`, one after the other.
+    fn finish(self, totals: &mut [u8], l: usize) {
+        for (i, total) in totals.chunks_mut(l).enumerate().take(self.profile.tau()) {
+            debug_assert_eq!((self.filled[i], self.top[i]), (0, 1));
+            let (_, slots_at) = self.offsets(i);
+            total.copy_from_slice(&self.slots[slots_at..slots_at + l]);
+        }
+    }
+}
+
+impl<L: Level> bavc::SeedSink<L> for Converters<'_, L> {
+    fn seeds(&mut self, inst: usize, seeds: &[L::Seed; crate::prg::LEAVES], hidden: Option<usize>) {
+        for (k, seed) in seeds.iter().enumerate() {
+            self.push(inst, (hidden != Some(k)).then_some(seed));
+        }
+    }
+}
+
+/// `BAVC.Commit` and `ConvertToVOLE` of every instance, the prover's, with the leaves `K`: the
+/// commitment, the decommitment, the rows of $`V`$ and the $`u_i`$, one after the other, secret.
+/// The seeds of the leaves stream into the conversion where that takes less memory ([`streams`]),
+/// else they are gathered first and expand instance by instance, as tasks with the feature
+/// `parallel`.
+pub(crate) fn commit_with<L: Level, K: bavc::Leaves<L>>(
+    profile: &Profile<L>,
+    r: &L::Seed,
+    iv: &Iv,
+    lhat_bytes: usize,
+) -> (L::Com, Decommitment<L, K>, Rows, Buf<u8>) {
+    let (l, tau) = (lhat_bytes, profile.tau());
+    if !streams(profile, l) {
+        let Commitment { com, decom, seeds } = bavc::commit_with::<L, K>(profile, r, iv);
+        let (v, us) = expand(profile, &seeds, iv, l);
+        // wiped as they go back
+        drop(seeds);
+        return (com, decom, v, us);
+    }
+    let mut v = Rows::zero(l, L::LAMBDA, true);
+    // every `u_i` in place: as secret as `u`, since `u_i ⊕ c_i = u`
+    let mut us = Buf::<u8>::zeroed(tau * l, true);
+    let (com, decom) = {
+        let rows = v.rows_mut(0, profile.bit_offset(tau));
+        let mut sink = Converters::<L>::new(profile, iv, rows, l, true);
+        let out = bavc::commit_streamed::<L, K, _>(profile, r, iv, &mut sink);
+        sink.finish(&mut us, l);
+        out
+    };
+    (com, decom, v, us)
+}
+
+/// `BAVC.Reconstruct` and `ConvertToVOLE` of every instance, the verifier's, with the leaves `K`:
+/// the commitment and the rows of $`Q`$, the corrections $`c_i`$ (of `c_bytes` bytes each)
+/// added, or `None` for a malformed opening. Streamed where that takes less memory ([`streams`]):
+/// the leaves of each instance then come in the order of their index $`j`$ rather than of
+/// $`j \oplus \Delta_i`$, which the rows of the set bits of $`\Delta_i`$ make up for afterwards.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reconstruct_with<L: Level, K: bavc::Leaves<L>>(
+    profile: &Profile<L>,
+    coms: &[K::Com],
+    nodes: &[L::Seed],
+    i_delta: &[usize],
+    iv: &Iv,
+    lhat_bytes: usize,
+    c: &[u8],
+    c_bytes: usize,
+) -> Option<(L::Com, Rows)> {
+    let (l, tau) = (lhat_bytes, profile.tau());
+    if !streams(profile, l) {
+        let (com, seeds) = bavc::reconstruct_with::<L, K>(profile, coms, nodes, i_delta, iv)?;
+        let q = reconstruct_rows(profile, &seeds, i_delta, iv, l, c, c_bytes);
+        return Some((com, q));
+    }
+    let mut q = Rows::zero(l, L::LAMBDA, false);
+    // each instance's sum of all its leaves' expansions, the hidden one zero
+    let mut totals = Buf::<u8>::zeroed(tau * l, false);
+    let com = {
+        let rows = q.rows_mut(0, profile.bit_offset(tau));
+        let mut sink = Converters::<L>::new(profile, iv, rows, l, false);
+        let com =
+            bavc::reconstruct_streamed::<L, K, _>(profile, coms, nodes, i_delta, iv, &mut sink)?;
+        sink.finish(&mut totals, l);
+        com
+    };
+    // Row b of instance i sums the leaves whose bit b of j is set: where bit b of Δ_i is set, those
+    // whose bit b of j ⊕ Δ_i is set are the others, the sum of all plus row b. Then c_i.
+    for (i, &delta_i) in i_delta.iter().enumerate() {
+        let rows = q.rows_mut(profile.bit_offset(i), profile.depth(i));
+        let total = &totals[i * l..(i + 1) * l];
+        for (b, row) in rows.chunks_mut(l).enumerate() {
+            if (delta_i >> b) & 1 == 1 {
+                xor_into(row, total);
+                if i != 0 {
+                    xor_into(&mut row[..c_bytes], &c[(i - 1) * c_bytes..i * c_bytes]);
+                }
+            }
+        }
+    }
+    Some((com, q))
+}
+
+/// `ConvertToVOLE` of every instance, the verifier's, from the seeds of every leaf in the order of
+/// the instances, the hidden ones zero ([`bavc::reconstruct`]): the $`\lambda`$ rows of $`Q`$, the
+/// corrections $`c_i`$ (of `c_bytes` bytes each, the first bytes of a row that they correct) added
+/// to the rows of the set bits of $`\Delta_i`$.
 pub(crate) fn reconstruct_rows<L: Level>(
     profile: &Profile<L>,
     seeds: &[L::Seed],
@@ -311,18 +628,9 @@ pub(crate) fn reconstruct_rows<L: Level>(
             par::for_each_chunk(par::Data::Public, rows, depth * l, |k, rows| {
                 let i = first + k;
                 let delta_i = i_delta[i];
-                // the seeds of the instances before i, all but one leaf of each
-                let offset = profile.leaf_offset(i) - i;
-                let seeds_i = &seeds[offset..offset + n - 1];
+                let seeds_i = &seeds[profile.leaf_offset(i)..profile.leaf_offset(i) + n];
                 // index j ⊕ Δ_i: the hidden leaf comes first, as zero
-                let ordered = (0..n).map(|jx| {
-                    if jx == 0 {
-                        None
-                    } else {
-                        let j = jx ^ delta_i;
-                        Some(&seeds_i[if j < delta_i { j } else { j - 1 }])
-                    }
-                });
+                let ordered = (0..n).map(|jx| (jx != 0).then(|| &seeds_i[jx ^ delta_i]));
                 convert_to_vole::<L>(profile, i, ordered, iv, rows, l, None);
                 if i != 0 {
                     let ci = &c[(i - 1) * c_bytes..i * c_bytes];
