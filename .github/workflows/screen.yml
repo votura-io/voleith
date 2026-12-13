@@ -20,6 +20,10 @@ on:
         description: "The runner label"
         required: true
         default: "ubuntu-latest"
+      batches:
+        description: "Calls of a measurement to compare, a process each (0: the toolkit's choice)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -36,9 +40,23 @@ jobs:
       - run: |
           grep -m1 'model name' /proc/cpuinfo || lscpu | grep -E '^(Vendor ID|Model name)' \
             || sysctl -n machdep.cpu.brand_string || true
-      # Every function aligned to 64 bytes, as CI's screen (ci.yml)
-      - run: >
-          cargo run --locked --release --example timing_screen --
-          --measurements "${{ inputs.measurements }}" "${{ inputs.filter }}"
+      # Every function aligned to 64 bytes, as CI's screen (ci.yml). With `batches`, the screen once
+      # per batch, each in a process of its own, with the statistics of each order (`--detail`):
+      # the same machine for every batch, as GitHub picks the runner.
+      - run: |
+          if [ -z "$BATCHES" ]; then
+            cargo run --locked --release --example timing_screen -- \
+              --measurements "$MEASUREMENTS" "$FILTER"
+          else
+            status=0
+            for b in $BATCHES; do
+              cargo run --locked --release --example timing_screen -- \
+                --measurements "$MEASUREMENTS" --batch "$b" --detail "$FILTER" || status=1
+            done
+            exit $status
+          fi
         env:
           RUSTFLAGS: -C llvm-args=-align-all-functions=6
+          BATCHES: ${{ inputs.batches }}
+          MEASUREMENTS: ${{ inputs.measurements }}
+          FILTER: ${{ inputs.filter }}

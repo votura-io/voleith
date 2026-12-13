@@ -5,7 +5,8 @@
 //! show one: it shows that the test sees a leak where there is one.
 //!
 //! ```text
-//! cargo run --release --example timing_screen -- [--measurements N] [--no-dit] [FILTER]
+//! cargo run --release --example timing_screen -- [--measurements N] [--no-dit] [--batch N]
+//!     [--detail] [FILTER]
 //! ```
 //!
 //! Each line is the report of one test (`timing::Report`): the measurements, the means per call
@@ -24,17 +25,26 @@
 //! makes it do (side-channel-toolkit's `timing_repeated_values`). Witnesses, seeds of leaves and
 //! rows stay as they are. On AArch64 the targets run with DIT set, as `prove` sets it with the
 //! feature `constant-time`, unless `--no-dit`.
+//!
+//! `--batch N` sets the calls of a measurement of the targets that choose their own
+//! ([`SHORT_BATCH`]), `--batch 0` leaves them the toolkit's choice: for comparing the two on one
+//! machine (`.github/workflows/screen.yml`). `--detail` adds a line to each test: the calls of a
+//! measurement and the largest first-order and second-order statistics with their crops.
 
 #[path = "../tests/common/mod.rs"]
 mod common;
 
-use std::{hint::black_box, process::ExitCode};
+use std::{
+    hint::black_box,
+    process::ExitCode,
+    sync::atomic::{AtomicUsize, Ordering::Relaxed},
+};
 
 use common::Products;
 use side_channel_toolkit::{
     ct::Mask,
     dit,
-    timing::{Clock, Report, Rng, Test},
+    timing::{Clock, Order, Report, Rng, Test},
 };
 use voleith::{
     Field, Gf128, Gf192, Gf256, L192, L256, Level, Statement,
@@ -143,6 +153,30 @@ fn tags(rng: &mut Rng) -> [Gf128; WITNESS_BITS] {
     core::array::from_fn(|_| Gf128(u128_of(rng)))
 }
 
+/// The calls of a measurement of a product of about a nanosecond, rather than the toolkit's
+/// default of about 50 steps of the clock: on GitHub's Apple M1 runners, whose clock ticks at
+/// 24 MHz, those were about 52 ticks, and the control of the product in GF(2^128) flagged on 4 of
+/// 5 first tries of CI from 0.3.2 on, at 1,000,000 measurements once at |t| 21.77 with equal means
+/// (second order, the fastest 29.3 % of the measurements). The likely cause, not confirmed, is
+/// that the toolkit's work before a measurement differs between the classes and moves where the
+/// measurement starts within a tick, which over so few ticks shows in their counts. With these
+/// calls a measurement takes about 600 ticks there (25 us).
+const SHORT_BATCH: usize = 1 << 14;
+
+/// `--batch`: the calls of a measurement of the targets that choose their own, 0 for the toolkit's
+/// choice, `usize::MAX` (the default) for their own.
+static BATCH: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+/// `test` with the calls of a measurement of a target that chooses `own`, unless `--batch` says
+/// otherwise.
+fn batched(test: Test, own: usize) -> Test {
+    match BATCH.load(Relaxed) {
+        usize::MAX => test.batch(own),
+        0 => test,
+        n => test.batch(n),
+    }
+}
+
 const TARGETS: &[Target] = &[
     Target {
         name: "product in GF(2^128), the build's backend, secret factor",
@@ -150,11 +184,13 @@ const TARGETS: &[Target] = &[
         run: |test, control| {
             let fixed = |rng: &mut Rng| (shares(SECRET, rng), u128_of(rng));
             let random = |rng: &mut Rng| (shares(u128_of(rng), rng), u128_of(rng));
-            expect(
-                test.run(fixed, draw(control, fixed, random), |((a, b), p)| {
+            expect(batched(test, SHORT_BATCH).run(
+                fixed,
+                draw(control, fixed, random),
+                |((a, b), p)| {
                     let _ = black_box(Gf128(*a ^ *b) * Gf128(*p));
-                }),
-            )
+                },
+            ))
         },
     },
     Target {
@@ -736,8 +772,38 @@ const TARGETS: &[Target] = &[
 ];
 
 fn usage() -> ExitCode {
-    eprintln!("usage: timing_screen [--measurements N] [--no-dit] [FILTER]");
+    eprintln!("usage: timing_screen [--measurements N] [--no-dit] [--batch N] [--detail] [FILTER]");
     ExitCode::from(2)
+}
+
+/// `--detail`: whether a report's line is followed by that of its statistics, 1 if so.
+static DETAIL: AtomicUsize = AtomicUsize::new(0);
+
+/// The report's line, and with `--detail` a line with the calls of a measurement and the largest
+/// statistic of each order, with its crop.
+fn print_report(verdict: &str, label: &str, report: &Report) {
+    println!("{verdict:<5} {label:<8} {report}");
+    if DETAIL.load(Relaxed) == 0 {
+        return;
+    }
+    let largest = |order: Order| {
+        report
+            .analysis
+            .statistics
+            .iter()
+            .filter(|s| s.order == order)
+            .max_by(|a, b| a.t.abs().total_cmp(&b.t.abs()))
+            .map_or(String::from("none"), |s| match s.crop {
+                Some(c) => format!("|t| {:.2} cropped at {:.1} %", s.t.abs(), 100.0 * c),
+                None => format!("|t| {:.2} uncropped", s.t.abs()),
+            })
+    };
+    println!(
+        "      detail: batch {}, first order {}, second order {}",
+        report.batch,
+        largest(Order::First),
+        largest(Order::Second)
+    );
 }
 
 /// Runs test `control` of the target at `index` with the seed of a repeat and prints its line:
@@ -759,7 +825,7 @@ fn repeat(index: usize, control: bool, clock: Clock, measurements: Option<usize>
     }
     let report = (target.run)(test, control);
     let ok = report.leak() == expected;
-    println!("{:<5} {label:<8} {report}", if ok { "ok" } else { "FAIL" });
+    print_report(if ok { "ok" } else { "FAIL" }, label, &report);
     Some(ok)
 }
 
@@ -777,6 +843,12 @@ fn repeat_in_new_process(
     }
     if !use_dit {
         cmd.arg("--no-dit");
+    }
+    if BATCH.load(Relaxed) != usize::MAX {
+        cmd.arg("--batch").arg(BATCH.load(Relaxed).to_string());
+    }
+    if DETAIL.load(Relaxed) != 0 {
+        cmd.arg("--detail");
     }
     cmd.arg("--repeat")
         .arg(index.to_string())
@@ -805,6 +877,11 @@ fn main() -> ExitCode {
                 None => return usage(),
             },
             "--no-dit" => use_dit = false,
+            "--batch" => match args.next().and_then(|n| n.parse().ok()) {
+                Some(n) => BATCH.store(n, Relaxed),
+                None => return usage(),
+            },
+            "--detail" => DETAIL.store(1, Relaxed),
             "--repeat" => {
                 let index = args.next().and_then(|i| i.parse::<usize>().ok());
                 let control = match args.next().as_deref() {
@@ -859,11 +936,11 @@ fn main() -> ExitCode {
             let report = (target.run)(test, control);
             let mut ok = report.leak() == expected;
             if ok {
-                println!("{:<5} {label:<8} {report}", "ok");
+                print_report("ok", label, &report);
             } else {
                 // a verdict that is not the expected one is tested again, with another seed, in a
                 // new process (the module's docs), or in this one if the program cannot run itself
-                println!("{:<5} {label:<8} {report}", "again");
+                print_report("again", label, &report);
                 repeated += 1;
                 ok = match repeat_in_new_process(index, control, measurements, use_dit) {
                     Some(ok) => ok,

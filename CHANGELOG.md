@@ -52,6 +52,11 @@ Milestone 0.4.2, in progress: less memory, and `no_std`.
   i686 target with an operating system.
 - The tests of the gadgets are four crates, `tests/gadgets_*.rs`, rather than `tests/gadgets.rs`,
   so that they compile in parallel: CI's build of the tests waited for that one crate.
+- The timing screen times the product in GF(2^128) of the build's backend with 16,384 calls a
+  measurement rather than the toolkit's choice of about 50 steps of the clock. On GitHub's Apple
+  M1 runners, whose clock ticks at 24 MHz, that was about 52 ticks, and the target's control
+  flagged on 4 of 5 first tries from 0.3.2 on, once with equal means at |t| 21.77 in 1,000,000
+  measurements. `--batch` and `--detail` let `screen.yml` compare batches on one runner.
 
 ## [0.3.3] - 2026-12-13
 
