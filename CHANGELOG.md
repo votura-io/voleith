@@ -34,17 +34,23 @@ signing with FAEST-128f on the M4, was 0.97 with every function aligned to 64 by
   for the Rijndael in the clear with 4, 6 and 8 columns, the inspection of freed and kept memory
   (`tests/wipe.rs`) and the depth of the stack (`examples/stack_depth.rs`) of a signature, a fuzz
   target of `faest::em::verify`, and benchmarks of signing and verifying.
-- CI keeps cargo's times of each unit that the first step of each test job builds, as an
-  artifact of the run.
+- CI keeps cargo's times of each unit that each test job builds, as an artifact of the run.
 
 ### Changed
 
 - The signing and the verification of FAEST, and of FAEST-EM, are compiled once, in the library,
   for each level and kind of leaves: the public functions, generic over the level, call functions
-  that are not. A crate that signs no longer compiles them. On four cores of an AMD EPYC,
-  `tests/faest.rs` built in 4 s rather than 258 s, and a clean build of every test, FAEST-EM's
-  included, in 10 min 14 s against 10 min 28 s for 0.3.2 (2,171 against 2,253 s of CPU): the
-  library itself now takes 178 s, which the tests' crates wait for.
+  that are not. A crate that signs no longer compiles them. Built as CI builds the tests, without
+  incremental compilation, on four cores of an AMD EPYC, every test with FAEST-EM took 3,617 s of
+  CPU, against 4,898 s with the signing compiled in each crate that signs (one round). Against
+  0.3.2's tests it took 0.99 to 1.08 times the CPU and 1.10 to 1.25 times the wall time (three
+  rounds): no test links before the library is built, which took 6 to 8 s in 0.3.2 and 494 to
+  582 s now. On GitHub's runners a step of tests took 17 to 18 min rather than 12 to 13.5 on Linux, and
+  62 to 69 min rather than 46 to 52 on Windows.
+- CI runs the tests with each of their five sets of features (default, `constant-time`, without
+  default features, `parallel`, and `parallel` with `constant-time`) as a job of its own, on each
+  system and toolchain: the five in one job took over 6 hours, GitHub's limit for a job, on
+  Windows with Rust 1.95.
 - Hidden from the API, and free to change in any version: the vector commitment takes the kind of
   its leaves as a type (`bavc::Leaves`, `Hashed` and `Plain`, `commit_with`, `reconstruct_with`),
   `Level::Com` is kept in the process's buffers, and those of `[u8; 64]` are among the kept kinds

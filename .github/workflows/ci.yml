@@ -47,12 +47,22 @@ jobs:
       - run: cargo clippy --locked --all-targets --no-default-features -- -D warnings
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
+  # Each set of features is a job of its own: every set builds the library and the tests again, and
+  # the five in one job took over 6 hours, GitHub's limit for a job, on Windows with Rust 1.95 once
+  # the library compiled the signatures of FAEST and FAEST-EM (no test links before it is built).
   test:
+    name: test (${{ matrix.os }}, ${{ matrix.toolchain }}, ${{ matrix.features.name }})
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
         toolchain: ["1.95", stable]
+        features:
+          - { name: default, args: "" }
+          - { name: constant-time, args: "--features constant-time" }
+          - { name: no-default-features, args: "--no-default-features" }
+          - { name: parallel, args: "--features parallel" }
+          - { name: parallel-constant-time, args: "--features parallel,constant-time" }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -60,18 +70,14 @@ jobs:
         with:
           toolchain: ${{ matrix.toolchain }}
       # cargo's times of each unit built, kept with the run: what each test crate costs to compile,
-      # which took most of the job's time once FAEST came
-      - run: cargo test --locked --timings
+      # which takes most of the job's time
+      - run: cargo test --locked --timings ${{ matrix.features.args }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: timings-${{ matrix.os }}-${{ matrix.toolchain }}
+          name: timings-${{ matrix.os }}-${{ matrix.toolchain }}-${{ matrix.features.name }}
           path: target/cargo-timings/cargo-timing.html
           retention-days: 30
-      - run: cargo test --locked --features constant-time
-      - run: cargo test --locked --no-default-features
-      - run: cargo test --locked --features parallel
-      - run: cargo test --locked --features parallel,constant-time
 
   # The portable carry-less multiplication on x86-64 and arm64, which processors without PCLMULQDQ
   # or PMULL run: the test vectors of faest-rs and the pinned proofs on that path.

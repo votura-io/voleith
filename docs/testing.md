@@ -1,9 +1,10 @@
 # What is tested
 
-CI runs the tests on x86-64 and arm64 Linux, macOS and Windows, with the default features, with
-`constant-time` and without default features. It runs them again with the portable code
-(`--cfg voleith_portable`) and on 32-bit x86. The checks of constant time and wiping are described
-in [side-channels.md](side-channels.md).
+CI runs the tests on x86-64 and arm64 Linux, macOS and Windows, with Rust 1.95 and the latest
+stable Rust, with the default features, with `constant-time`, without default features, with
+`parallel`, and with `parallel` and `constant-time`, each a job of its own. It runs them again
+with the portable code (`--cfg voleith_portable`) and on 32-bit x86. The checks of constant time
+and wiping are described in [side-channels.md](side-channels.md).
 
 ## Known answers of FAEST
 
