@@ -9,8 +9,9 @@ checked, what the checks found and where they stop.
 * It builds the values of the witness bits and bytes with side-channel-toolkit's `ct::Mask`,
   without branches (`cs::x_if_bit`, `cs::byte_term`).
 * Its other work on the witness is XOR, Keccak without tables, the transposition of the rows of
-  `V` by shifts and masks, and products in the field of the level, GF(2¹²⁸), GF(2¹⁹²) or
-  GF(2²⁵⁶):
+  `V` by shifts and masks, with the feature `low-memory` after moving their cells in their own
+  buffer to addresses that depend on the numbers of rows and cells only, and products in the field
+  of the level, GF(2¹²⁸), GF(2¹⁹²) or GF(2²⁵⁶):
   * PMULL on AArch64, whose timing Arm guarantees for all data under its DIT setting. `prove` sets
     DIT where the processor has it, with the feature `constant-time`.
   * PCLMULQDQ on x86-64, which multiplies in registers.
@@ -112,6 +113,16 @@ standard library, and stopped at calls of `bzero`, `memcpy` and side-channel-too
 check that it would see a leak, it flags the two functions that are documented for public values
 only: the table of the embedding of GF(2⁸), and a power by square and multiply. CI runs it on x86-64
 and arm64 Linux and on macOS, which Memcheck cannot check.
+
+With the feature `low-memory` the rows of `V` can become their columns in their own buffer: the
+bytes after each row's whole cells of 32 bytes go aside, the cells close up and move to their
+places in a group (`vole::permute_cells`), and each group is transposed. The copies and the
+permutation work at addresses that depend on the numbers of rows and cells only, and the
+permutation, which follows its cycles, marks the cells moved in a buffer of its own, on whose bits
+it branches. The
+checker takes every value that a function loads from memory, but from its own stack, for a secret,
+so it would take those public marks for secrets: the permutation has no probe, and Memcheck checks
+it, in CI's job with `low-memory`, with the vector commitment that streams its seeds into the VOLE.
 
 ## Timing
 

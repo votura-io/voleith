@@ -21,11 +21,13 @@ use crate::sealed::Sealed;
 /// An element of $`\mathrm{GF}(2^{192})`$, the field of the level $`\lambda = 192`$: three
 /// little-endian 64-bit limbs, bit `i` of the 192-bit integer the coefficient of $`x^i`$.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, zeroize::Zeroize)]
+#[repr(transparent)]
 pub struct Gf192(pub [u64; 3]);
 
 /// An element of $`\mathrm{GF}(2^{256})`$, the field of the level $`\lambda = 256`$: four
 /// little-endian 64-bit limbs, bit `i` of the 256-bit integer the coefficient of $`x^i`$.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, zeroize::Zeroize)]
+#[repr(transparent)]
 pub struct Gf256(pub [u64; 4]);
 
 impl fmt::Debug for Gf192 {
@@ -304,6 +306,10 @@ macro_rules! large_field {
         }
 
         impl Sealed for $name {}
+
+        // SAFETY: `repr(transparent)` over an array of `u64`.
+        #[allow(unsafe_code)]
+        unsafe impl crate::sealed::Plain for $name {}
 
         #[doc = concat!("An element of the field of ", $level, ".")]
         impl Field for $name {

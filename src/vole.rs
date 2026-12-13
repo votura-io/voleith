@@ -19,12 +19,13 @@ use side_channel_toolkit::wipe::Secret;
 use crate::{
     bavc::{self, Commitment, Decommitment},
     field::Gf128,
-    keep::Buf,
+    keep::{Buf, Kept},
     level::L128,
     level::{Bytes, Expansion, Level},
     par,
     prg::{Iv, first_block},
     profile::Profile,
+    sealed::Plain,
 };
 
 /// The tweak offset of the VOLE expansion.
@@ -36,26 +37,46 @@ use crate::level::LEAVES;
 
 /// $`\lambda`$ rows of $`\hat\ell / 8`$ bytes, in a buffer that the process keeps (`keep`): the
 /// prover's, secret, wiped when it goes back, the verifier's not.
-pub struct Rows {
+pub struct Rows<F: Plain + Kept = Gf128> {
     lhat_bytes: usize,
     /// The rows: $`\lambda`$.
     rows: usize,
-    /// The rows one after the other, then [`SLACK`] zero bytes.
+    /// The rows one after the other, then at least [`SLACK`] zero bytes: in a buffer of bytes,
+    /// which goes back to the slots of bytes, where later buffers of bytes of the proof take it
+    /// again, or with the feature `low-memory`, which keeps nothing, of the elements of the level's
+    /// field `F`, which the rows can become in place ([`transpose_in_place`]).
+    #[cfg(not(feature = "low-memory"))]
     data: Buf<u8>,
+    #[cfg(feature = "low-memory")]
+    data: Buf<F>,
+    #[cfg(not(feature = "low-memory"))]
+    field: core::marker::PhantomData<F>,
 }
+
+/// The rows of a level, in a buffer of its field's elements.
+pub(crate) type LevelRows<L> = Rows<<L as Level>::Field>;
 
 /// The bytes after the last row of [`Rows`], so that [`transpose`] reads 32 bytes from any byte of
 /// a row: those it reads beyond the row (the next row's, or these) only make columns that it does
 /// not write.
 const SLACK: usize = 32;
 
-impl Rows {
-    /// `rows` zero rows, secret ones if `secret`.
+impl<F: Plain + Kept> Rows<F> {
+    /// `rows` zero rows of `lhat_bytes` bytes, secret ones if `secret`.
     pub(crate) fn zero(lhat_bytes: usize, rows: usize, secret: bool) -> Self {
+        let bytes = rows * lhat_bytes + SLACK;
+        #[cfg(not(feature = "low-memory"))]
+        return Self {
+            lhat_bytes,
+            rows,
+            data: Buf::zeroed(bytes, secret),
+            field: core::marker::PhantomData,
+        };
+        #[cfg(feature = "low-memory")]
         Self {
             lhat_bytes,
             rows,
-            data: Buf::zeroed(rows * lhat_bytes + SLACK, secret),
+            data: Buf::zeroed(bytes.div_ceil(core::mem::size_of::<F>()), secret),
         }
     }
 
@@ -64,13 +85,30 @@ impl Rows {
         self.rows
     }
 
+    /// The bytes of the buffer: the rows, then the slack.
+    fn bytes(&self) -> &[u8] {
+        #[cfg(not(feature = "low-memory"))]
+        return &self.data;
+        #[cfg(feature = "low-memory")]
+        crate::sealed::bytes_of(&self.data)
+    }
+
+    /// [`Rows::bytes`], to be written.
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        #[cfg(not(feature = "low-memory"))]
+        return &mut self.data;
+        #[cfg(feature = "low-memory")]
+        crate::sealed::bytes_of_mut(&mut self.data)
+    }
+
     /// Row `b`.
     pub fn row(&self, b: usize) -> &[u8] {
-        &self.data[b * self.lhat_bytes..(b + 1) * self.lhat_bytes]
+        &self.bytes()[b * self.lhat_bytes..(b + 1) * self.lhat_bytes]
     }
 
     fn rows_mut(&mut self, start: usize, count: usize) -> &mut [u8] {
-        &mut self.data[start * self.lhat_bytes..(start + count) * self.lhat_bytes]
+        let l = self.lhat_bytes;
+        &mut self.bytes_mut()[start * l..(start + count) * l]
     }
 
     /// Row `b`, to be written.
@@ -286,7 +324,7 @@ pub struct VoleCommitment<L: Level = L128> {
     /// $`u = u_0`$, $`\hat\ell`$ bits, which mask the witness: wiped on drop.
     pub u: Secret<Vec<u8>>,
     /// The rows of $`V`$.
-    pub v: Rows,
+    pub v: Rows<L::Field>,
     /// The corrections $`c_1, \dots, c_{\tau-1}`$, $`\hat\ell`$ bits each, public, wiped when
     /// they go back too.
     pub c: Buf<u8>,
@@ -345,7 +383,7 @@ pub(crate) fn expand<L: Level>(
     seeds: &[L::Seed],
     iv: &Iv,
     lhat_bytes: usize,
-) -> (Rows, Buf<u8>) {
+) -> (LevelRows<L>, Buf<u8>) {
     let (l, tau, tau1) = (lhat_bytes, profile.tau(), profile.tau1());
     let mut v = Rows::zero(l, L::LAMBDA, true);
     // every `u_i` in place: as secret as `u`, since `u_i ⊕ c_i = u`, and wiped when it goes back
@@ -392,7 +430,7 @@ pub fn reconstruct<L: Level>(
     c: &[u8],
     iv: &Iv,
     lhat_bytes: usize,
-) -> Option<(L::Com, Rows)> {
+) -> Option<(L::Com, LevelRows<L>)> {
     reconstruct_with::<L, bavc::Hashed>(
         profile, coms, nodes, i_delta, iv, lhat_bytes, c, lhat_bytes,
     )
@@ -529,7 +567,7 @@ pub(crate) fn commit_with<L: Level, K: bavc::Leaves<L>>(
     r: &L::Seed,
     iv: &Iv,
     lhat_bytes: usize,
-) -> (L::Com, Decommitment<L, K>, Rows, Buf<u8>) {
+) -> (L::Com, Decommitment<L, K>, LevelRows<L>, Buf<u8>) {
     let (l, tau) = (lhat_bytes, profile.tau());
     if !streams(profile, l) {
         let Commitment { com, decom, seeds } = bavc::commit_with::<L, K>(profile, r, iv);
@@ -566,7 +604,7 @@ pub(crate) fn reconstruct_with<L: Level, K: bavc::Leaves<L>>(
     lhat_bytes: usize,
     c: &[u8],
     c_bytes: usize,
-) -> Option<(L::Com, Rows)> {
+) -> Option<(L::Com, LevelRows<L>)> {
     let (l, tau) = (lhat_bytes, profile.tau());
     if !streams(profile, l) {
         let (com, seeds) = bavc::reconstruct_with::<L, K>(profile, coms, nodes, i_delta, iv)?;
@@ -613,7 +651,7 @@ pub(crate) fn reconstruct_rows<L: Level>(
     lhat_bytes: usize,
     c: &[u8],
     c_bytes: usize,
-) -> Rows {
+) -> LevelRows<L> {
     let (l, tau, tau1) = (lhat_bytes, profile.tau(), profile.tau1());
     let mut q = Rows::zero(l, L::LAMBDA, false);
     {
@@ -656,7 +694,7 @@ pub(crate) fn reconstruct_rows<L: Level>(
 /// # Panics
 /// If `start` is not a multiple of 8 or the positions go beyond the rows.
 #[inline]
-pub fn transpose(rows: &Rows, start: usize, count: usize) -> Buf<Gf128> {
+pub fn transpose(rows: &Rows<Gf128>, start: usize, count: usize) -> Buf<Gf128> {
     transpose_as(par::Data::Secret, rows, start, count)
 }
 
@@ -666,7 +704,12 @@ pub fn transpose(rows: &Rows, start: usize, count: usize) -> Buf<Gf128> {
 /// # Panics
 /// As [`transpose`].
 #[inline(never)]
-pub(crate) fn transpose_as(kind: par::Data, rows: &Rows, start: usize, count: usize) -> Buf<Gf128> {
+pub(crate) fn transpose_as(
+    kind: par::Data,
+    rows: &Rows<Gf128>,
+    start: usize,
+    count: usize,
+) -> Buf<Gf128> {
     assert!(start.is_multiple_of(8) && start / 8 + count.div_ceil(8) <= rows.lhat_bytes);
     // the rows of λ = 128 (the other levels' come with their proofs)
     assert_eq!(rows.rows, 128, "128 rows");
@@ -679,7 +722,7 @@ pub(crate) fn transpose_as(kind: par::Data, rows: &Rows, start: usize, count: us
         let mut m = [[0u64; 4]; 64];
         for (g, group) in groups.as_chunks_mut::<GROUP>().0.iter_mut().enumerate() {
             let offset = start / 8 + GROUP / 8 * (TASK_GROUPS * t + g);
-            transpose_group(&rows.data, rows.lhat_bytes, offset, &mut m, group);
+            transpose_group(rows.bytes(), rows.lhat_bytes, offset, &mut m, group);
         }
     });
     out.truncate(count);
@@ -692,9 +735,9 @@ pub(crate) fn transpose_as(kind: par::Data, rows: &Rows, start: usize, count: us
 ///
 /// # Panics
 /// As [`transpose`], and if the rows are not $`64 R`$.
-pub(crate) fn transpose_wide<F: Wide<R>, const R: usize>(
+pub(crate) fn transpose_wide<F: Wide<R> + Plain, const R: usize>(
     kind: par::Data,
-    rows: &Rows,
+    rows: &Rows<F>,
     start: usize,
     count: usize,
 ) -> Buf<F> {
@@ -702,7 +745,8 @@ pub(crate) fn transpose_wide<F: Wide<R>, const R: usize>(
     assert_eq!(rows.rows, 64 * R, "the rows of the level");
     // every group reads 32 bytes from each row, the last of them in the slack after the rows
     assert!(
-        rows.data.len() >= (64 * R - 1) * rows.lhat_bytes + start / 8 + 32 * count.div_ceil(GROUP)
+        rows.bytes().len()
+            >= (64 * R - 1) * rows.lhat_bytes + start / 8 + 32 * count.div_ceil(GROUP)
     );
     let mut out = Buf::zeroed(count.next_multiple_of(GROUP), kind.is_secret());
     par::for_each_chunk(kind, &mut out, TASK_GROUPS * GROUP, |t, groups| {
@@ -710,7 +754,7 @@ pub(crate) fn transpose_wide<F: Wide<R>, const R: usize>(
         let mut limbs = [[0u64; R]; GROUP];
         for (g, group) in groups.as_chunks_mut::<GROUP>().0.iter_mut().enumerate() {
             let offset = start / 8 + GROUP / 8 * (TASK_GROUPS * t + g);
-            transpose_group_wide::<R>(&rows.data, rows.lhat_bytes, offset, &mut m, &mut limbs);
+            transpose_group_wide::<R>(rows.bytes(), rows.lhat_bytes, offset, &mut m, &mut limbs);
             for (o, l) in group.iter_mut().zip(&limbs) {
                 *o = F::from_limbs(*l);
             }
@@ -793,6 +837,174 @@ const TASK_GROUPS: usize = 8;
 
 /// The bit positions of a group of [`transpose_group`]: four blocks of 64.
 const GROUP: usize = 256;
+
+/// The bytes of a cell of [`transpose_in_place`]: the 256 positions of a group of a row.
+pub(crate) const CELL: usize = GROUP / 8;
+
+/// Whether `rows` rows of `lhat_bytes` bytes become their first `columns` columns of `F` in their
+/// own buffer ([`transpose_in_place`]), with the feature `low-memory`: where what that needs
+/// besides the rows, the bytes of the last group put aside, a buffer of a group's elements and the
+/// marks of the cells moved, is less than a buffer of the columns, so that a proof never needs
+/// more. The rows of `prove` and `verify` ($`V`$ and $`Q`$) and FAEST's lifted rows.
+#[cfg(feature = "low-memory")]
+pub(crate) fn in_place<F>(lhat_bytes: usize, rows: usize, columns: usize) -> bool {
+    let size = core::mem::size_of::<F>();
+    let aside = if lhat_bytes.is_multiple_of(CELL) {
+        0
+    } else {
+        rows * CELL
+    };
+    let marks = (rows * (lhat_bytes / CELL)).div_ceil(8);
+    aside + GROUP * size + marks < columns.next_multiple_of(GROUP) * size
+}
+
+/// The columns of the first `count` positions of `rows`, as [`transpose`] gives them, in the rows'
+/// own buffer, which it takes (with the feature `low-memory`, whose rows are in elements). The
+/// bytes of each row after its whole cells of [`CELL`] bytes go aside, in a buffer of one cell a
+/// row, and the rows' whole cells close up, one row after the other. The $`\lambda \times n`$
+/// cells, row by row, become $`n \times \lambda`$, each group's $`\lambda`$ cells one after the
+/// other ([`permute_cells`]), and `group` turns each group's bytes, rows of [`CELL`] bytes, into
+/// its 256 elements, which take the group's place. The last group, of the bytes put aside, follows
+/// them, if the columns reach it. The elements of a group pass through a buffer of their own, and
+/// the bytes put aside lie in one, each wiped when it goes back if the rows are secret.
+///
+/// # Panics
+/// If the positions go beyond the rows.
+#[cfg(feature = "low-memory")]
+pub(crate) fn transpose_in_place<F: Plain + Kept>(
+    kind: par::Data,
+    rows: Rows<F>,
+    count: usize,
+    group: impl Fn(&[u8], &mut [[u64; 4]; 64], &mut [F; GROUP]) + Sync,
+) -> Buf<F> {
+    let Rows {
+        lhat_bytes: l,
+        rows: m,
+        mut data,
+    } = rows;
+    assert!(count.div_ceil(8) <= l);
+    // a group's λ cells hold its 256 elements, of λ bits each
+    assert_eq!(m * CELL, GROUP * core::mem::size_of::<F>());
+    // the whole cells of a row, the bytes after them, and the groups of the columns
+    let (n, tail, groups) = (l / CELL, l % CELL, count.div_ceil(GROUP));
+    let last = (tail > 0 && groups > n).then(|| {
+        let mut aside = Buf::<u8>::zeroed(m * CELL, kind.is_secret());
+        let bytes = crate::sealed::bytes_of(&data);
+        for (r, cell) in aside.as_chunks_mut::<CELL>().0.iter_mut().enumerate() {
+            cell[..tail].copy_from_slice(&bytes[r * l + n * CELL..r * l + l]);
+        }
+        aside
+    });
+    {
+        let bytes = crate::sealed::bytes_of_mut(&mut data);
+        // each row's whole cells move down, onto the bytes of the rows before them that are aside
+        // or moved, never onto those of a row not moved yet
+        for r in 1..m {
+            bytes.copy_within(r * l..r * l + n * CELL, r * n * CELL);
+        }
+        // which cells have moved: public, as the permutation depends on m and n only
+        let mut moved = Buf::<u8>::zeroed((m * n).div_ceil(8), true);
+        permute_cells(
+            bytes[..m * n * CELL].as_chunks_mut::<CELL>().0,
+            m,
+            n,
+            &mut moved,
+        );
+    }
+    let whole = groups.min(n);
+    par::for_each_chunk(
+        kind,
+        &mut data[..whole * GROUP],
+        TASK_GROUPS * GROUP,
+        |_, chunk| {
+            let mut scratch = [[0u64; 4]; 64];
+            let mut out = Buf::<F>::zeroed(GROUP, kind.is_secret());
+            let out: &mut [F; GROUP] = (&mut out[..]).try_into().expect("a group");
+            for elements in chunk.as_chunks_mut::<GROUP>().0 {
+                group(crate::sealed::bytes_of(&elements[..]), &mut scratch, out);
+                *elements = *out;
+            }
+        },
+    );
+    if let Some(aside) = last {
+        let mut scratch = [[0u64; 4]; 64];
+        let mut out = Buf::<F>::zeroed(GROUP, kind.is_secret());
+        let out: &mut [F; GROUP] = (&mut out[..]).try_into().expect("a group");
+        group(&aside, &mut scratch, out);
+        data[n * GROUP..count].copy_from_slice(&out[..count - n * GROUP]);
+    }
+    data.truncate(count);
+    data
+}
+
+/// The cells `cells`, $`m`$ rows of $`n`$ one after the other, transposed in place: the cell of
+/// row $`r`$ and column $`c`$, at $`r n + c`$, goes to $`c m + r`$. It follows the cycles of that
+/// permutation, marking in `moved` (at least $`m n`$ bits, cleared here) the cells moved: the
+/// addresses and the branches depend on $`m`$ and $`n`$ only, never on the cells, which it moves
+/// through one cell of its own, wiped after. Public for the assembly checker, not part of the API.
+///
+/// # Panics
+/// If `cells` holds fewer than $`m n`$ cells or `moved` fewer bits.
+#[doc(hidden)]
+pub fn permute_cells(cells: &mut [[u8; CELL]], m: usize, n: usize, moved: &mut [u8]) {
+    let len = m * n;
+    assert!(cells.len() >= len && moved.len() * 8 >= len);
+    moved.fill(0);
+    let mut carry = [0u8; CELL];
+    // the first and the last cell stay
+    for start in 1..len.saturating_sub(1) {
+        if (moved[start / 8] >> (start % 8)) & 1 == 1 {
+            continue;
+        }
+        carry = cells[start];
+        let mut p = start;
+        loop {
+            // where the cell at p goes
+            let q = (p % n) * m + p / n;
+            moved[q / 8] |= 1 << (q % 8);
+            core::mem::swap(&mut carry, &mut cells[q]);
+            p = q;
+            if p == start {
+                break;
+            }
+        }
+    }
+    if side_channel_toolkit::wipe::ENABLED {
+        side_channel_toolkit::wipe::wipe(&mut carry);
+    }
+}
+
+/// [`transpose_in_place`] of 128 rows ([`transpose_group`]).
+#[cfg(feature = "low-memory")]
+pub(crate) fn transpose_in_place_128(
+    kind: par::Data,
+    rows: Rows<Gf128>,
+    count: usize,
+) -> Buf<Gf128> {
+    transpose_in_place(kind, rows, count, |bytes, scratch, out| {
+        transpose_group(bytes, CELL, 0, scratch, out);
+    })
+}
+
+/// [`transpose_in_place`] of $`64 R`$ rows ([`transpose_group_wide`]), the columns as in
+/// [`transpose_wide`].
+#[cfg(feature = "low-memory")]
+pub(crate) fn transpose_in_place_wide<F: Wide<R> + Plain, const R: usize>(
+    kind: par::Data,
+    rows: Rows<F>,
+    count: usize,
+) -> Buf<F> {
+    transpose_in_place(kind, rows, count, |bytes, scratch, out| {
+        let mut limbs = [[0u64; R]; GROUP];
+        transpose_group_wide::<R>(bytes, CELL, 0, scratch, &mut limbs);
+        for (o, l) in out.iter_mut().zip(&limbs) {
+            *o = F::from_limbs(*l);
+        }
+        if side_channel_toolkit::wipe::ENABLED && kind.is_secret() {
+            zeroize::Zeroize::zeroize(&mut limbs);
+        }
+    })
+}
 
 /// The field elements of the 256 bit positions of 128 rows of `stride` bytes, one after the other
 /// in `data`, from byte `offset` of each: `out[c]` gets $`\sum_b \mathrm{bit}_c x^b`$ over the
@@ -962,8 +1174,10 @@ mod tests {
         use crate::field::{Gf192, Gf256};
         let mut rng = StdRng::seed_from_u64(0x7769_6465);
         for lhat_bytes in [7, 33, 100, 386] {
-            let mut rows = Rows::zero(lhat_bytes, 192, false);
-            rng.fill(&mut rows.data[..192 * lhat_bytes]);
+            let mut rows = Rows::<Gf192>::zero(lhat_bytes, 192, false);
+            for b in 0..192 {
+                rng.fill(rows.row_mut(b));
+            }
             let all = transpose_wide::<Gf192, 3>(par::Data::Public, &rows, 0, 8 * lhat_bytes);
             for (c, value) in all.iter().enumerate() {
                 let mut expected = [0u64; 3];
@@ -972,8 +1186,10 @@ mod tests {
                 }
                 assert_eq!(value.0, expected, "192 rows of {lhat_bytes}, column {c}");
             }
-            let mut rows = Rows::zero(lhat_bytes, 256, false);
-            rng.fill(&mut rows.data[..256 * lhat_bytes]);
+            let mut rows = Rows::<Gf256>::zero(lhat_bytes, 256, false);
+            for b in 0..256 {
+                rng.fill(rows.row_mut(b));
+            }
             let all = transpose_wide::<Gf256, 4>(par::Data::Secret, &rows, 8, 8 * lhat_bytes - 8);
             for (c, value) in all.iter().enumerate() {
                 let c8 = c + 8;
@@ -993,8 +1209,10 @@ mod tests {
         // rows shorter than a group, a group and a part, several groups, and the length of a row
         // of a proof of degree 16
         for lhat_bytes in [7, 33, 100, 1098] {
-            let mut rows = Rows::zero(lhat_bytes, L128::LAMBDA, false);
-            rng.fill(&mut rows.data[..L128::LAMBDA * lhat_bytes]);
+            let mut rows = Rows::<Gf128>::zero(lhat_bytes, L128::LAMBDA, false);
+            for b in 0..L128::LAMBDA {
+                rng.fill(rows.row_mut(b));
+            }
             let all = transpose(&rows, 0, 8 * lhat_bytes);
             for (c, value) in all.iter().enumerate() {
                 let mut expected = 0u128;
@@ -1015,6 +1233,82 @@ mod tests {
                 if start / 8 + count.div_ceil(8) <= lhat_bytes {
                     let part = transpose(&rows, start, count);
                     assert_eq!(part[..], all[start..start + count], "{start} {count}");
+                }
+            }
+        }
+    }
+
+    /// The columns transposed in the rows' own buffer against those transposed into a new one, at
+    /// each level: rows shorter than a cell, of whole cells, of a cell and a part, of several
+    /// groups and of a proof of degree 16, all the positions or fewer, ending inside a byte, inside
+    /// a group, and before the last group.
+    #[cfg(feature = "low-memory")]
+    #[test]
+    fn transpose_in_place_agrees() {
+        use crate::field::{Gf192, Gf256};
+        let mut rng = StdRng::seed_from_u64(0x696e_706c);
+        for lhat_bytes in [7, 32, 33, 64, 100, 1098] {
+            let before_last = (lhat_bytes / CELL * GROUP).max(1);
+            for count in [
+                8 * lhat_bytes,
+                8 * lhat_bytes - 5,
+                (8 * lhat_bytes).min(300),
+                before_last,
+            ] {
+                let mut rows = Rows::<Gf128>::zero(lhat_bytes, 128, true);
+                for b in 0..128 {
+                    rng.fill(rows.row_mut(b));
+                }
+                let expected = transpose_as(par::Data::Secret, &rows, 0, count);
+                let got = transpose_in_place_128(par::Data::Secret, rows, count);
+                assert_eq!(got[..], expected[..], "128 rows of {lhat_bytes}, {count}");
+
+                let mut rows = Rows::<Gf192>::zero(lhat_bytes, 192, false);
+                for b in 0..192 {
+                    rng.fill(rows.row_mut(b));
+                }
+                let expected = transpose_wide::<Gf192, 3>(par::Data::Public, &rows, 0, count);
+                let got = transpose_in_place_wide::<Gf192, 3>(par::Data::Public, rows, count);
+                assert_eq!(got[..], expected[..], "192 rows of {lhat_bytes}, {count}");
+
+                let mut rows = Rows::<Gf256>::zero(lhat_bytes, 256, true);
+                for b in 0..256 {
+                    rng.fill(rows.row_mut(b));
+                }
+                let expected = transpose_wide::<Gf256, 4>(par::Data::SecretWide, &rows, 0, count);
+                let got = transpose_in_place_wide::<Gf256, 4>(par::Data::SecretWide, rows, count);
+                assert_eq!(got[..], expected[..], "256 rows of {lhat_bytes}, {count}");
+            }
+        }
+    }
+
+    /// The rows become their columns in place where that needs less memory, with the feature
+    /// `low-memory`: not the rows of 37 bytes of the smallest statement at 128, whose 152 columns
+    /// fill a group of 4 KiB as the bytes put aside would, but those of 4,674 bytes of a proof of
+    /// degree 2, whose 37,376 columns take 598 kB, and rows of whole cells, which put nothing aside.
+    #[cfg(feature = "low-memory")]
+    #[test]
+    fn in_place_where_it_saves() {
+        assert!(!in_place::<Gf128>(37, 128, 152));
+        assert!(in_place::<Gf128>(4674, 128, 37_376));
+        assert!(in_place::<crate::field::Gf256>(64, 256, 512));
+    }
+
+    /// The cells of every shape up to 9 by 9, and of the rows of a proof's levels, against the
+    /// transposition by definition.
+    #[test]
+    fn permute_cells_transposes() {
+        let shapes = (1..=9).flat_map(|m| (1..=9).map(move |n| (m, n)));
+        for (m, n) in shapes.chain([(128, 35), (192, 36), (256, 147)]) {
+            let cells: Vec<[u8; CELL]> = (0..m * n)
+                .map(|i| core::array::from_fn(|k| (i * 7 + k) as u8))
+                .collect();
+            let mut moved = alloc::vec![0xffu8; (m * n).div_ceil(8)];
+            let mut out = cells.clone();
+            permute_cells(&mut out, m, n, &mut moved);
+            for r in 0..m {
+                for c in 0..n {
+                    assert_eq!(out[c * m + r], cells[r * n + c], "{m} x {n}: {r}, {c}");
                 }
             }
         }

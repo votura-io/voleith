@@ -73,13 +73,29 @@ macro_rules! wide_level {
             type VoleHasher = crate::uhash::wide::VoleHasher<$field>;
 
             #[inline]
-            fn transpose(secret: bool, rows: &Rows, start: usize, count: usize) -> Buf<$field> {
+            fn transpose(
+                secret: bool,
+                rows: &Rows<$field>,
+                start: usize,
+                count: usize,
+            ) -> Buf<$field> {
                 let kind = if secret {
                     crate::par::Data::SecretWide
                 } else {
                     crate::par::Data::Public
                 };
                 crate::vole::transpose_wide::<$field, { $n / 8 }>(kind, rows, start, count)
+            }
+
+            #[inline]
+            #[cfg(feature = "low-memory")]
+            fn transpose_in_place(secret: bool, rows: Rows<$field>, count: usize) -> Buf<$field> {
+                let kind = if secret {
+                    crate::par::Data::SecretWide
+                } else {
+                    crate::par::Data::Public
+                };
+                crate::vole::transpose_in_place_wide::<$field, { $n / 8 }>(kind, rows, count)
             }
 
             #[inline]

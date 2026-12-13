@@ -32,6 +32,11 @@
 //! `LeafHash`, the transposition of their rows, and AES-192 and AES-256 (the schedules of eight
 //! keys in step with the blocks of nodes and leaves, and a leaf's expansion).
 //!
+//! The in-place permutation of the cells of `V` (`vole::permute_cells`, feature `low-memory`) has
+//! no probe: it branches on its marks of the cells moved, public, which it loads from memory, and
+//! the checker takes what a function loads from memory, but from its own stack, for a secret.
+//! Memcheck checks it (`tests/ctgrind.rs` with `low-memory`).
+//!
 //! FAEST v3's signatures add the plain AES of the AES gadget (its key schedule and encryption, on
 //! a secret key, without tables: key generation and the witness run it) and the kernels of the
 //! CRT-based masks on a secret mask (the linear forms of the tables, the residues modulo a tree

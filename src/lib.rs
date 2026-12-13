@@ -22,8 +22,9 @@
 //! * With the feature `parallel`, proofs and verifications run on rayon's threads.
 //! * A proof keeps its large buffers for the next one, a few MB, wiped where they held secrets:
 //!   [`release_buffers`] frees them. With the feature `low-memory` it frees them when it is done
-//!   with them, evaluates the constraints at one point per pass rather than four, and streams the
-//!   seeds of its vector commitment into the VOLE where that takes less memory.
+//!   with them, evaluates the constraints at one point per pass rather than four, streams the seeds
+//!   of its vector commitment into the VOLE and transposes the rows of the VOLE into their columns
+//!   in the same buffer, each where that takes less memory.
 //! * Without the default feature `std` the crate is `no_std` and needs `alloc`: it then uses the
 //!   instructions that the target enables at compile time rather than detecting them at run time.
 //!
@@ -177,6 +178,37 @@ pub(crate) fn wipe_public<T: Copy>(v: &mut Vec<T>) {
 pub(crate) mod sealed {
     /// Implemented by voleith's own types only.
     pub trait Sealed {}
+
+    /// Values whose memory is plain bytes, so that a slice of them can be read and written as its
+    /// bytes ([`bytes_of`], [`bytes_of_mut`]): the field elements, which hold the rows of a VOLE
+    /// before their transposition into those elements in the same buffer (`vole`).
+    ///
+    /// # Safety
+    /// The type is `repr(transparent)` over `u128` or an array of `u64`: no padding, and every
+    /// pattern of its bytes is a value.
+    #[allow(unsafe_code)]
+    pub unsafe trait Plain: Copy + Send + Sync + 'static {}
+
+    /// The bytes of `v`'s values, one after the other, in the order of memory.
+    #[cfg(feature = "low-memory")]
+    #[allow(unsafe_code)]
+    #[inline(always)]
+    pub(crate) fn bytes_of<T: Plain>(v: &[T]) -> &[u8] {
+        // SAFETY: `T` is plain bytes (`Plain`): every byte of `v` is initialized, and `u8` needs no
+        // alignment. The length is that of `v` in bytes, and the borrow is `v`'s.
+        unsafe { core::slice::from_raw_parts(v.as_ptr().cast::<u8>(), core::mem::size_of_val(v)) }
+    }
+
+    /// [`bytes_of`], to be written.
+    #[cfg(feature = "low-memory")]
+    #[allow(unsafe_code)]
+    #[inline(always)]
+    pub(crate) fn bytes_of_mut<T: Plain>(v: &mut [T]) -> &mut [u8] {
+        let len = core::mem::size_of_val(v);
+        // SAFETY: as in `bytes_of`, and every pattern of bytes written is a value of `T` (`Plain`).
+        // The borrow is `v`'s, exclusive.
+        unsafe { core::slice::from_raw_parts_mut(v.as_mut_ptr().cast::<u8>(), len) }
+    }
 }
 
 /// The code that this build runs on this processor, chosen once when a proof first needs it.

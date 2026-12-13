@@ -366,6 +366,10 @@ impl Gf128 {
 
 impl Sealed for Gf128 {}
 
+// SAFETY: `repr(transparent)` over `u128`.
+#[allow(unsafe_code)]
+unsafe impl crate::sealed::Plain for Gf128 {}
+
 impl Field for Gf128 {
     const ZERO: Self = Self::ZERO;
     const ONE: Self = Self::ONE;

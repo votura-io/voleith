@@ -159,7 +159,7 @@ pub trait Level:
     const LAMBDA: usize;
 
     /// $`\mathrm{GF}(2^\lambda)`$, the field of the constraints.
-    type Field: Field;
+    type Field: Field + crate::sealed::Plain;
 
     /// The bytes of the challenge `chall2` ([`Challenge`](crate::Challenge)),
     /// $`3\lambda + 64`$ bits. Hidden: not part of the API.
@@ -178,7 +178,18 @@ pub trait Level:
     /// elements, in tasks whose stacks are wiped if `secret` (the prover's). Hidden: not part of
     /// the API.
     #[doc(hidden)]
-    fn transpose(secret: bool, rows: &Rows, start: usize, count: usize) -> Buf<Self::Field>;
+    fn transpose(
+        secret: bool,
+        rows: &Rows<Self::Field>,
+        start: usize,
+        count: usize,
+    ) -> Buf<Self::Field>;
+
+    /// [`Level::transpose`] of the first `count` positions in the rows' own buffer, which it
+    /// takes (`vole::transpose_in_place`): rows in whole cells. Hidden: not part of the API.
+    #[doc(hidden)]
+    #[cfg(feature = "low-memory")]
+    fn transpose_in_place(secret: bool, rows: Rows<Self::Field>, count: usize) -> Buf<Self::Field>;
 
     /// The first $`\lambda`$ bits of the XOF of `prefix ‖ ctr ‖ sep` for the counters from 0 up,
     /// until `accept` takes one (`sponge::grind`). Hidden: not part of the API.
@@ -275,13 +286,24 @@ impl Level for L128 {
     type VoleHasher = crate::uhash::VoleHasher;
 
     #[inline]
-    fn transpose(secret: bool, rows: &Rows, start: usize, count: usize) -> Buf<Gf128> {
+    fn transpose(secret: bool, rows: &Rows<Gf128>, start: usize, count: usize) -> Buf<Gf128> {
         let kind = if secret {
             crate::par::Data::Secret
         } else {
             crate::par::Data::Public
         };
         crate::vole::transpose_as(kind, rows, start, count)
+    }
+
+    #[inline]
+    #[cfg(feature = "low-memory")]
+    fn transpose_in_place(secret: bool, rows: Rows<Gf128>, count: usize) -> Buf<Gf128> {
+        let kind = if secret {
+            crate::par::Data::Secret
+        } else {
+            crate::par::Data::Public
+        };
+        crate::vole::transpose_in_place_128(kind, rows, count)
     }
 
     #[inline]

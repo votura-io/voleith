@@ -102,7 +102,7 @@ fn field_of<F: Field>(v: &Bits) -> F {
 /// The residues of mask `m` from the rows `rows` (the prover's $`V`$ or the verifier's $`Q`$):
 /// for each instance $`i`$, $`\sum_t x^t \mathrm{row}_{\ell_m + t}`$ modulo $`M_i`$, where
 /// $`\mathrm{row}_p`$ is the $`d_i`$ bits of the instance's rows at position $`p`$.
-fn residues<L: Level>(set: &ParameterSet<L>, rows: &Rows, m: usize) -> Bits {
+fn residues<L: Level>(set: &ParameterSet<L>, rows: &Rows<L::Field>, m: usize) -> Bits {
     let profile = set.profile();
     let tables = set.set().tables;
     let lm = set.ell() + m * set.d0();
@@ -126,7 +126,7 @@ fn residues<L: Level>(set: &ParameterSet<L>, rows: &Rows, m: usize) -> Bits {
 
 /// The label of gate `e`: the sum of the first $`\lambda`$ positions of the rows `j` with
 /// `G[e][j] = 1`, the free-XOR wire labels of the bits of $`\Delta'`$.
-fn gate_label<L: Level>(set: &ParameterSet<L>, rows: &Rows, e: usize, out: &mut [u8]) {
+fn gate_label<L: Level>(set: &ParameterSet<L>, rows: &Rows<L::Field>, e: usize, out: &mut [u8]) {
     let tables = set.set().tables;
     let g = &tables.g[e * tables.g_words..(e + 1) * tables.g_words];
     out.fill(0);
@@ -141,13 +141,18 @@ fn gate_label<L: Level>(set: &ParameterSet<L>, rows: &Rows, e: usize, out: &mut 
 }
 
 /// The rows of the first $`\ell`$ positions lifted by `W_crt`, then their columns as field
-/// elements: the tags (or keys) of the witness bits.
-fn lifted_tags<L: Level>(set: &ParameterSet<L>, rows: &Rows, secret: bool) -> Buf<L::Field> {
+/// elements: the tags (or keys) of the witness bits, in the lifted rows' own buffer with the
+/// feature `low-memory` where that takes less memory (`vole::in_place`).
+fn lifted_tags<L: Level>(
+    set: &ParameterSet<L>,
+    rows: &Rows<L::Field>,
+    secret: bool,
+) -> Buf<L::Field> {
     let tables = set.set().tables;
     let ell = set.ell();
     let lb = ell / 8;
     let n_delta = set.profile().delta_bits();
-    let mut lifted = Rows::zero(lb, L::LAMBDA, secret);
+    let mut lifted = Rows::<L::Field>::zero(lb, L::LAMBDA, secret);
     for r in 0..n_delta {
         let w = &tables.w_crt[r * tables.w_crt_words..(r + 1) * tables.w_crt_words];
         let out = lifted.row_mut(r);
@@ -159,7 +164,14 @@ fn lifted_tags<L: Level>(set: &ParameterSet<L>, rows: &Rows, secret: bool) -> Bu
             }
         }
     }
-    L::transpose(secret, &lifted, 0, ell)
+    match () {
+        // in place where that needs less memory (`vole::in_place`)
+        #[cfg(feature = "low-memory")]
+        () if vole::in_place::<L::Field>(lb, L::LAMBDA, ell) => {
+            L::transpose_in_place(secret, lifted, ell)
+        }
+        () => L::transpose(secret, &lifted, 0, ell),
+    }
 }
 
 /// `FAEST.VOLECommit(r, iv, l_hat)` (Fig. 6.2), with the leaves `K` of FAEST or FAEST-EM.

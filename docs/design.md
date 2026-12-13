@@ -193,3 +193,19 @@ most 32 of each kind, and give them back when they are done. After the first pro
 allocate little of their own, and their time does not depend on what the allocator does with
 megabytes freed and asked for again (`docs/performance.md`). Buffers of secrets are wiped as they
 go back (`docs/side-channels.md`), and `release_buffers` frees them all, wiped.
+
+With the feature `low-memory` nothing is kept: a proof frees each buffer when it is done with it.
+The prover evaluates the constraints at one point per pass, the vector commitment hands each
+leaf's seed to `ConvertToVOLE` as it is made where the instances' stacks of partial sums take less
+than the seeds (on one thread), and the rows of V, and the verifier's of Q, become their columns
+in their own buffer, where that takes less memory than a buffer of the columns
+(`vole::transpose_in_place`, `vole::in_place`). Once the VOLE check has hashed the rows, the bytes
+of each row after its whole cells of 32 bytes, the 256 positions of a group, go aside, in a
+buffer of one cell a row, and the whole cells close up, one row after the other. The cells are then
+permuted in place, so that the cells of each group lie one after the other, and each group is
+transposed into its 256 field elements, which take its place, the last one from the bytes put
+aside. The permutation follows its cycles, which depend on the numbers of rows and cells only.
+Besides the rows, this needs the bytes put aside, a buffer of a group's elements and a bit a
+cell, and the rows of the smallest statements, whose columns fill one group, keep a buffer of
+their own. The transposition then runs after the hashes of the rows rather than beside them.
+FAEST's lifted rows, which the tags of its witness come from, are transposed the same way.

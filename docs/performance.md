@@ -102,6 +102,13 @@ process keeps 1.2 to 1.9 MB, and 2.2 to 3.3 MB with the feature `parallel`, whos
 once: 0.3.0 kept 1.4 to 3.9 MB and 2.6 to 6.3 MB, with the node keys and the commitments of the
 leaves. `voleith::release_buffers()` frees them.
 
+The feature `low-memory` keeps nothing and trades time for memory (`docs/design.md`). On the AMD
+EPYC the peaks of `tests/peak_heap.rs` are 0.05 to 0.87 times those of the default build (median
+0.46): a proof of the smallest statement takes 36 kB at 128s, signing with FAEST-128s 83 kB. On the
+M4 (four rounds alternated) the prover's passes at one point make proofs of degree 16 take 1.24
+(128s) and 1.45 times (128f) as long, those of degree 2 1.01 to 1.06 times, and verifications
+1.01 to 1.06 times, and FAEST and FAEST-EM signatures 0.97 to 1.05 times.
+
 Kept buffers make a proof's time independent of what the allocator does with megabytes that are
 freed and asked for again. glibc gives the top of its heap back to the system when a free leaves
 enough room there, and the next proof then faults the pages in again one by one. Without kept

@@ -16,14 +16,19 @@ Milestone 0.4.2, in progress: less memory, and `no_std`.
   the key, 321 kB at uov-Ip, 1.35 MB at uov-III and 3.23 MB at uov-V.
 - The feature `low-memory`: a proof frees its buffers when it is done with them rather than keeping
   them for the next one, the prover evaluates the constraints at one point per pass rather than
-  four, in more passes, and the vector commitment hands each leaf's seed to `ConvertToVOLE` as it
-  is made rather than gathering all L seeds first, where the instances' stacks of partial sums
-  take less than those seeds, without the feature `parallel`. Proofs do not change. On an AMD EPYC
-  its peaks are 0.05 to 0.93 times those of the default build (median 0.47) and 0.009 to 0.86
-  times those of 0.3.3 (`tests/peak_heap.rs`): a proof of the smallest statement takes 36 kB at
-  128s and 106 kB at 256s, signing with FAEST-128s 84 kB. On an Apple M4, signing with FAEST and
-  FAEST-EM takes 0.97 to 1.03 times as long as with the default features (`VOLEITH_TRACE`, four
-  rounds alternated).
+  four, in more passes, the vector commitment hands each leaf's seed to `ConvertToVOLE` as it is
+  made rather than gathering all L seeds first, where the instances' stacks of partial sums take
+  less than those seeds, without the feature `parallel`, and the rows of the VOLE become their
+  columns in their own buffer once the VOLE check has hashed them, where that takes less memory
+  than a buffer of the columns (`docs/design.md`). Proofs do not change. On an AMD EPYC its peaks
+  are 0.05 to 0.87 times those of the default build (median 0.46) and 0.009 to 0.50 times those of
+  0.3.3 (`tests/peak_heap.rs`): a proof of the smallest statement takes 36 kB at 128s and 106 kB at
+  256s, signing with FAEST-128s 83 kB, and verifying a SHAKE256 preimage of degree 2 at 128f 826 kB,
+  where it took 1.42 MB without the transposition in place. On an Apple M4 (four rounds
+  alternated), signing with FAEST and FAEST-EM takes 0.97 to 1.05 times as long as with the default
+  features, proving and verifying a SHAKE256 preimage of degree 2 1.01 to 1.06 times, and proving
+  one of degree 16 1.24 times (128s) and 1.45 times (128f), from the passes at one point, which its
+  verification, 1.06 times, does not have.
 - `tests/peak_heap.rs`: the peak heap of one proof and one verification of each statement of the
   tests at each profile and level, and of FAEST and FAEST-EM at each set, pinned for Linux on
   x86-64 with the default features.

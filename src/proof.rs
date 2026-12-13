@@ -900,6 +900,7 @@ fn prove_body<L: Level, S: Statement, T: Passes<L, S>>(
     let hb = vole_hash_bytes::<L>();
     let mut trace = Trace::new("prove");
     let lhat = shape.lhat_bytes();
+    let n_columns = ell + (d - 1) * L::LAMBDA;
     let mut proof = vec![0u8; shape.proof_bytes()];
 
     // 1. µ, the root seed and the IV, and 2. the VOLE commitment, as a task beside the plain
@@ -949,37 +950,51 @@ fn prove_body<L: Level, S: Statement, T: Passes<L, S>>(
     proof[..n_c].copy_from_slice(&vc.c);
 
     // 3. chall1, the VOLE check, the masked witness, chall2 and the statement's preparation, with
-    // the transposition beside them, as a task
+    // the transposition beside them, as a task, or after them in V's own buffer with the feature
+    // low-memory where that needs less memory (`vole::in_place`)
     // the secret values from here on (the tags, the masks, the unmasked coefficients) are wiped on
     // drop
     // in a buffer that the process keeps, wiped when it goes back
-    let mut columns = None;
-    let (u_tilde, d_masked, chall2, prepared) = par::beside(
-        par::Data::secret::<L>(),
-        || columns = Some(L::transpose(true, &vc.v, 0, ell + (d - 1) * L::LAMBDA)),
-        || {
-            let mut chall1 = [0u8; MAX_CHALL1_BYTES];
-            let chall1 = &mut chall1[..chall1_bytes::<L>()];
-            let mut h = XofHasher::<L::Xof>::new(Oracle::H2_1);
-            h.update(mu.as_bytes());
-            h.update(vc.com.as_bytes());
-            h.update(&vc.c);
-            h.update(&iv_pre);
-            h.finish().read(chall1);
-            // a Fiat–Shamir challenge, public, although it hashes commitments to secrets
-            // (`ctgrind`)
-            side_channel_toolkit::ctgrind::public(chall1);
-            let mut d_masked = Secret::new(vec![0u8; ell / 8]);
-            for ((m, w), u) in d_masked.iter_mut().zip(witness).zip(vc.u.iter()) {
-                *m = w ^ u;
-            }
-            let (u_tilde, chall2) = prover_chall2::<L>(chall1, &vc.v, &vc.u, &d_masked);
-            let prepared = statement.prepare(&Challenge::<L>::of(chall2));
-            (u_tilde, d_masked, chall2, prepared)
-        },
-    );
+    let check = || {
+        let mut chall1 = [0u8; MAX_CHALL1_BYTES];
+        let chall1 = &mut chall1[..chall1_bytes::<L>()];
+        let mut h = XofHasher::<L::Xof>::new(Oracle::H2_1);
+        h.update(mu.as_bytes());
+        h.update(vc.com.as_bytes());
+        h.update(&vc.c);
+        h.update(&iv_pre);
+        h.finish().read(chall1);
+        // a Fiat–Shamir challenge, public, although it hashes commitments to secrets
+        // (`ctgrind`)
+        side_channel_toolkit::ctgrind::public(chall1);
+        let mut d_masked = Secret::new(vec![0u8; ell / 8]);
+        for ((m, w), u) in d_masked.iter_mut().zip(witness).zip(vc.u.iter()) {
+            *m = w ^ u;
+        }
+        let (u_tilde, chall2) = prover_chall2::<L>(chall1, &vc.v, &vc.u, &d_masked);
+        let prepared = statement.prepare(&Challenge::<L>::of(chall2));
+        (u_tilde, d_masked, chall2, prepared)
+    };
+    let ((u_tilde, d_masked, chall2, prepared), columns) = match () {
+        // V becomes its columns in its own buffer where that needs less memory
+        // (`vole::in_place`): the hashes of the rows first, then nothing reads V but its
+        // transposition
+        #[cfg(feature = "low-memory")]
+        () if vole::in_place::<L::Field>(lhat, L::LAMBDA, n_columns) => {
+            let out = check();
+            (out, L::transpose_in_place(true, vc.v, n_columns))
+        }
+        () => {
+            let mut columns = None;
+            let out = par::beside(
+                par::Data::secret::<L>(),
+                || columns = Some(L::transpose(true, &vc.v, 0, n_columns)),
+                check,
+            );
+            (out, columns.expect("the columns"))
+        }
+    };
     trace.phase("VOLE check, chall2, prepare, transpose");
-    let columns = columns.expect("the columns");
 
     // 4. QuickSilver: the constraints at the points 1, …, d, interpolated, then masked
     let u_cols = SecretVec::from_vec(
@@ -1096,7 +1111,7 @@ const ROWS_PER_TASK: usize = 16;
 fn vole_hashes<L: Level>(
     kind: par::Data,
     chall1: &[u8],
-    rows: &vole::Rows,
+    rows: &vole::Rows<L::Field>,
     u: Option<&[u8]>,
     out: &mut [u8],
 ) {
@@ -1122,7 +1137,7 @@ fn vole_hashes<L: Level>(
 #[inline(never)]
 fn prover_chall2<L: Level>(
     chall1: &[u8],
-    v: &vole::Rows,
+    v: &vole::Rows<L::Field>,
     u: &[u8],
     d: &[u8],
 ) -> ([u8; MAX_LAMBDA_BYTES + B_BITS / 8], L::ChallengeBytes) {
@@ -1152,7 +1167,7 @@ fn prover_chall2<L: Level>(
 #[inline(never)]
 fn verifier_chall2<L: Level>(
     chall1: &[u8],
-    q: &vole::Rows,
+    q: &vole::Rows<L::Field>,
     u_tilde: &[u8],
     chall3: &[u8],
     d: &[u8],
@@ -1239,6 +1254,7 @@ fn verify_body<L: Level, S: Statement>(
         .chunks_exact(lb)
         .map(L::Seed::from_slice)
         .collect();
+    let n_columns = ell + (d - 1) * L::LAMBDA;
     let (com, q) = vole::reconstruct(profile, &i_delta, &coms, &nodes, parts.c, &iv, lhat)
         .ok_or(Error::MalformedOpening)?;
     trace.phase("VOLE reconstruction (tree, leaves, expansion)");
@@ -1247,33 +1263,45 @@ fn verify_body<L: Level, S: Statement>(
     // beside them, as a task: Δ added to the columns of the bits of the masked witness that are
     // one
     let delta = <L::Field as Field>::from_le_slice(chall3);
-    let mut columns = None;
-    let (chall2, prepared) = par::beside(
-        par::Data::Public,
-        || {
-            let mut c = L::transpose(false, &q, 0, ell + (d - 1) * L::LAMBDA);
-            for (i, col) in c.iter_mut().enumerate().take(ell) {
-                if (parts.d[i / 8] >> (i % 8)) & 1 == 1 {
-                    *col += delta;
-                }
+    let add_delta = |mut c: Buf<L::Field>| {
+        for (i, col) in c.iter_mut().enumerate().take(ell) {
+            if (parts.d[i / 8] >> (i % 8)) & 1 == 1 {
+                *col += delta;
             }
-            columns = Some(c);
-        },
-        || {
-            let mut chall1 = [0u8; MAX_CHALL1_BYTES];
-            let chall1 = &mut chall1[..chall1_bytes::<L>()];
-            let mut h = XofHasher::<L::Xof>::new(Oracle::H2_1);
-            h.update(mu.as_bytes());
-            h.update(com.as_bytes());
-            h.update(parts.c);
-            h.update(parts.iv_pre);
-            h.finish().read(chall1);
-            let chall2 = verifier_chall2::<L>(chall1, &q, parts.u_tilde, chall3, parts.d);
-            let prepared = statement.prepare(&Challenge::<L>::of(chall2));
-            (chall2, prepared)
-        },
-    );
-    let columns = columns.expect("the columns");
+        }
+        c
+    };
+    let check = || {
+        let mut chall1 = [0u8; MAX_CHALL1_BYTES];
+        let chall1 = &mut chall1[..chall1_bytes::<L>()];
+        let mut h = XofHasher::<L::Xof>::new(Oracle::H2_1);
+        h.update(mu.as_bytes());
+        h.update(com.as_bytes());
+        h.update(parts.c);
+        h.update(parts.iv_pre);
+        h.finish().read(chall1);
+        let chall2 = verifier_chall2::<L>(chall1, &q, parts.u_tilde, chall3, parts.d);
+        let prepared = statement.prepare(&Challenge::<L>::of(chall2));
+        (chall2, prepared)
+    };
+    let ((chall2, prepared), columns) = match () {
+        // Q becomes its columns in its own buffer where that needs less memory, after the hashes
+        // of its rows, as the prover's V
+        #[cfg(feature = "low-memory")]
+        () if vole::in_place::<L::Field>(lhat, L::LAMBDA, n_columns) => {
+            let out = check();
+            (out, add_delta(L::transpose_in_place(false, q, n_columns)))
+        }
+        () => {
+            let mut columns = None;
+            let out = par::beside(
+                par::Data::Public,
+                || columns = Some(add_delta(L::transpose(false, &q, 0, n_columns))),
+                check,
+            );
+            (out, columns.expect("the columns"))
+        }
+    };
     let q_masks = mask_elements::<L>(&columns, ell, d);
     let key = ZkHashKey::<L::Field>::new(chall2.as_bytes());
     trace.phase("VOLE check, chall2, prepare, transpose");
