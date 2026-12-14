@@ -176,14 +176,14 @@ dependencies = [
 
 [[package]]
 name = "quadric-uov"
-version = "0.2.4"
+version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "06e71b91640589f5702744e2202b06afcb31df5f696e14707014e0744ec4bdf0"
+checksum = "f53c798ab0139968a71b182ccc2404ff4acb42c4858f7a7c6bb98fbc728f756e"
 dependencies = [
  "aes",
  "rand_core",
  "shake",
- "side-channel-toolkit 0.1.11",
+ "side-channel-toolkit",
  "subtle",
  "zeroize",
 ]
@@ -225,15 +225,6 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
-
-[[package]]
-name = "side-channel-toolkit"
-version = "0.1.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f138ccb266ea7dce3bfab6dbef37cbbc69b821da3cb77fcf0fb78476f8c245bc"
-dependencies = [
- "zeroize",
-]
 
 [[package]]
 name = "side-channel-toolkit"
@@ -284,14 +275,14 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "voleith"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "aes",
  "keccak",
  "quadric-uov",
  "rand_core",
  "shake",
- "side-channel-toolkit 0.2.0",
+ "side-channel-toolkit",
  "zeroize",
 ]
 

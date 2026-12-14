@@ -3,9 +3,22 @@
 All notable changes to this crate are listed here. The crate follows [semantic
 versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-14
 
-Milestone 0.4.2, in progress: less memory, and `no_std`.
+Less memory, `no_std`, faster signatures and proofs at λ = 192 and 256, and a CI that takes a
+fraction of the time. **Breaking**: the standard library is behind the default feature `std`, so
+that a build without default features loses what needs it (the run-time detection of the
+instructions, the buffers kept from one proof to the next, `VOLEITH_TRACE`). Proofs and the
+signatures of FAEST and FAEST-EM are those of 0.3.3 byte for byte (`tests/pinned_proofs.rs`, the
+known answers of every signature of both, on an AMD EPYC with and without `low-memory`). The peak
+heap of a proof or a signature is 0.17 to 0.92 times that of 0.3.3 with the default features
+(median 0.36), and 0.009 to 0.50 times with the feature `low-memory`. Against 0.3.3, alternated,
+FAEST and FAEST-EM sign in 0.61 to 0.98 times the time on an Apple M4 and 0.62 to 0.97 on the
+EPYC, FAEST-EM-256f in 2.61 ms on the M4, and verify in 0.68 to 1.00 times. Proofs at λ = 192 and
+256 take 0.57 to 0.97 times the time, and at 128 0.99 to 1.01 times, their verification 0.99 to
+1.03 times (`docs/performance.md`). CI's build of the tests takes a third of the time, and a run
+of CI on 4b89e7e took 32 minutes and 369 runner minutes for its 59 jobs, against 131 and 1,757 for
+the 72 of 13a00d3 (two jobs ran again when GitHub gave them no macOS runner).
 
 ### Added
 
@@ -98,12 +111,12 @@ Milestone 0.4.2, in progress: less memory, and `no_std`.
   from the stack, which the checker takes for secrets.
 - CI: Windows runs two sets of features rather than ten, Rust 1.95 runs on x86-64 Linux and macOS
   rather than on every system, the portable job and the job on 32-bit x86 run one build each, the
-  portable job only the test vectors, the known answers and the pinned proofs, and
-  Memcheck over the portable products, on x86-64, arm64 and 32-bit x86, checks the fast profile and
-  parameter sets on pushes (`CTGRIND_PROFILES`, `tests/ctgrind.rs`), everything in the weekly run. The timing screen on GitHub's macOS runners
-  takes 25,000 measurements a test rather than 100,000, each about 600 steps of the 24 MHz counter
-  since side-channel-toolkit 0.2. The assembly checker reads the four products in one call of
-  GF(2^192) and GF(2^256) (`examples/asmcheck_probes.rs`).
+  portable job only the test vectors, the known answers and the pinned proofs, and Memcheck over
+  the portable products, on x86-64, arm64 and 32-bit x86, checks the fast profile and parameter
+  sets on pushes (`CTGRIND_PROFILES`, `tests/ctgrind.rs`), everything in the weekly run. The timing
+  screen on GitHub's macOS runners takes 25,000 measurements a test rather than 100,000, each about
+  600 steps of the 24 MHz counter since side-channel-toolkit 0.2. The assembly checker reads the
+  four products in one call of GF(2^192) and GF(2^256) (`examples/asmcheck_probes.rs`).
 - The timing screen takes `--batch N`, the calls of a measurement of the product in GF(2^128) of
   the build's backend rather than the toolkit's choice, and `--detail`, the largest statistic of
   each order with its crop, so that `screen.yml` compares batches on one runner (its input

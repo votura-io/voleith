@@ -18,13 +18,13 @@ voleith also signs: FAEST version 3 itself, the NIST round 3 submission, and its
 each at its six parameter sets, with the keys and signatures of their known answers reproduced byte
 for byte (`voleith::faest`, `voleith::faest::em`).
 
-Version 0.3, not audited. Proofs at the 128-bit level are the same byte for byte as those of 0.1.0.
+Version 0.4, not audited. Proofs at the 128-bit level are the same byte for byte as those of 0.1.0.
 
 ## Usage
 
 ```toml
 [dependencies]
-voleith = "0.3"
+voleith = "0.4"
 rand = "0.10" # for the operating system's random generator in the example
 ```
 

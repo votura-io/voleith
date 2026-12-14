@@ -1,8 +1,8 @@
 # Performance
 
 All numbers are for voleith 0.3.0 at λ = 128, with one thread but in the section on threads, but
-those of the levels λ = 192 and 256 and of 0.3.1 against 0.3.0, which are for 0.3.1, those of
-FAEST v3's signatures, which are for 0.3.2, and those of FAEST-EM v3's, which are for 0.3.3.
+those of 0.3.1 against 0.3.0, which are for 0.3.1, and those of the levels λ = 192 and 256 and of
+FAEST v3's and FAEST-EM v3's signatures, which are for 0.4.0.
 Times are given as small / fast, for `Profile::<L>::SMALL` and
 `Profile::<L>::FAST`.
 
@@ -58,8 +58,12 @@ EPYC.
 
 ## The levels λ = 192 and 256
 
-voleith 0.3.1, the statements of the tables above with the UOV parameters of the level (uov-III at
-192, uov-V at 256), one thread, the median of 6 runs, 2026-12-10. The sizes of the proofs:
+voleith 0.4.0, the statements of the tables above with the UOV parameters of the level (uov-III at
+192, uov-V at 256), one thread, the median of 6 runs alternated with those of 0.3.3, 2026-12-14.
+Against 0.3.3 a proof takes 0.73 to 0.97 times the time at 192 and 0.57 to 0.93 at 256 on the M4,
+0.75 to 0.96 and 0.61 to 0.97 on the EPYC, and a verification 0.93 to 0.98 and 0.83 to 0.96 on the
+M4, 0.92 to 0.99 and 0.87 to 0.99 on the EPYC, from the products of these fields in vector
+registers. The sizes of the proofs:
 
 | statement | 192 | 256 |
 |---|---|---|
@@ -67,21 +71,21 @@ voleith 0.3.1, the statements of the tables above with the UOV parameters of the
 | SHAKE256 preimage, degree 16 | 24,700 / 35,108 B | 39,792 / 54,324 B |
 | UOV signature on a secret message, degree 16 | 27,916 / 39,932 B | 45,666 / 62,868 B |
 
-**Apple M4**, the desktop in use (load average 4):
+**Apple M4**, the desktop in use (load average 2 to 2.5), rustc 1.100.1:
 
 | statement | 192: prove | 192: verify | 256: prove | 256: verify |
 |---|---|---|---|---|
-| SHAKE256 preimage, degree 2 | 25.5 / 5.26 ms | 23.4 / 4.26 ms | 44.0 / 9.12 ms | 42.0 / 7.05 ms |
-| SHAKE256 preimage, degree 16 | 16.4 / 6.55 ms | 9.55 / 1.69 ms | 29.3 / 12.6 ms | 19.8 / 3.20 ms |
-| UOV signature on a secret message, degree 16 | 21.5 / 10.8 ms | 13.0 / 4.27 ms | 41.0 / 23.3 ms | 26.9 / 8.88 ms |
+| SHAKE256 preimage, degree 2 | 24.0 / 4.78 ms | 22.7 / 4.03 ms | 40.3 / 7.10 ms | 39.5 / 6.16 ms |
+| SHAKE256 preimage, degree 16 | 14.4 / 4.70 ms | 9.14 / 1.55 ms | 22.3 / 6.90 ms | 18.1 / 2.65 ms |
+| UOV signature on a secret message, degree 16 | 19.2 / 8.88 ms | 12.4 / 3.98 ms | 32.4 / 15.5 ms | 24.8 / 8.05 ms |
 
-**AMD EPYC**, one idle core of the shared machine (load average 100 on the others):
+**AMD EPYC**, one idle core of the shared machine (load average 118 on the others), rustc 1.100.0:
 
 | statement | 192: prove | 192: verify | 256: prove | 256: verify |
 |---|---|---|---|---|
-| SHAKE256 preimage, degree 2 | 57.0 / 13.6 ms | 52.2 / 10.2 ms | 98.3 / 22.4 ms | 92.2 / 16.5 ms |
-| SHAKE256 preimage, degree 16 | 39.2 / 18.5 ms | 20.6 / 4.03 ms | 68.0 / 33.7 ms | 41.9 / 7.26 ms |
-| UOV signature on a secret message, degree 16 | 52.1 / 30.2 ms | 28.9 / 10.3 ms | 101 / 63.2 ms | 60.4 / 22.4 ms |
+| SHAKE256 preimage, degree 2 | 54.7 / 11.1 ms | 51.7 / 9.50 ms | 94.0 / 18.2 ms | 90.6 / 14.7 ms |
+| SHAKE256 preimage, degree 16 | 34.4 / 13.9 ms | 20.3 / 3.67 ms | 55.2 / 20.6 ms | 40.9 / 6.23 ms |
+| UOV signature on a secret message, degree 16 | 45.4 / 23.4 ms | 28.0 / 9.41 ms | 82.1 / 44.2 ms | 58.4 / 20.4 ms |
 
 The vector commitments have 1.8 and 2.7 times the leaves of λ = 128 under the small profile and 1.7
 and 2.3 times under the fast one, each leaf's PRG gives 1.5 and 2 times the blocks of AES, of 12
@@ -90,8 +94,8 @@ with PMULL and 10 or 14 with PCLMULQDQ, the reduction's among them, against 6 in
 products run in vector registers on the backend that the proof chooses, in passes compiled with
 its instructions as those of GF(2¹²⁸), with kernels of their own for four products at once and for
 `ZKHash`'s absorption, but the larger fields' `VOLEHash` over the rows of a proof takes one product
-at a time, each detecting the instructions. The EPYC takes 2.1 to 2.8 times the
-M4's time at 192 and 256, against 1.8 to 2.3 times at 128.
+at a time, each detecting the instructions. The EPYC takes 2.2 to 3.0 times the
+M4's time at 192 and 256, against 1.8 to 2.4 times at 128 in the same runs.
 
 ### Memory and the allocator
 
@@ -135,65 +139,65 @@ allocator: voleith does not change the allocator of the process it runs in.
 ## FAEST v3 signatures
 
 `faest::sign` and `faest::verify` with each parameter set of FAEST v3 ([FAEST v3
-signatures](faest.md)), a message of 33 bytes, one thread, the default build, 2026-12-11, the
-median of criterion's samples (`cargo bench --bench voleith -- faest/`). The signatures have the
-sizes of FAEST v3.
+signatures](faest.md)), a message of 33 bytes, one thread, the default build of voleith 0.4.0,
+2026-12-14: the median of criterion's estimates over 3 rounds on the M4 and 6 on the EPYC, each
+benchmark run for 0.3.3 and 0.4.0 back to back in alternated order, 30 samples each (`cargo bench
+--bench voleith -- faest/`). The signatures have the sizes of FAEST v3.
 
 | set | signature | M4: sign | M4: verify | EPYC: sign | EPYC: verify |
 |---|---|---|---|---|---|
-| FAEST-128s | 4,066 B | 3.27 ms | 1.63 ms | 7.99 ms | 4.20 ms |
-| FAEST-128f | 5,170 B | 0.613 ms | 0.335 ms | 1.83 ms | 1.06 ms |
-| FAEST-192s | 9,410 B | 9.80 ms | 6.03 ms | 26.5 ms | 14.2 ms |
-| FAEST-192f | 11,738 B | 2.58 ms | 1.34 ms | 8.34 ms | 3.52 ms |
-| FAEST-256s | 16,626 B | 16.2 ms | 13.4 ms | 39.6 ms | 31.7 ms |
-| FAEST-256f | 20,856 B | 5.10 ms | 2.64 ms | 14.9 ms | 6.91 ms |
+| FAEST-128s | 4,066 B | 3.27 ms | 1.65 ms | 7.03 ms | 3.47 ms |
+| FAEST-128f | 5,170 B | 0.601 ms | 0.316 ms | 1.46 ms | 0.706 ms |
+| FAEST-192s | 9,410 B | 9.05 ms | 5.58 ms | 19.4 ms | 11.9 ms |
+| FAEST-192f | 11,738 B | 1.91 ms | 1.01 ms | 4.81 ms | 2.37 ms |
+| FAEST-256s | 16,626 B | 13.2 ms | 11.8 ms | 31.3 ms | 26.9 ms |
+| FAEST-256f | 20,856 B | 3.18 ms | 1.85 ms | 8.83 ms | 4.52 ms |
 
-The Apple M4 with the desktop in use (load average 1.5 to 3), rustc 1.100.1. The AMD EPYC on one
-core of the shared machine, 90 % idle before the measurements and 83 % after, while its 128 cores
-carried a load average of 150, rustc 1.100.0.
+The Apple M4 with the desktop in use (load average 1.7 to 2.4), rustc 1.100.1. The AMD EPYC on the
+idlest of its cores 64 to 127 at each benchmark, while they carried a load average of 116 to 120,
+rustc 1.100.0. Against 0.3.3 in the same runs, FAEST and FAEST-EM sign in 0.61 to 0.98 times the
+time on the M4 and 0.62 to 0.97 on the EPYC, and verify in 0.71 to 1.00 and 0.68 to 0.97 times:
+the products of GF(2¹⁹²) and GF(2²⁵⁶) in vector registers, and the rows of the VOLE that the
+tables of the CRT-based masks select added up a word of a table's row at a time.
 
-On the M4, `VOLEITH_TRACE=1` puts about 45 % of a signature of FAEST-192f and FAEST-256f in the
-passes over the constraints of degree 7 at seven points, which run in GF(2¹⁹²) and GF(2²⁵⁶) without
-the batched kernels of GF(2¹²⁸) ([The levels λ = 192 and 256](#the-levels-λ--192-and-256)), and a
-quarter in the tree and its leaves, while the tree and its leaves take 63 % and 75 % of one of
-FAEST-128s and FAEST-256s (the M4 in use, load average 7 to 11).
+On the M4, `VOLEITH_TRACE=1` puts 37 % to 39 % of a signature of FAEST-192f and FAEST-256f in the
+passes over the constraints of degree 7 at seven points, about 45 % with 0.3.3, and 35 % to 39 %
+in the tree and its leaves (three rounds, 2026-12-14). With 0.3.2 the tree and its leaves took 63
+% and 75 % of a signature of FAEST-128s and FAEST-256s (the M4 in use, load average 7 to 11).
 
 The specification of FAEST v3 gives, in its Table 9.1, the times of its architecture-specific
 implementation in C on an Apple M1 (Apple Clang for armv8-a+crypto, the mean of 1,000 runs): sign
 and verify in 0.727 and 0.480 ms with FAEST-128f, 4.758 and 3.354 ms with 128s, 2.191 and 1.701 ms
 with 192f, 17.090 and 10.625 ms with 192s, 3.229 and 2.658 ms with 256f, and 20.616 and 20.050 ms
 with 256s. An M4 is three generations newer than an M1, and those are means where the table above
-gives medians, so the two say little about each other beyond the order of magnitude. Even so,
-voleith signs with FAEST-192f and FAEST-256f in more time on the M4 than that implementation on the
-M1.
+gives medians, so the two say little about each other beyond the order of magnitude. voleith 0.4.0
+signs and verifies with every set in less time on the M4 than that implementation on the M1, where
+0.3.3 signed with FAEST-192f and FAEST-256f in more (2.67 and 5.23 ms in the runs above).
 
 ## FAEST-EM v3 signatures
 
-`faest::em::sign` and `faest::em::verify` with each parameter set of FAEST-EM v3, as above
-(`cargo bench --bench voleith -- faest-em/`), 2026-12-12.
+`faest::em::sign` and `faest::em::verify` with each parameter set of FAEST-EM v3, in the same runs
+as above (`cargo bench --bench voleith -- faest-em/`).
 
 | set | signature | M4: sign | M4: verify | EPYC: sign | EPYC: verify |
 |---|---|---|---|---|---|
-| FAEST-EM-128s | 3,466 B | 2.11 ms | 1.40 ms | 4.67 ms | 3.29 ms |
-| FAEST-EM-128f | 4,170 B | 0.573 ms | 0.290 ms | 1.62 ms | 0.866 ms |
-| FAEST-EM-192s | 7,874 B | 7.14 ms | 5.86 ms | 16.8 ms | 13.3 ms |
-| FAEST-EM-192f | 9,818 B | 2.06 ms | 1.01 ms | 6.50 ms | 2.76 ms |
-| FAEST-EM-256s | 14,554 B | 11.6 ms | 9.05 ms | 26.6 ms | 19.1 ms |
-| FAEST-EM-256f | 18,084 B | 4.31 ms | 2.02 ms | 12.4 ms | 5.07 ms |
-
-The Apple M4 with other programs running (load average 3.2 to 6.2 over the runs), rustc 1.100.1.
-The AMD EPYC on one core of the shared machine, 100 % idle before the measurements and 99.5 %
-after, while its cores carried a load average of 145 to 157, rustc 1.100.0.
+| FAEST-EM-128s | 3,466 B | 1.80 ms | 1.30 ms | 3.98 ms | 2.77 ms |
+| FAEST-EM-128f | 4,170 B | 0.515 ms | 0.257 ms | 1.23 ms | 0.598 ms |
+| FAEST-EM-192s | 7,874 B | 5.94 ms | 5.26 ms | 12.2 ms | 10.4 ms |
+| FAEST-EM-192f | 9,818 B | 1.52 ms | 0.765 ms | 3.48 ms | 1.69 ms |
+| FAEST-EM-256s | 14,554 B | 9.15 ms | 7.87 ms | 19.1 ms | 15.2 ms |
+| FAEST-EM-256f | 18,084 B | 2.61 ms | 1.48 ms | 6.91 ms | 3.07 ms |
 
 The specification gives FAEST-EM's times on the Apple M1 in the same Table 9.1 (the mean of 1,000
 runs): sign and verify in 0.685 and 0.386 ms with FAEST-EM-128f, 3.595 and 2.574 ms with 128s,
 1.520 and 1.174 ms with 192f, 10.987 and 9.589 ms with 192s, 2.701 and 2.147 ms with 256f, and
-16.393 and 15.170 ms with 256s. With the same caveats as above, voleith signs with FAEST-EM-192f
-and FAEST-EM-256f in more time on the M4 than that implementation on the M1, and takes less in
-the other cases.
+16.393 and 15.170 ms with 256s. With the same caveats as above, voleith 0.4.0 signs with
+FAEST-EM-192f in the same time on the M4 as that implementation on the M1 (1.519 against 1.520 ms)
+and takes less in every other case, where 0.3.3 signed with FAEST-EM-192f and FAEST-EM-256f in
+more (1.99 and 4.30 ms in the runs above).
 
-Against 0.3.2 in the same runs, alternated, voleith's proofs and their building blocks took 0.99
-to 1.02 times the time on the M4 and 0.97 to 1.01 times on the EPYC, and FAEST's signatures and
+For 0.3.3, against 0.3.2 in the runs of its release, alternated, voleith's proofs and their
+building blocks took 0.99 to 1.02 times the time on the M4 and 0.97 to 1.01 times on the EPYC, and FAEST's signatures and
 verifications 0.95 to 1.03 times on the M4 and 0.93 to 1.00 times on the EPYC. The one case above
 1.02, signing with FAEST-128f on the M4 (0.655 against 0.634 ms), took 0.97 times on the M4 with
 every function of both builds aligned to 64 bytes (0.642 against 0.662 ms, the least of three
