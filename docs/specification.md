@@ -114,6 +114,20 @@ The two profiles of each level have the VOLE parameters of FAEST-λs and FAEST-�
 | bits of chall3 that the instances cover, λ − w_grind | 121 | 120 | 180 | 184 | 250 | 248 |
 | T_open | 102 | 110 | 162 | 163 | 245 | 246 |
 
+Each level has the profiles of FAEST v3 too (Table 3.2 of its specification, `Profile::SMALL_V3`
+and `Profile::FAST_V3`), whose vector commitment keys the leaves of every instance with the same
+key of LeafHash ([The vector commitment](#the-vector-commitment)). Their parameters are those of
+version 2 but where this table gives others:
+
+| | 128s | 128f | 192s | 192f | 256s | 256f |
+|---|---|---|---|---|---|---|
+| name | "faest-v3-128s" | "faest-v3-128f" | "faest-v3-192s" | "faest-v3-192f" | "faest-v3-256s" | "faest-v3-256f" |
+| instances τ | 11 | 17 | 16 | 24 | 22 | 33 |
+| τ₁, the instances of k bits | 0 | 1 | 4 | 16 | 8 | 17 |
+| τ − τ₁, the instances of k − 1 bits | 11 | 16 | 12 | 8 | 14 | 16 |
+| leaves L | 22,528 | 2,304 | 40,960 | 5,120 | 61,440 | 6,400 |
+| T_open | 102 | 108 | 162 | 163 | 225 | 229 |
+
 For an instance i < τ and a leaf j of it (`Profile::depth` and the functions after it):
 
 * depth(i) = k if i < τ₁, else k − 1. Instance i has Nᵢ = 2ᵏ leaves if i < τ₁, else 2ᵏ⁻¹, and
@@ -223,7 +237,8 @@ leaves are interleaved over the τ instances. K[α] is the key of node α.
 
 1. K[0] = r, and for α = 0, …, L − 2, K[2α + 1] ‖ K[2α + 2] = PRG(K[α], iv, α), each key λ/8
    bytes.
-2. The keys of LeafHash: uhashᵢ = H0(iv)[(3λ/8)·i..(3λ/8)·(i + 1)) for i < τ.
+2. The keys of LeafHash: uhashᵢ = H0(iv)[(3λ/8)·i..(3λ/8)·(i + 1)) for i < τ. Under FAEST v3's
+   profiles every instance takes the first, uhashᵢ = H0(iv)[0..3λ/8), as FAEST v3 does.
 3. Each leaf j of each instance i: x = PRG(K[pos_in_tree(i, j)], iv, i + L − 1), 4λ/8 bytes. The
    seed of the leaf is sdᵢ,ⱼ = x[0..λ/8), and its commitment comᵢ,ⱼ = LeafHash(uhashᵢ, x), 3λ/8
    bytes.
@@ -435,6 +450,11 @@ the profile, ℓ and d:
 | 192f | 3ℓ + 576d + 5,732 |
 | 256s | 11ℓ/4 + 704d + 10,048 |
 | 256f | 4ℓ + 1,024d + 11,060 |
+| 128f v3 | 17ℓ/8 + 272d + 2,614 |
+| 256s v3 | 11ℓ/4 + 704d + 9,408 |
+| 256f v3 | 33ℓ/8 + 1,056d + 10,614 |
+
+FAEST v3's other profiles, 128s, 192s and 192f, have the lengths of version 2's.
 
 For ℓ = 32 and d = 2, the statement of products of degree 2 in the tests, at λ = 128:
 

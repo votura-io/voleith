@@ -2,12 +2,13 @@
 //! generator (`common::ShakeRng`), for every kind of statement that the tests use: products of
 //! bits at the degrees 2, 3, 5 and 16, embedded GF(2⁸) products with challenge coefficients, a
 //! SHAKE256 preimage under both layouts, the UOV equation, and the UOV verification circuit under
-//! both layouts, each under both profiles, at every level (the UOV parameters of the level:
-//! uov-Ip at λ = 128, uov-III at 192, uov-V at 256).
+//! both layouts, each under both profiles of FAEST v2 and both of FAEST v3, at every level (the
+//! UOV parameters of the level: uov-Ip at λ = 128, uov-III at 192, uov-V at 256).
 //!
 //! A change of any output fails here: of a proof, of the transcript, or of how much randomness the
 //! prover draws. A release that keeps its proofs keeps these tables. The table of λ = 128 was
-//! recorded with voleith 0.1.0, those of 192 and 256 with 0.3.1.
+//! recorded with voleith 0.1.0, those of 192 and 256 with 0.3.1, those of FAEST v3's profiles with
+//! 0.4.1.
 
 mod common;
 
@@ -335,15 +336,15 @@ const PINNED_256: &[(&str, usize, &str)] = &[
     ),
 ];
 
-/// Proves `st` under both profiles of the level `L`, checks that the proofs verify, and records
-/// them.
+/// Proves `st` under `profiles` of the level `L`, checks that the proofs verify, and records them.
 fn record<L: Level, S: Statement>(
     name: &str,
     st: &S,
     w: &[u8],
+    profiles: &[Profile<L>],
     out: &mut Vec<(String, usize, String)>,
 ) {
-    for profile in Profile::<L>::ALL {
+    for &profile in profiles {
         let case = format!("{name}, {}", profile.name());
         let mut rng = ShakeRng::new(&format!("prove {case}"));
         let proof = prove(&profile, st, w, b"pinned", &mut rng).expect("a proof");
@@ -356,30 +357,41 @@ fn record<L: Level, S: Statement>(
     }
 }
 
-/// The proofs of every case at the level `L`, with the UOV parameters `uov`, against `pinned`.
-fn proofs_are_pinned_at<L: Level>(uov: &Params, pinned: &[(&str, usize, &str)]) {
+/// The proofs of every case at the level `L` under `profiles`, with the UOV parameters `uov`,
+/// against `pinned`.
+fn proofs_are_pinned_at<L: Level>(
+    profiles: &[Profile<L>],
+    uov: &Params,
+    pinned: &[(&str, usize, &str)],
+) {
     let mut actual = Vec::new();
     for degree in [2, 3, 5, 16] {
         let st = Products { degree, groups: 7 };
         let w = st.witness(&mut ShakeRng::new(&format!("witness products {degree}")));
-        record::<L, _>(&format!("products, degree {degree}"), &st, &w, &mut actual);
+        record::<L, _>(
+            &format!("products, degree {degree}"),
+            &st,
+            &w,
+            profiles,
+            &mut actual,
+        );
     }
     let st = ByteProducts { n: 20 };
     let w = st.witness(&mut ShakeRng::new("witness byte products"));
-    record::<L, _>("byte products", &st, &w, &mut actual);
+    record::<L, _>("byte products", &st, &w, profiles, &mut actual);
     let x = ShakeRng::new("witness shake256 preimage").bytes::<X_BYTES>();
     for layout in [Layout::DEGREE_2, Layout::DEGREE_16] {
         let (st, w) = Preimage::new(layout, &x);
         let name = format!("shake256 preimage, degree {}", layout.degree());
-        record::<L, _>(&name, &st, &w, &mut actual);
+        record::<L, _>(&name, &st, &w, profiles, &mut actual);
     }
     let f = UovFixture::with_params("uov fixture", uov);
     let (st, w) = UovEquation::new(&f);
-    record::<L, _>("uov equation", &st, &w, &mut actual);
+    record::<L, _>("uov equation", &st, &w, profiles, &mut actual);
     for layout in [Layout::DEGREE_2, Layout::DEGREE_16] {
         let (st, w) = UovCircuit::new(&f, layout);
         let name = format!("uov circuit, degree {}", layout.degree());
-        record::<L, _>(&name, &st, &w, &mut actual);
+        record::<L, _>(&name, &st, &w, profiles, &mut actual);
     }
     let expected: Vec<(String, usize, String)> = pinned
         .iter()
@@ -398,15 +410,347 @@ fn proofs_are_pinned_at<L: Level>(uov: &Params, pinned: &[(&str, usize, &str)]) 
 
 #[test]
 fn proofs_are_pinned() {
-    proofs_are_pinned_at::<L128>(&Params::IP, PINNED_128);
+    proofs_are_pinned_at::<L128>(&Profile::ALL, &Params::IP, PINNED_128);
 }
 
 #[test]
 fn proofs_are_pinned_at_192() {
-    proofs_are_pinned_at::<L192>(&Params::III, PINNED_192);
+    proofs_are_pinned_at::<L192>(&Profile::ALL, &Params::III, PINNED_192);
 }
 
 #[test]
 fn proofs_are_pinned_at_256() {
-    proofs_are_pinned_at::<L256>(&Params::V, PINNED_256);
+    proofs_are_pinned_at::<L256>(&Profile::ALL, &Params::V, PINNED_256);
 }
+
+/// FAEST v3's profiles.
+fn v3<L: Level>() -> [Profile<L>; 2] {
+    [Profile::SMALL_V3, Profile::FAST_V3]
+}
+
+#[test]
+fn v3_proofs_are_pinned() {
+    proofs_are_pinned_at::<L128>(&v3(), &Params::IP, PINNED_V3_128);
+}
+
+#[test]
+fn v3_proofs_are_pinned_at_192() {
+    proofs_are_pinned_at::<L192>(&v3(), &Params::III, PINNED_V3_192);
+}
+
+#[test]
+fn v3_proofs_are_pinned_at_256() {
+    proofs_are_pinned_at::<L256>(&v3(), &Params::V, PINNED_V3_256);
+}
+
+/// The cases under FAEST v3's profiles at $`\lambda = 128`$, recorded with voleith 0.4.1.
+const PINNED_V3_128: &[(&str, usize, &str)] = &[
+    (
+        "products, degree 2, faest-v3-128s",
+        2614,
+        "989ede3ee8c70eb1641c962d133e4e16182edd419c047a4d11c33616915d43e9",
+    ),
+    (
+        "products, degree 2, faest-v3-128f",
+        3226,
+        "4a9607cc2a023d726a55b8f726dff327b25334d3696ba045e74620b8216e0973",
+    ),
+    (
+        "products, degree 3, faest-v3-128s",
+        2801,
+        "83fef18ad8408bd6c393286669418f0e8b54ef11e06771e1cdbde9f29c9c7244",
+    ),
+    (
+        "products, degree 3, faest-v3-128f",
+        3515,
+        "eca220a65fed0cf6801eb982ba6e16ffa1b9e194d1615d16d786bd886b3f1cb1",
+    ),
+    (
+        "products, degree 5, faest-v3-128s",
+        3175,
+        "53453e307af6a1c63b71a8dc34f934878d03fe1297cf3a2e46071110a78abda7",
+    ),
+    (
+        "products, degree 5, faest-v3-128f",
+        4093,
+        "e8292720216e516cadab00ee51d6d664b589890e80294bb2538f649f939b4112",
+    ),
+    (
+        "products, degree 16, faest-v3-128s",
+        5210,
+        "dbd1ab1c511f9b35da61df76d357b31cbd0bf2bee111f6867540514127055755",
+    ),
+    (
+        "products, degree 16, faest-v3-128f",
+        7238,
+        "adc2aa556715b43d215e49ed56ddf75ba187dc835afb1524d17e345473dae95d",
+    ),
+    (
+        "byte products, faest-v3-128s",
+        3230,
+        "2915840f3c17f87ba39b8fc435f4547d0b354ba7a70b031e64b18d140dcf4d66",
+    ),
+    (
+        "byte products, faest-v3-128f",
+        4178,
+        "551e28bc276429134ee925c27d50d1b71413e4c414bbdf5c264a6cdbdca51379",
+    ),
+    (
+        "shake256 preimage, degree 2, faest-v3-128s",
+        53610,
+        "fc31d01e93353cb9cac19fc78d859b847e142d9dd01f1a9a5709218f12f8c0b1",
+    ),
+    (
+        "shake256 preimage, degree 2, faest-v3-128f",
+        82038,
+        "ff4e6c4df3ec0d2e85fd487567fab80cc7e58e36831817a74303e3fc7413da6a",
+    ),
+    (
+        "shake256 preimage, degree 16, faest-v3-128s",
+        14274,
+        "79a9031e5fbfa03089fe6bc02b566238003546c2167f9becf300a2e73e2db59f",
+    ),
+    (
+        "shake256 preimage, degree 16, faest-v3-128f",
+        21246,
+        "2535ef166e89fd486f5a5b69049e56dc18f99427cb990c80ab0be58aa84c729b",
+    ),
+    (
+        "uov equation, faest-v3-128s",
+        3879,
+        "0783b48f0ab2f5f33fd6164ca802a718fa091ea395db495059d91e59d422c7a4",
+    ),
+    (
+        "uov equation, faest-v3-128f",
+        5181,
+        "3edf93e9f0f0935d6f48d271be1ea36f39851887ba801dd5552412225d43c7ee",
+    ),
+    (
+        "uov circuit, degree 2, faest-v3-128s",
+        55007,
+        "4a6d55524abe4575bf907dd955cea4ebe0f879dd44315a76ce69f3095fbe54fe",
+    ),
+    (
+        "uov circuit, degree 2, faest-v3-128f",
+        84197,
+        "e556af3fb2e84665bdab1aa34282b9559531075ea67651e65960f512489a8fe9",
+    ),
+    (
+        "uov circuit, degree 16, faest-v3-128s",
+        15671,
+        "0e1da75e9bf9f2948a1fff4cf01c04964c700f2417d73a958dcf05526b246410",
+    ),
+    (
+        "uov circuit, degree 16, faest-v3-128f",
+        23405,
+        "6007c116d015610f0277144b108a167b635f90e0a7530e8fd4cb32ccb1f47de2",
+    ),
+];
+
+/// The same at $`\lambda = 192`$.
+const PINNED_V3_192: &[(&str, usize, &str)] = &[
+    (
+        "products, degree 2, faest-v3-192s",
+        5948,
+        "459f07e0022b3a67f64cdde0be437ea7c4da85dc19c76fcf1a473f9b92411a37",
+    ),
+    (
+        "products, degree 2, faest-v3-192f",
+        6980,
+        "d9a7f08bc8541b4b9bc75f70ef3382e52441d44bdb54f0e675398b4cca18b76f",
+    ),
+    (
+        "products, degree 3, faest-v3-192s",
+        6348,
+        "0e45cb18493b48c4d8ea10709dce51b380943dc9646c3115cbfc9bb25e6e0570",
+    ),
+    (
+        "products, degree 3, faest-v3-192f",
+        7580,
+        "f4bd02c3f8cd405e55dc34e728c19745e9f5fe236249e24b2781db72d2571f90",
+    ),
+    (
+        "products, degree 5, faest-v3-192s",
+        7148,
+        "db4551ebc23063ca3edbbd68879da3a8db09e1dde4cf8e0a0f75b20d2dcdce62",
+    ),
+    (
+        "products, degree 5, faest-v3-192f",
+        8780,
+        "a3d6a1061fedf100f4e50950952d26fa7ae3e7dad43c818e8d55f10ecbb568e7",
+    ),
+    (
+        "products, degree 16, faest-v3-192s",
+        11516,
+        "b1e3b84febd1243720ba0e386b08b931638b4d185d5d488dd6b68607046587f7",
+    ),
+    (
+        "products, degree 16, faest-v3-192f",
+        15332,
+        "0360eab1cba140cdc4dc7c72923e428a26714744ad474ac016e98013ec358de7",
+    ),
+    (
+        "byte products, faest-v3-192s",
+        6844,
+        "222b56714580333cd21a2abe5dde4249e8c54ad38cfe9652105a5bf341995afa",
+    ),
+    (
+        "byte products, faest-v3-192f",
+        8324,
+        "2ed01eec55c074391a4f87b8e9fea3d36eea81710bf50aae3917e82976e9218e",
+    ),
+    (
+        "shake256 preimage, degree 2, faest-v3-192s",
+        80124,
+        "001c34cd888b7556c4e7369558eed4f4f25b94aa285a5b6556ed4ae99f0b15d0",
+    ),
+    (
+        "shake256 preimage, degree 2, faest-v3-192f",
+        118244,
+        "cd4e36f26e4b03b1695cd7c77256b9a7a726df4a2e5262b750288c35eea85f6f",
+    ),
+    (
+        "shake256 preimage, degree 16, faest-v3-192s",
+        24700,
+        "0f61a4cc2ad2ab8189c37e40b9ed45b8df7b3cc6275caec9cb1f2681cb42de6b",
+    ),
+    (
+        "shake256 preimage, degree 16, faest-v3-192f",
+        35108,
+        "dbd06b6395ba17b53e9676a04a609c3094f0b8460b23a955383065a09ca44ebf",
+    ),
+    (
+        "uov equation, faest-v3-192s",
+        8972,
+        "c010c51b15f7a42ccaeea7ea736a46c9662b7c1b05b5b2233af10feb5bec201a",
+    ),
+    (
+        "uov equation, faest-v3-192f",
+        11516,
+        "9d0c7a6745be84e44475e171167332d8f3e65eeccfddd5d91f33a4559e7f2e66",
+    ),
+    (
+        "uov circuit, degree 2, faest-v3-192s",
+        83340,
+        "9c9df041f90383e29dc802ef00ec2955f3e6badd85b9fc774619fba02e198fe5",
+    ),
+    (
+        "uov circuit, degree 2, faest-v3-192f",
+        123068,
+        "aa5c6004bf2a35c85ecb1082c169de19a69e5c8fac2cd09077d860a4345c0c4c",
+    ),
+    (
+        "uov circuit, degree 16, faest-v3-192s",
+        27916,
+        "c9adf3d41eefa8b41bce2590c3982ba9a63a2696fad7c8815b32ab31c8acac10",
+    ),
+    (
+        "uov circuit, degree 16, faest-v3-192f",
+        39932,
+        "dd255de7c717115b4455d4924d3ee04e7c8e876c778646ef02d8981e063354b5",
+    ),
+];
+
+/// The same at $`\lambda = 256`$.
+const PINNED_V3_256: &[(&str, usize, &str)] = &[
+    (
+        "products, degree 2, faest-v3-256s",
+        10904,
+        "d779eaf6956fb08fd7c144937e38ca7a966cc4cb03d82afa206f85f4f7c9dafa",
+    ),
+    (
+        "products, degree 2, faest-v3-256f",
+        12858,
+        "c95488e8b6ccf2d4b0bd156559622a7eae6fb1afe7559d7a01f1960339d5a6dd",
+    ),
+    (
+        "products, degree 3, faest-v3-256s",
+        11630,
+        "7d942f103c8dcc82b131f0867742e7f640b60d5e8cc83fde4b5027e9d4ba9a4d",
+    ),
+    (
+        "products, degree 3, faest-v3-256f",
+        13947,
+        "8a5219c48aaa736c479d32f41ecfa6471df571e67ce5c75103d843b51085bc22",
+    ),
+    (
+        "products, degree 5, faest-v3-256s",
+        13082,
+        "d5f836ce285813d31dba2c38515e250f2d8426596176111fc97ecee59fa706d4",
+    ),
+    (
+        "products, degree 5, faest-v3-256f",
+        16125,
+        "5b9b3dbc74afb932f9fac9b4968c6420b4ef6812e1eb9295b957b441e4082d8b",
+    ),
+    (
+        "products, degree 16, faest-v3-256s",
+        21024,
+        "76d4b03c533a86928c33b8a66c0d2d386cf751b4bd0861b6e41d4c376b2dab41",
+    ),
+    (
+        "products, degree 16, faest-v3-256f",
+        28038,
+        "09b2184eb07472ca7e2aff0a4920e4bce67d789ae00241145c6315ca8ab8311d",
+    ),
+    (
+        "byte products, faest-v3-256s",
+        12136,
+        "7a2cf5acf1a8a36ad5a1c7be703be33e03e7513a243fda450ce6a240a0f1cd24",
+    ),
+    (
+        "byte products, faest-v3-256f",
+        14706,
+        "24cf16917c3b9f79c69c2d337c3beace0c7d0bdd423bbded720a31ea9a5f80c9",
+    ),
+    (
+        "shake256 preimage, degree 2, faest-v3-256s",
+        112896,
+        "8dfa92d63c092fbd82abcfbfa8e30a391ffd606c4719cdb9917f27a50ebc2713",
+    ),
+    (
+        "shake256 preimage, degree 2, faest-v3-256f",
+        165846,
+        "72ceda11735d87e3e2a7d9de29b39e9a7483f2684ba616f0477acc91a119e7db",
+    ),
+    (
+        "shake256 preimage, degree 16, faest-v3-256s",
+        39152,
+        "5b5c5065d4889e7cb5847d2a6aa127a117ed06c2d2615f83f1c047543d9ff165",
+    ),
+    (
+        "shake256 preimage, degree 16, faest-v3-256f",
+        55230,
+        "6e6ad5017927822c79e1266ae59fa2010c151e4d2870e9f5d4e1b83248e51d9a",
+    ),
+    (
+        "uov equation, faest-v3-256s",
+        16514,
+        "4324ad98f2e02aea7036cab0651810889c6a6dc94ee912531362793dab3027eb",
+    ),
+    (
+        "uov equation, faest-v3-256f",
+        21273,
+        "c0d82bbd8f00a31a33a71620be633d0ed5b7279473e2c9b4c9640e28b4ff0485",
+    ),
+    (
+        "uov circuit, degree 2, faest-v3-256s",
+        118770,
+        "84641d6d8ebf954bea033d7d6e359ef29eb2bb8105992a8b0fd5a0586f0c94f9",
+    ),
+    (
+        "uov circuit, degree 2, faest-v3-256f",
+        174657,
+        "92919a7390641d70715a4b5743170bf34af4c37cbd2099b9d04b340d032c07e3",
+    ),
+    (
+        "uov circuit, degree 16, faest-v3-256s",
+        45026,
+        "cb6ae2e7b91ef7eff281af631082d9c901609e524e71abd28b968875a856a358",
+    ),
+    (
+        "uov circuit, degree 16, faest-v3-256f",
+        64041,
+        "740505f657c980c0142bca9bf04f60b76c227be41306cb5e9c702352196b9eb3",
+    ),
+];

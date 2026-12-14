@@ -1,5 +1,5 @@
 //! The peak heap of one proof and one verification of each statement of the tests, at each profile
-//! and level, and of FAEST and FAEST-EM signing and verification at each of their sets: the most
+//! of FAEST v2 and level (FAEST v3's profiles for the smallest statement and the largest witness), and of FAEST and FAEST-EM signing and verification at each of their sets: the most
 //! bytes live during the call above what the process held before it, counted by a global
 //! allocator. The kept buffers are released before each call, so that the call allocates every
 //! buffer it uses, as the first proof of a process does, and after it the process must hold what
@@ -197,6 +197,13 @@ fn statements_at<L: Level>(uov: &Params, out: &mut Peaks) {
             let case = format!("uov circuit, degree {}", layout.degree());
             record(&profile, &case, &st, &w, out);
         }
+    }
+    // FAEST v3's profiles, whose VOLE parameters differ from v2's at some levels: the smallest
+    // statement and the largest witness
+    for profile in [Profile::<L>::SMALL_V3, Profile::<L>::FAST_V3] {
+        record(&profile, "and", &And, &[0b0000_0111], out);
+        let (st, w) = Preimage::new(Layout::DEGREE_2, &x);
+        record(&profile, "shake256 preimage, degree 2", &st, &w, out);
     }
 }
 
@@ -446,6 +453,31 @@ const PINNED: &[(&str, &str, usize)] = &[
     ("FAEST-EM-256s", "verify", 2227552),
     ("FAEST-EM-256f", "sign", 639686),
     ("FAEST-EM-256f", "verify", 462464),
+    // FAEST v3's profiles (0.4.1)
+    ("and, faest-v3-128s", "prove", 396643),
+    ("and, faest-v3-128s", "verify", 388767),
+    ("shake256 preimage, degree 2, faest-v3-128s", "prove", 1974703),
+    ("shake256 preimage, degree 2, faest-v3-128s", "verify", 1855413),
+    ("and, faest-v3-128f", "prove", 74500),
+    ("and, faest-v3-128f", "verify", 64719),
+    ("shake256 preimage, degree 2, faest-v3-128f", "prove", 1768681),
+    ("shake256 preimage, degree 2, faest-v3-128f", "verify", 1517343),
+    ("and, faest-v3-192s", "prove", 1051345),
+    ("and, faest-v3-192s", "verify", 1036087),
+    ("shake256 preimage, degree 2, faest-v3-192s", "prove", 3338483),
+    ("shake256 preimage, degree 2, faest-v3-192s", "verify", 3094255),
+    ("and, faest-v3-192f", "prove", 192950),
+    ("and, faest-v3-192f", "verify", 173903),
+    ("shake256 preimage, degree 2, faest-v3-192f", "prove", 2572083),
+    ("shake256 preimage, degree 2, faest-v3-192f", "verify", 2213311),
+    ("and, faest-v3-256s", "prove", 2081758),
+    ("and, faest-v3-256s", "verify", 2052007),
+    ("shake256 preimage, degree 2, faest-v3-256s", "prove", 5089903),
+    ("shake256 preimage, degree 2, faest-v3-256s", "verify", 4748639),
+    ("and, faest-v3-256f", "prove", 322748),
+    ("and, faest-v3-256f", "verify", 288415),
+    ("shake256 preimage, degree 2, faest-v3-256f", "prove", 3465865),
+    ("shake256 preimage, degree 2, faest-v3-256f", "verify", 2966223),
 ];
 
 fn main() {

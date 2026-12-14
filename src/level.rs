@@ -170,6 +170,14 @@ pub trait Level:
     #[doc(hidden)]
     const PROFILES: [Params; 2];
 
+    /// The parameters of FAEST v3's small and fast profiles ([`Profile::SMALL_V3`],
+    /// [`Profile::FAST_V3`]). Hidden: not part of the API.
+    ///
+    /// [`Profile::SMALL_V3`]: crate::Profile::SMALL_V3
+    /// [`Profile::FAST_V3`]: crate::Profile::FAST_V3
+    #[doc(hidden)]
+    const PROFILES_V3: [Params; 2];
+
     /// `VOLEHash` at this level. Hidden: not part of the API.
     #[doc(hidden)]
     type VoleHasher: VoleHash;
@@ -276,6 +284,7 @@ impl Level for L128 {
     type Field = Gf128;
     type ChallengeBytes = [u8; crate::uhash::ZK_HASH_SEED_BYTES];
     const PROFILES: [Params; 2] = [Params::FAEST_128S, Params::FAEST_128F];
+    const PROFILES_V3: [Params; 2] = [Params::FAEST_V3_128S, Params::FAEST_V3_128F];
     type Seed = [u8; 16];
     type LeafCom = [u8; 48];
     type Com = [u8; 32];

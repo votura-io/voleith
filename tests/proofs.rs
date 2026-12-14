@@ -145,9 +145,19 @@ fn byte_witness<R: RngExt>(n: usize, rng: &mut R) -> Vec<u8> {
         .collect()
 }
 
+/// The profiles of FAEST v2 and of FAEST v3 at the level `L`.
+fn profiles<L: Level>() -> [Profile<L>; 4] {
+    [
+        Profile::SMALL,
+        Profile::FAST,
+        Profile::SMALL_V3,
+        Profile::FAST_V3,
+    ]
+}
+
 fn completeness_at_several_degrees_at<L: Level>() {
     let mut rng = StdRng::seed_from_u64(0x636f_6d70);
-    for profile in Profile::<L>::ALL {
+    for profile in profiles::<L>() {
         for degree in [2, 3, 5, 8, 16] {
             let st = Products { degree, groups: 7 };
             let w = st.witness(&mut rng);
@@ -174,7 +184,7 @@ fn completeness_at_several_degrees() {
 fn embedded_bytes_and_challenge_coefficients_at<L: Level>() {
     let mut rng = StdRng::seed_from_u64(0x6279_7465);
     let st = ByteProducts { n: 20 };
-    for profile in Profile::<L>::ALL {
+    for profile in profiles::<L>() {
         let w = byte_witness(st.n, &mut rng);
         let proof = prove(&profile, &st, &w, b"", &mut rng).expect("prove");
         assert_eq!(verify(&profile, &st, b"", &proof), Ok(()));
@@ -192,7 +202,7 @@ fn embedded_bytes_and_challenge_coefficients() {
 /// proof that the verifier rejects, for every degree, in a few positions of the violation.
 fn false_statements_are_rejected_at<L: Level>() {
     let mut rng = StdRng::seed_from_u64(0x6661_6c73);
-    for profile in Profile::<L>::ALL {
+    for profile in profiles::<L>() {
         for degree in [2, 3, 16] {
             let st = Products { degree, groups: 5 };
             // output bits only: flipping an input of a product can leave it satisfied
@@ -236,16 +246,17 @@ fn false_statements_are_rejected() {
 
 /// Every byte position class of the proof, flipped, is rejected: corrections, `ũ`, `d`, the
 /// `ã_k`, the leaf commitments, the nodes, `chall3`, `iv_pre` and the counter. Every 97th byte at
-/// λ = 128 under both profiles. At 192 and 256, whose verifications cost several times more
-/// (ten times more with the portable products and the `aes` crate's AES), under the fast profile,
-/// about forty positions spread over the proof: the encoding is the same code at every level.
+/// λ = 128 under the profiles of FAEST v2 and v3. At 192 and 256, whose verifications cost several
+/// times more (ten times more with the portable products and the `aes` crate's AES), under both
+/// fast profiles, about forty positions spread over the proof: the encoding is the same code at
+/// every level.
 fn tampered_proofs_are_rejected_at<L: Level>() {
     let mut rng = StdRng::seed_from_u64(0x7461_6d70);
     let lb = L::LAMBDA / 8;
     let profiles: &[Profile<L>] = if L::LAMBDA == 128 {
-        &Profile::<L>::ALL
+        &profiles::<L>()
     } else {
-        &[Profile::<L>::FAST]
+        &[Profile::<L>::FAST, Profile::<L>::FAST_V3]
     };
     for &profile in profiles {
         let st = Products {
@@ -289,14 +300,19 @@ fn tampered_proofs_are_rejected() {
 }
 
 /// Every bit of a proof, flipped alone, is refused: no bit of the encoding is left unbound, under
-/// both profiles. Ignored by default, as it verifies tens of thousands of proofs:
+/// both profiles of FAEST v2 and the fast one of FAEST v3, whose vector commitment keys its leaves
+/// otherwise. Ignored by default, as it verifies tens of thousands of proofs:
 /// `cargo test --release --test proofs -- --ignored every_bit`. At $`\lambda = 128`$: the encoding
 /// is the same code at every level, which `tampered_proofs_are_rejected` samples at each.
 #[test]
 #[ignore]
 fn every_bit_of_a_proof_is_bound() {
     let mut rng = StdRng::seed_from_u64(0x6269_7473);
-    for profile in Profile::<L128>::ALL {
+    for profile in [
+        Profile::<L128>::SMALL,
+        Profile::<L128>::FAST,
+        Profile::<L128>::FAST_V3,
+    ] {
         let st = Products {
             degree: 2,
             groups: 5,
@@ -364,6 +380,15 @@ fn proofs_are_bound_to_context_statement_and_profile_at<L: Level>() {
         verify(&Profile::<L>::SMALL, &st, b"session 1", &proof),
         Err(Error::ProofLength { .. })
     ));
+    // FAEST v3's fast profile: another length at 128 and 256, the same parameters at 192, where
+    // its name and its keys of LeafHash differ
+    assert!(verify(&Profile::<L>::FAST_V3, &st, b"session 1", &proof).is_err());
+    let v3 = prove(&Profile::<L>::FAST_V3, &st, &w, b"session 1", &mut rng).unwrap();
+    assert_eq!(
+        verify(&Profile::<L>::FAST_V3, &st, b"session 1", &v3),
+        Ok(())
+    );
+    assert!(verify(&Profile::<L>::FAST, &st, b"session 1", &v3).is_err());
 }
 
 #[test]

@@ -18,12 +18,13 @@
 //! PRG.
 //!
 //! At λ = 128 it proves, under both profiles, products of bits at the degrees 3 and 5 (passes of
-//! four points and of one), products in the embedded GF(2⁸), a SHAKE256 preimage under both
+//! four points and of one), the first also under FAEST v3's profiles, products in the embedded
+//! GF(2⁸), a SHAKE256 preimage under both
 //! layouts of the gadget (degree 2 and 16), the UOV equation, and the UOV verification circuit
 //! under both layouts (statements of `tests/common`), makes each proof public as a verifier
 //! receives it and verifies it, and has the prover refuse false witnesses. At 192 and 256, whose
 //! code differs in the field, AES, SHAKE256 and the hashes but runs the same steps, it proves under
-//! the fast profile products at the degree 3, the embedded products, the preimage at the degree 16,
+//! the fast profile products at the degree 3 (also under FAEST v3's), the embedded products, the preimage at the degree 16,
 //! and the UOV equation and circuit (degree 16) with the parameters of the level (uov-III,
 //! uov-V). It then makes a FAEST v3 key pair and a signature with each of FAEST's six parameter
 //! sets: the AES key is secret, and key generation makes the block `x`, the public key and
@@ -178,6 +179,18 @@ fn main() {
             &mut rng,
         );
     }
+    // FAEST v3's profiles, whose vector commitment keys every leaf's LeafHash with one key
+    let v3: &[Profile<L128>] = if small {
+        &[Profile::<L128>::SMALL_V3, Profile::<L128>::FAST_V3]
+    } else {
+        &[Profile::<L128>::FAST_V3]
+    };
+    let st = Products {
+        degree: 3,
+        groups: 7,
+    };
+    let w = st.witness(&mut ShakeRng::new("ctgrind products"));
+    check("products, degree 3", &st, &w, Some(0), v3, &mut rng);
     let st = ByteProducts { n: 20 };
     let w = st.witness(&mut ShakeRng::new("ctgrind byte products"));
     check("byte products", &st, &w, Some(2), all, &mut rng);
@@ -269,7 +282,14 @@ fn wide<L: Level>(uov: &uov::Params, rng: &mut SecretRng) {
         groups: 7,
     };
     let w = st.witness(&mut ShakeRng::new("ctgrind products"));
-    check("products, degree 3", &st, &w, Some(0), &fast, rng);
+    check(
+        "products, degree 3",
+        &st,
+        &w,
+        Some(0),
+        &[Profile::<L>::FAST, Profile::<L>::FAST_V3],
+        rng,
+    );
     let st = ByteProducts { n: 20 };
     let w = st.witness(&mut ShakeRng::new("ctgrind byte products"));
     check("byte products", &st, &w, Some(2), &fast, rng);

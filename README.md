@@ -113,7 +113,8 @@ how it is built.
 
 The security level is a parameter of the profile: `L128`, `L192` or `L256`, with the VOLE
 parameters of FAEST-λs and FAEST-λf in its two profiles, `Profile::<L>::SMALL` for shorter proofs
-and `Profile::<L>::FAST` for faster ones. A statement proves at every level as it is. At the
+and `Profile::<L>::FAST` for faster ones, and those of FAEST v3 in `Profile::<L>::SMALL_V3` and
+`Profile::<L>::FAST_V3`. A statement proves at every level as it is. At the
 128-bit level, measured on an Apple M4 with one thread, the median of 24 runs of voleith 0.3.0
 (small / fast):
 

@@ -1,6 +1,7 @@
 //! The parameter profiles of a level: the VOLE parameters of FAEST-λs and FAEST-λf (FAEST v2,
 //! faest-rs `Tau128Small`, `Tau128Fast` and their counterparts at 192 and 256, with the grinding
-//! parameter `WGRIND`).
+//! parameter `WGRIND`), and those of FAEST v3 (Table 3.2 of its specification), whose vector
+//! commitment keys every leaf's `LeafHash` with one key.
 //!
 //! $`\tau`$ small VOLE instances share one GGM tree: $`\tau_1`$ of them have $`k`$ bits ($`2^k`$
 //! leaves) and $`\tau_0`$ have $`k - 1`$ bits. Their bits make up $`\lambda - w_{\mathrm{grind}}`$
@@ -241,6 +242,27 @@ impl<L: Level> Profile<L> {
 
     /// Both profiles.
     pub const ALL: [Self; 2] = [Self::SMALL, Self::FAST];
+
+    /// The small profile of FAEST v3, the VOLE parameters of FAEST-λs v3 (Table 3.2 of its
+    /// specification), whose vector commitment keys every leaf's `LeafHash` with the same key,
+    /// drawn from `iv`, where FAEST v2 keys each instance's leaves with a key of their own: at
+    /// $`\lambda = 128`$ and $`192`$ the parameters of [`Self::SMALL`], at $`256`$ those with
+    /// `T_open = 225`. Its proofs differ from those of [`Self::SMALL`], and the name of the profile
+    /// (`"faest-v3-128s"`) enters the hash of the statement.
+    pub const SMALL_V3: Self = Self {
+        params: L::PROFILES_V3[0],
+        level: PhantomData,
+    };
+
+    /// The fast profile of FAEST v3, the VOLE parameters of FAEST-λf v3, its vector commitment
+    /// keyed as [`Self::SMALL_V3`]'s: at $`\lambda = 128`$, $`\tau = 17`$ instances, 1 of 8 bits
+    /// and 16 of 7 bits, `w_grind = 8`, `T_open = 108`, 2,304 leaves; at $`192`$ the parameters of
+    /// [`Self::FAST`]; at $`256`$, 33 instances, 17 of 8 bits and 16 of 7, `w_grind = 8`,
+    /// `T_open = 229`, 6,400 leaves.
+    pub const FAST_V3: Self = Self {
+        params: L::PROFILES_V3[1],
+        level: PhantomData,
+    };
 
     /// The profile of `params`, which must be parameters of this level (FAEST v3's for
     /// [`crate::faest`]).

@@ -7,6 +7,16 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
 Milestone 0.4.1, in progress: FAEST v3's profiles for voleith's own proofs, and `VOLEHash`.
 
+### Added
+
+- `Profile::SMALL_V3` and `Profile::FAST_V3` at every level: the VOLE parameters of FAEST v3
+  (Table 3.2 of its specification), whose vector commitment keys the leaves of every instance with
+  one key of `LeafHash`, the first of `H0(iv)`, where version 2 gives each instance a key of its
+  own. Their parameters differ from version 2's at 128f (17 instances, `T_open = 108`), 256s
+  (`T_open = 225`) and 256f (33 instances, `T_open = 229`). The profiles of FAEST v2 and their
+  proofs do not change (`tests/pinned_proofs.rs`), and those of v3 are pinned beside them. The
+  tests, the peak heap, the stack depth and the constant-time check under Memcheck cover them.
+
 ### Changed
 
 - `VOLEHash` over GF(2^192) and GF(2^256) of the rows of a proof absorbs batches of eight blocks
