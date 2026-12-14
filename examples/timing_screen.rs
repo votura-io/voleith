@@ -26,6 +26,12 @@
 //! rows stay as they are. On AArch64 the targets run with DIT set, as `prove` sets it with the
 //! feature `constant-time`, unless `--no-dit`.
 //!
+//! A target of the kind `Named` runs only when a filter names it, so not in CI's screen, which
+//! gives no filter: the transposition of 192 rows on a fixed input of random bytes rather than
+//! `0x6d` in every byte, to tell whether the flags of that transposition on AMD EPYC 7763 runners
+//! follow the fixed input's constant bytes (docs/side-channels.md). The filter
+//! `transposition of 192` runs both.
+//!
 //! `--batch N` sets the calls of a measurement of the product in GF(2^128) of the build's backend,
 //! rather than the toolkit's choice ([`BATCH`]), to compare the two on one machine
 //! (`.github/workflows/screen.yml`). `--detail` adds a line to each test: the calls of a
@@ -68,6 +74,8 @@ const LEAF: usize = 2857;
 enum Kind {
     Clean,
     Leaky,
+    /// A clean target that runs only when a filter names it, not in CI's screen.
+    Named,
 }
 
 struct Target {
@@ -121,6 +129,22 @@ const SECRET_256: [u64; 4] = [
 fn bytes<const N: usize>(rng: &mut Rng) -> [u8; N] {
     let mut x = [0u8; N];
     rng.fill(&mut x);
+    x
+}
+
+/// The same `N` random-looking bytes on every call, of every process: SplitMix64 from a constant
+/// seed, a fixed input with as many set bits as random ones on average.
+fn fixed_random<const N: usize>() -> [u8; N] {
+    let mut x = [0u8; N];
+    let mut state = 0x6d6d_6d6d_6d6d_6d6du64;
+    for chunk in x.chunks_mut(8) {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^= z >> 31;
+        chunk.copy_from_slice(&z.to_le_bytes()[..chunk.len()]);
+    }
     x
 }
 
@@ -639,6 +663,21 @@ const TARGETS: &[Target] = &[
         },
     },
     Target {
+        name: "the transposition of 192 secret rows of 32 bytes (vole::transpose_group_wide), \
+               fixed rows of random bytes",
+        kind: Kind::Named,
+        run: |test, control| {
+            let fixed = |_: &mut Rng| fixed_random::<{ 192 * 32 }>();
+            expect(
+                test.run(fixed, draw(control, fixed, bytes::<{ 192 * 32 }>), |rows| {
+                    let (mut m, mut out) = ([[0u64; 4]; 64], [[0u64; 3]; 256]);
+                    vole::transpose_group_wide::<3>(&rows[..], 32, 0, &mut m, &mut out);
+                    let _ = black_box(out);
+                }),
+            )
+        },
+    },
+    Target {
         name: "H1 at 256 of four secret inputs of 2688 bytes in step (SHAKE256)",
         kind: Kind::Clean,
         run: |test, control| {
@@ -807,7 +846,7 @@ fn repeat(index: usize, control: bool, clock: Clock, measurements: Option<usize>
     let expected = !control && target.kind == Kind::Leaky;
     let label = match (control, target.kind) {
         (true, _) => "control",
-        (false, Kind::Clean) => "clean",
+        (false, Kind::Clean | Kind::Named) => "clean",
         (false, Kind::Leaky) => "leaky",
     };
     let name = format!("{} (repeat)", target.name);
@@ -913,12 +952,14 @@ fn main() -> ExitCode {
     );
     let (mut checked, mut failed, mut repeated) = (0, 0, 0);
     let targets = TARGETS.iter().enumerate();
-    for (index, target) in targets.filter(|(_, t)| t.name.contains(&filter)) {
+    let selected =
+        |t: &Target| t.name.contains(&filter) && (t.kind != Kind::Named || !filter.is_empty());
+    for (index, target) in targets.filter(|(_, t)| selected(t)) {
         for control in [false, true] {
             let expected = !control && target.kind == Kind::Leaky;
             let label = match (control, target.kind) {
                 (true, _) => "control",
-                (false, Kind::Clean) => "clean",
+                (false, Kind::Clean | Kind::Named) => "clean",
                 (false, Kind::Leaky) => "leaky",
             };
             let mut test = Test::new(target.name).clock(clock);

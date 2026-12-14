@@ -278,6 +278,20 @@ its secret through its code. For the transposition, Memcheck and the assembly ch
 no branch or address that depends on the rows, remain the evidence. The screen keeps the target
 and its input.
 
+On 2026-12-14 the code of 0.4.1 ran the screen of both transpositions with a million measurements
+a test on GitHub's runners, built as CI builds it, a flag repeated in a new process (20 runs,
+`.github/workflows/screen.yml`). The transposition of 128 rows passed all 10 of its runs, one
+after a repeat. The clean test of the transposition of 192 rows failed, flag and repeat, in 4 of 7
+runs on an AMD EPYC 7763 (first tests 4.28 to 26.63, repeats 3.58 to 7.21) and in 1 of 6 on a
+9V74, and passed on a 9V45 (3 runs) and on Intel Xeon 8573C and 6975P-C (4 runs). Its control
+flagged twice on the 7763 and passed both repeats. In each failure the means of the classes lay
+within 5 ticks of each other, of about 5,300 a call on the 7763, inside their intervals, and the
+statistic came from the fastest 29.3 % to 98.9 % of the measurements. So on the 7763 the repeat
+in a new process does not clear this flag. Whether it follows the fixed input's constant bytes,
+which the 19 passes of a random array on the Zen 3 above do not settle, the same screen with a
+fixed random array on a 7763 would tell. The evidence for the transposition remains Memcheck and
+the assembly checker.
+
 ### Flags that move with the placement of the code, on AMD processors
 
 On 2026-12-11, once FAEST's code was added, the clean test of VOLEHash over GF(2²⁵⁶) failed, flag

@@ -20,6 +20,12 @@ lifted tags by the method of the four Russians, and a longer timing screen of th
   (`docs/performance.md`). The profiles of FAEST v2 and their proofs do not change
   (`tests/pinned_proofs.rs`), and those of v3 are pinned beside them. The tests, the peak heap,
   the stack depth and the constant-time check under Memcheck cover them.
+- A target of the timing screen that runs only when a filter names it, so not in CI's screen: the
+  transposition of 192 rows on a fixed input of random bytes rather than `0x6d` in every byte
+  (`examples/timing_screen.rs`). With a million measurements a test on GitHub's runners
+  (`screen.yml`), the screen of the transpositions passed the one of 128 rows in 10 of 10 runs,
+  and the clean test of the one of 192 rows failed, flag and repeat in a new process, in 4 of 7
+  runs on an AMD EPYC 7763 and 1 of 6 on a 9V74, its control in none (`docs/side-channels.md`).
 
 ### Changed
 
