@@ -51,9 +51,9 @@ Against 0.2.2 in the same runs:
 voleith 0.3.1 against 0.3.0 at λ = 128, the same harness built against both, 12 runs alternated,
 2026-12-10: on the EPYC (one idle core, load average 100 on the others), proofs and verifications
 take 0.997 to 1.013 times the time, most of them 1.004 to 1.009, and the VOLE commitment under the
-small profile 1.012 times; on the M4 (load average 3), 0.988 to 1.016 times. `VOLEHash` took 1.04
-times the time on the M4 and 0.995 on the EPYC: its code at λ = 128 is that of 0.3.0, inlined into
-the harness's own loop, so that we take it for the placement of code, unverified, as is the
+small profile 1.012 times, and on the M4 (load average 3), 0.988 to 1.016 times. `VOLEHash` took
+1.04 times the time on the M4 and 0.995 on the EPYC: its code at λ = 128 is that of 0.3.0, inlined
+into the harness's own loop, so that we take it for the placement of code, unverified, as is the
 verifier's pass over the constraints, 1.06 times on the M4 (faster in 6 runs of 12) and 1.006 on the
 EPYC.
 
@@ -106,11 +106,16 @@ M4's time at 192 and 256, against 1.8 to 2.4 times at 128 in the same runs.
 build under the profiles of FAEST v2 and v3 on each machine, 2026-12-14. Their proofs have the
 sizes of FAEST v2's but at 128f, 5.5 to 6.1 % larger (17 instances against 16), at 256s, 640 bytes
 smaller (`T_open = 225` against 245), and at 256f, 1.7 to 2.6 % larger (33 instances against 32).
-They take 0.85 to 0.98 times the time of FAEST v2's at 128f and 0.92 to 0.99 at 256f, on both
-machines, from fewer leaves (2,304 against 3,072, and 6,400 against 7,168), and the same time
-elsewhere within the spread of the runs. At 192s, whose grinding wants 12 zero bits, how many
-counters a proof tries makes its time vary by several percent from one proof to the next, and one
-of its cases took 1.04 times the time under v3 on both machines.
+They take 0.85 to 0.98 times the time of FAEST v2's at 128f and 0.92 to 0.99 at 256f on both
+machines, with fewer leaves (2,304 against 3,072, and 6,400 against 7,168), over which the vector
+commitment and the conversion to VOLE run. Elsewhere their verifications take 0.99 to 1.00 times
+the time, and their proofs 0.95 to 1.05 times, from the grinding. The harness's seeds are fixed,
+so that every run on either machine makes the same proofs, and at 128s and 192s a proof tries
+thousands of counters before one is admissible, each in about 70 to 90 ns on the M4. At 128s the
+proofs of the UOV circuit try 7,984 counters at the median under v2 and 3,486 under v3 (the counter
+is the last four bytes of a proof), 4,498 fewer, 0.41 ms at 90 ns each, where their times differ by
+0.37 ms on the M4. At 192s those of SHAKE256 at degree 16 try 15,516 and 24,365, 8,849 more,
+0.66 ms at 75 ns each, against 0.62 ms.
 
 ### Memory and the allocator
 

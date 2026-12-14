@@ -15,7 +15,7 @@ Milestone 0.4.1, in progress: FAEST v3's profiles for voleith's own proofs, and 
   own. Their parameters differ from version 2's at 128f (17 instances, `T_open = 108`), 256s
   (`T_open = 225`) and 256f (33 instances, `T_open = 229`), where their proofs are 5.5 to 6.1 %
   larger, 640 bytes smaller and 1.7 to 2.6 % larger, and at 128f and 256f they take 0.85 to 0.98
-  and 0.92 to 0.99 times the time of version 2's on an Apple M4 and an AMD EPYC, from fewer leaves
+  and 0.92 to 0.99 times the time of version 2's on an Apple M4 and an AMD EPYC, with fewer leaves
   (`docs/performance.md`). The profiles of FAEST v2 and their proofs do not change
   (`tests/pinned_proofs.rs`), and those of v3 are pinned beside them. The tests, the peak heap,
   the stack depth and the constant-time check under Memcheck cover them.
