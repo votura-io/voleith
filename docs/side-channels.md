@@ -66,6 +66,11 @@ threads, the passes over the constraints among them:
 | x86-64 and arm64 Linux | portable | the `aes` crate's software AES | `keccak`, one state at a time |
 | 32-bit x86 Linux | portable | the `aes` crate | `keccak`, one state at a time |
 
+With the portable products, where Memcheck took 29 minutes on x86-64 and 44 on 32-bit x86, pushes
+check the fast profile and FAEST's and FAEST-EM's fast sets only (`CTGRIND_PROFILES=fast`): the
+same code as the small ones with other parameters. The weekly run checks them all, and the jobs on
+PCLMULQDQ and PMULL check them all on every push.
+
 ## Constant time in the machine code
 
 side-channel-toolkit's assembly checker reads the machine code of the kernels that the prover
@@ -82,7 +87,7 @@ division that depends on a secret. It reads:
 * rounds of Keccak, as the SHAKE256 gadget computes them
 * AES: eight nodes of the tree, four leaves, a key schedule, and a stream of 2857 bytes
 * at λ = 192 and 256: the products of GF(2¹⁹²) and GF(2²⁵⁶) of each backend and the portable ones,
-  the terms of a committed bit and byte at four points of these fields, the search of the plain
+  one and four in a call, the terms of a committed bit and byte at four points of these fields, the search of the plain
   check over their elements, the absorption of `ZKHash`, `VOLEHash` and `LeafHash`, the
   transposition of 192 and 256 rows, and AES-192 and AES-256: eight nodes and eight leaves, their
   schedules made together, and streams of 2857 bytes
@@ -135,7 +140,11 @@ process, and fails only if the repeat flags too. Since 0.3.1 the repeat runs in 
 because on AMD EPYC processors a flag can hold in every repeat within one process and not in the
 next process (below). CI builds the screen with every function aligned to 64 bytes
 (`RUSTFLAGS="-C llvm-args=-align-all-functions=6"`), so that where the timed code lands does not
-move with unrelated code (below), and a screen run by hand is best built so too.
+move with unrelated code (below), and a screen run by hand is best built so too. On GitHub's macOS
+runners CI takes 25,000 measurements a test rather than the toolkit's 100,000: a measurement there
+lasts about 600 steps of the 24 MHz counter since side-channel-toolkit 0.2 (50 before), and the
+job took 27 minutes, against 3.5 before. Each target is still timed three times as long as with
+0.1's 100,000 measurements of 50 steps.
 
 On 2026-12-08, for voleith 0.2.1 with side-channel-toolkit 0.1.8, with 100,000 measurements per
 test, every one of the 34 tests behaved as expected and none needed a repeat (the targets of

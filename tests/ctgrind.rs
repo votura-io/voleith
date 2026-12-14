@@ -30,6 +30,11 @@
 //! whether it discards a draw public, as FAEST does. The same with FAEST-EM's six sets, whose
 //! secret is the plaintext of Rijndael. Without the feature `ctgrind`, or outside Valgrind, it
 //! runs the same operations and checks nothing, and fails if `CTGRIND_REQUIRED=1`.
+//!
+//! With `CTGRIND_PROFILES=fast` it checks only the fast profile at λ = 128, as at 192 and 256, and
+//! only FAEST's and FAEST-EM's fast sets: the same code with other parameters (fewer leaves per
+//! tree), in a fraction of the time. CI's jobs on the portable products, where Memcheck took 29
+//! minutes on x86-64 and 44 on 32-bit x86, do so on pushes and check everything in the weekly run.
 
 mod common;
 
@@ -155,7 +160,12 @@ fn main() {
         std::process::exit(1);
     }
     let mut rng = SecretRng(ShakeRng::new("ctgrind prover"));
-    let all = Profile::<L128>::ALL;
+    let small = std::env::var_os("CTGRIND_PROFILES").is_none_or(|v| v != "fast");
+    let all: &[Profile<L128>] = if small {
+        &Profile::<L128>::ALL
+    } else {
+        &[Profile::<L128>::FAST]
+    };
     for degree in [3, 5] {
         let st = Products { degree, groups: 7 };
         let w = st.witness(&mut ShakeRng::new("ctgrind products"));
@@ -164,42 +174,54 @@ fn main() {
             &st,
             &w,
             Some(0),
-            &all,
+            all,
             &mut rng,
         );
     }
     let st = ByteProducts { n: 20 };
     let w = st.witness(&mut ShakeRng::new("ctgrind byte products"));
-    check("byte products", &st, &w, Some(2), &all, &mut rng);
+    check("byte products", &st, &w, Some(2), all, &mut rng);
     let x = ShakeRng::new("ctgrind preimage").bytes::<X_BYTES>();
     for layout in [Layout::DEGREE_2, Layout::DEGREE_16] {
         let (mut st, w) = Preimage::new(layout, &x);
         // the image is the statement, public
         public(&mut st.y);
         let name = format!("shake256 preimage, degree {}", layout.degree());
-        check(&name, &st, &w, Some(0), &all, &mut rng);
+        check(&name, &st, &w, Some(0), all, &mut rng);
     }
     let f = UovFixture::new("ctgrind uov");
     let (st, w) = UovEquation::new(&f);
-    check("uov equation", &st, &w, Some(3), &all, &mut rng);
+    check("uov equation", &st, &w, Some(3), all, &mut rng);
     for layout in [Layout::DEGREE_2, Layout::DEGREE_16] {
         let (st, w) = UovCircuit::new(&f, layout);
         let name = format!("uov circuit, degree {}", layout.degree());
-        check(&name, &st, &w, Some(48), &all, &mut rng);
+        check(&name, &st, &w, Some(48), all, &mut rng);
     }
     wide::<L192>(&uov::Params::III, &mut rng);
     wide::<L256>(&uov::Params::V, &mut rng);
-    faest_check(ParameterSet::<L128>::SMALL, &mut rng);
+    if small {
+        faest_check(ParameterSet::<L128>::SMALL, &mut rng);
+    }
     faest_check(ParameterSet::<L128>::FAST, &mut rng);
-    faest_check(ParameterSet::<L192>::SMALL, &mut rng);
+    if small {
+        faest_check(ParameterSet::<L192>::SMALL, &mut rng);
+    }
     faest_check(ParameterSet::<L192>::FAST, &mut rng);
-    faest_check(ParameterSet::<L256>::SMALL, &mut rng);
+    if small {
+        faest_check(ParameterSet::<L256>::SMALL, &mut rng);
+    }
     faest_check(ParameterSet::<L256>::FAST, &mut rng);
-    em_check(em::ParameterSet::<L128>::SMALL, &mut rng);
+    if small {
+        em_check(em::ParameterSet::<L128>::SMALL, &mut rng);
+    }
     em_check(em::ParameterSet::<L128>::FAST, &mut rng);
-    em_check(em::ParameterSet::<L192>::SMALL, &mut rng);
+    if small {
+        em_check(em::ParameterSet::<L192>::SMALL, &mut rng);
+    }
     em_check(em::ParameterSet::<L192>::FAST, &mut rng);
-    em_check(em::ParameterSet::<L256>::SMALL, &mut rng);
+    if small {
+        em_check(em::ParameterSet::<L256>::SMALL, &mut rng);
+    }
     em_check(em::ParameterSet::<L256>::FAST, &mut rng);
     eprintln!("ctgrind: done");
 }

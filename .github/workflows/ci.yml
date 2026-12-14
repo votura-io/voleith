@@ -50,12 +50,16 @@ jobs:
   # Each set of features is a job of its own: every set builds the library and the tests again, and
   # the five in one job took over 6 hours, GitHub's limit for a job, on Windows with Rust 1.95 once
   # the library compiled the signatures of FAEST and FAEST-EM (no test links before it is built).
+  # Rust 1.95, the minimum, on x86-64 Linux and on macOS, which compile the code of both
+  # architectures, and the stable compiler everywhere. Windows, whose code is that of x86-64 Linux
+  # (voleith has no code of its own for an operating system), runs two sets: its ten jobs took 72 to
+  # 97 minutes each and 818 of CI's 1,757 runner minutes on 13a00d3 (run 49199518554).
   test:
     name: test (${{ matrix.os }}, ${{ matrix.toolchain }}, ${{ matrix.features.name }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
         toolchain: ["1.95", stable]
         features:
           - { name: default, args: "" }
@@ -63,6 +67,9 @@ jobs:
           - { name: no-default-features, args: "--no-default-features" }
           - { name: parallel, args: "--features parallel" }
           - { name: parallel-constant-time, args: "--features parallel,constant-time" }
+        exclude:
+          - os: ubuntu-24.04-arm
+            toolchain: "1.95"
         # low-memory on one x86-64 and one AArch64 runner: the streamed vector commitment and the
         # buffers freed rather than kept, which no other set runs
         include:
@@ -72,6 +79,12 @@ jobs:
           - os: macos-latest
             toolchain: stable
             features: { name: low-memory, args: "--features low-memory" }
+          - os: windows-latest
+            toolchain: stable
+            features: { name: default, args: "" }
+          - os: windows-latest
+            toolchain: stable
+            features: { name: parallel-constant-time, args: "--features parallel,constant-time" }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -89,7 +102,10 @@ jobs:
           retention-days: 30
 
   # The portable carry-less multiplication on x86-64 and arm64, which processors without PCLMULQDQ
-  # or PMULL run: the test vectors of faest-rs and the pinned proofs on that path.
+  # or PMULL run: the test vectors of faest-rs and the pinned proofs on that path, with the standard
+  # library. Without it the test jobs' sets without default features run the portable product too,
+  # since a build without `std` detects nothing at run time and these targets do not enable the
+  # instructions.
   portable:
     strategy:
       fail-fast: false
@@ -104,10 +120,10 @@ jobs:
         with:
           toolchain: stable
       - run: cargo test --locked
-      - run: cargo test --locked --no-default-features
 
   # 32-bit x86, where the carry-less multiplication is the portable one: the test vectors of
-  # faest-rs and the proofs on that path.
+  # faest-rs and the proofs on that path. The feature `constant-time` changes no code of voleith's
+  # there (Arm's DIT aside), and the Valgrind job below builds with it.
   i686:
     runs-on: ubuntu-latest
     steps:
@@ -118,7 +134,6 @@ jobs:
           targets: i686-unknown-linux-gnu
       - run: sudo apt-get update && sudo apt-get install -y gcc-multilib
       - run: cargo test --locked --target i686-unknown-linux-gnu
-      - run: cargo test --locked --target i686-unknown-linux-gnu --features constant-time
 
   # The constant-time check of the prover (tests/ctgrind.rs): with the features `constant-time` and
   # `ctgrind` the witness and the prover's randomness are undefined to Valgrind's Memcheck, which
@@ -166,6 +181,10 @@ jobs:
       VOLEITH_AES: ${{ matrix.aes }}
       RUSTFLAGS: ${{ matrix.rustflags }}
       FEATURES: ${{ matrix.features || 'constant-time,ctgrind' }}
+      # the portable products on pushes with the fast profiles and parameter sets only, as on 32-bit
+      # x86 below: on x86-64 the job took 29 minutes with them all
+      CTGRIND_PROFILES: >-
+        ${{ (matrix.backend == 'portable' && github.event_name != 'schedule') && 'fast' || 'all' }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
@@ -182,13 +201,16 @@ jobs:
 
   # The same check on 32-bit x86, natively, in the Debian release whose i386 packages it needs:
   # the portable product compiled for 32-bit registers, and the `aes` crate's AES (voleith's own
-  # use of AES-NI is for x86-64 only).
+  # use of AES-NI is for x86-64 only). On pushes the fast profiles and parameter sets only
+  # (`CTGRIND_PROFILES`, tests/ctgrind.rs), the same code as the small ones, whose Memcheck run took
+  # 44 minutes here with them all, and everything in the weekly run.
   valgrind-i686:
     runs-on: ubuntu-latest
     container: debian:trixie
     env:
       CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
       CTGRIND_REQUIRED: "1"
+      CTGRIND_PROFILES: ${{ github.event_name == 'schedule' && 'all' || 'fast' }}
       VOLEITH_BACKEND: portable
       VOLEITH_AES: aes crate
       CARGO_TARGET_I686_UNKNOWN_LINUX_GNU_LINKER: i686-linux-gnu-gcc
@@ -282,7 +304,13 @@ jobs:
       # Every function aligned to 64 bytes, so that where the timed code lands does not move with
       # unrelated code: on AMD's Zen 3 the same machine code of VOLEHash over GF(2^256) failed its
       # clean test in every run at one placement and passed aligned (docs/side-channels.md).
-      - run: cargo run --locked --release --example timing_screen
+      # On macOS a quarter of the toolkit's 100,000 measurements a test: a measurement there lasts
+      # about 600 steps of the 24 MHz counter (side-channel-toolkit 0.2), and the job took 27
+      # minutes, against 3.5 with 50 steps (0.1). A test still times each target 3 times as long
+      # as then.
+      - run: >-
+          cargo run --locked --release --example timing_screen --
+          ${{ runner.os == 'macOS' && '--measurements 25000' || '' }}
         env:
           RUSTFLAGS: -C llvm-args=-align-all-functions=6
 
