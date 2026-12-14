@@ -78,6 +78,13 @@ Milestone 0.4.2, in progress: less memory, and `no_std`.
   0.73 to 0.75 times on the M4 and 0.72 to 0.74 times on the EPYC (`VOLEITH_TRACE`, four runs of
   three rounds alternated on the M4, whose load varied, one on the EPYC). Proofs and signatures do
   not change.
+- FAEST's VOLE commitment adds up the rows that a row of its public tables selects, for the labels
+  of the gates of the CRT-based masks and for the lifted rows of the witness, a word of the table's
+  row at a time, the set bits found by counting trailing zeros, where a branch on each bit, which
+  the processor mispredicted about half the time, took most of the time of those steps. On an
+  Apple M4 the masks and gates take 0.43 to 0.66 times as long, the lifted tags 0.76 to 0.96
+  times, and signing with FAEST and FAEST-EM at the fast sets 0.84 to 0.92 times
+  (`VOLEITH_TRACE`, three rounds alternated). Signatures do not change.
 - A product that falls back to the portable one, without the instructions, calls it rather than
   inlining it at every product of the code, beside the call of the instructions where they are
   detected at run time, which multiplied the code that the compiler optimizes: CI's build of the

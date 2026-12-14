@@ -131,8 +131,28 @@ fn gate_label<L: Level>(set: &ParameterSet<L>, rows: &Rows<L::Field>, e: usize, 
     let g = &tables.g[e * tables.g_words..(e + 1) * tables.g_words];
     out.fill(0);
     // the rows that G selects, public
-    for j in 0..set.profile().delta_bits() {
-        if crt::bit(g, j) == 1 {
+    xor_selected::<L>(g, set.profile().delta_bits(), rows, out);
+}
+
+/// Adds to `out` the first `out.len()` bytes of each row `j` of `rows` whose bit `j` of `sel`, a
+/// public row of a table, is set, for `j` below `n`: its product over $`\mathrm{GF}(2)`$ with the
+/// rows. The set bits are found a word at a time, where a branch on each bit, which the processor
+/// mispredicted about half the time, made most of the time of the CRT masks' gates and lifted tags.
+#[inline]
+fn xor_selected<L: Level>(sel: &[u64], n: usize, rows: &Rows<L::Field>, out: &mut [u8]) {
+    for (k, &word) in sel.iter().enumerate() {
+        let base = 64 * k;
+        if base >= n {
+            break;
+        }
+        let mut w = if n - base < 64 {
+            word & ((1u64 << (n - base)) - 1)
+        } else {
+            word
+        };
+        while w != 0 {
+            let j = base + w.trailing_zeros() as usize;
+            w &= w - 1;
             for (o, x) in out.iter_mut().zip(rows.row(j)) {
                 *o ^= x;
             }
@@ -155,14 +175,7 @@ fn lifted_tags<L: Level>(
     let mut lifted = Rows::<L::Field>::zero(lb, L::LAMBDA, secret);
     for r in 0..n_delta {
         let w = &tables.w_crt[r * tables.w_crt_words..(r + 1) * tables.w_crt_words];
-        let out = lifted.row_mut(r);
-        for j in 0..n_delta {
-            if crt::bit(w, j) == 1 {
-                for (o, x) in out.iter_mut().zip(&rows.row(j)[..lb]) {
-                    *o ^= x;
-                }
-            }
-        }
+        xor_selected::<L>(w, n_delta, rows, &mut lifted.row_mut(r)[..lb]);
     }
     match () {
         // in place where that needs less memory (`vole::in_place`)
