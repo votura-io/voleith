@@ -102,10 +102,11 @@ jobs:
           retention-days: 30
 
   # The portable carry-less multiplication on x86-64 and arm64, which processors without PCLMULQDQ
-  # or PMULL run: the test vectors of faest-rs and the pinned proofs on that path, with the standard
-  # library. Without it the test jobs' sets without default features run the portable product too,
-  # since a build without `std` detects nothing at run time and these targets do not enable the
-  # instructions.
+  # or PMULL run: the test vectors of faest-rs, the known answers of FAEST and FAEST-EM and the
+  # pinned proofs on that path, with the standard library. The test jobs' sets without default
+  # features run every test crate on the portable product, since a build without `std` detects
+  # nothing at run time and these targets do not enable the instructions, and this build, which
+  # keeps the portable product inlined for the assembly checker, took 25 minutes with them all.
   portable:
     strategy:
       fail-fast: false
@@ -119,7 +120,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
-      - run: cargo test --locked
+      - run: cargo test --locked --lib --test faest --test faest_vectors --test pinned_proofs --test proofs
 
   # 32-bit x86, where the carry-less multiplication is the portable one: the test vectors of
   # faest-rs and the proofs on that path. The feature `constant-time` changes no code of voleith's

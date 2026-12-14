@@ -97,7 +97,8 @@ Milestone 0.4.2, in progress: less memory, and `no_std`.
   portable products, and after a call the loop of `VOLEHash` over GF(2^256) reloads its pointers
   from the stack, which the checker takes for secrets.
 - CI: Windows runs two sets of features rather than ten, Rust 1.95 runs on x86-64 Linux and macOS
-  rather than on every system, the portable job and the job on 32-bit x86 run one build each, and
+  rather than on every system, the portable job and the job on 32-bit x86 run one build each, the
+  portable job only the test vectors, the known answers and the pinned proofs, and
   Memcheck over the portable products, on x86-64, arm64 and 32-bit x86, checks the fast profile and
   parameter sets on pushes (`CTGRIND_PROFILES`, `tests/ctgrind.rs`), everything in the weekly run. The timing screen on GitHub's macOS runners
   takes 25,000 measurements a test rather than 100,000, each about 600 steps of the 24 MHz counter
