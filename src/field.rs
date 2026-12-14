@@ -870,8 +870,13 @@ fn mul(a: u128, b: u128) -> u128 {
 /// 1,044 s against 349 s out of line, and without default features, where it is the only product,
 /// 979 s against 249 s. Out of line, proofs with the portable products took 0.99 to 1.01
 /// times as long (x86-64, `--cfg voleith_portable`, three rounds alternated). The passes over the
-/// constraints inline the portable products of their backend as before.
-#[inline(never)]
+/// constraints inline the portable products of their backend as before. Inlined still with
+/// `--cfg voleith_portable`, the build in which CI's assembly checker reads the portable products:
+/// after a call the loop of `VOLEHash` over GF(2^256) reloads its pointers from the stack, which
+/// the checker takes for secrets (29 findings, as `voleith_probe_zk_absorb` has with the portable
+/// products). Memcheck checks the call on 32-bit x86, where it is the only product.
+#[cfg_attr(voleith_portable, inline(always))]
+#[cfg_attr(not(voleith_portable), inline(never))]
 pub(crate) fn portable_fallback<T>(f: impl FnOnce() -> T) -> T {
     f()
 }

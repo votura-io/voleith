@@ -86,6 +86,9 @@ Milestone 0.4.2, in progress: less memory, and `no_std`.
   product is the only one, 979 s against 249 s. The passes over the constraints still inline the
   portable products of their backend, and proofs with the portable products took 0.99 to 1.01 times
   as long as with the product inlined (x86-64, `--cfg voleith_portable`, three rounds alternated).
+  The build with `--cfg voleith_portable` keeps it inlined: there the assembly checker reads the
+  portable products, and after a call the loop of `VOLEHash` over GF(2^256) reloads its pointers
+  from the stack, which the checker takes for secrets.
 - CI: Windows runs two sets of features rather than ten, Rust 1.95 runs on x86-64 Linux and macOS
   rather than on every system, the portable job and the job on 32-bit x86 run one build each, and
   Memcheck over the portable products, on x86-64, arm64 and 32-bit x86, checks the fast profile and

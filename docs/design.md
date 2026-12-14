@@ -148,7 +148,8 @@ instructions, so each of its products is a direct call, unless it is marked `#[i
 it is then compiled into the pass, with its products inline. Building with the instructions
 enabled, for instance with `-C target-cpu=native`, lets them inline everywhere. Where they are
 detected at run time, a product outside these functions checks for them and calls them, and the
-portable product is a call everywhere but in the passes over the constraints: inlined at every
+portable product is a call everywhere but in the passes over the constraints and in the build
+with `--cfg voleith_portable`, which CI's assembly checker reads: inlined at every
 product, it multiplied the code that the compiler optimizes, and CI's build of the tests took 1,044
 s on four cores of an AMD EPYC, against 349 s with the call, built at the same time on other cores,
 while proofs with the portable products took 0.99 to 1.01 times as long with it.
