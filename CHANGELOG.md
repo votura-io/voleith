@@ -15,7 +15,7 @@ heap of a proof or a signature is 0.17 to 0.92 times that of 0.3.3 with the defa
 (median 0.36), and 0.009 to 0.50 times with the feature `low-memory`. Against 0.3.3, alternated,
 FAEST and FAEST-EM sign in 0.61 to 0.98 times the time on an Apple M4 and 0.62 to 0.97 on the
 EPYC, FAEST-EM-256f in 2.61 ms on the M4, and verify in 0.68 to 1.00 times. Proofs at λ = 192 and
-256 take 0.57 to 0.97 times the time, and at 128 0.99 to 1.01 times, their verification 0.99 to
+256 take 0.57 to 0.97 times the time, and at 128 0.99 to 1.02 times, their verification 0.99 to
 1.03 times (`docs/performance.md`). CI's build of the tests takes a third of the time, and a run
 of CI on 4b89e7e took 32 minutes and 369 runner minutes for its 59 jobs, against 131 and 1,757 for
 the 72 of 13a00d3 (two jobs ran again when GitHub gave them no macOS runner).
