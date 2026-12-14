@@ -303,8 +303,11 @@ jobs:
       - run: cargo fuzz run faest_em_verify -- -max_total_time=60
       - run: cargo test --locked --release --test proofs -- --ignored every_bit
 
-  # The stack of a proof against the 16 KiB that `prove` overwrites after it (examples/stack_depth.rs):
-  # the depth used, without the feature `zeroize`, and with it what the wipe leaves.
+  # The stack of a proof or a signature against the bytes that `prove` and `sign` overwrite after it
+  # (examples/stack_depth.rs): the depth used, without the feature `zeroize`, below four fifths of
+  # the wipe, with the standard library and without it (the instructions that the target enables at
+  # compile time, so the software AES and products on x86-64 and arm64 Linux), and with the feature
+  # what the wipe leaves.
   stack:
     strategy:
       fail-fast: false
@@ -316,6 +319,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
+      - run: cargo run --locked --release --no-default-features --features std --example stack_depth
       - run: cargo run --locked --release --no-default-features --example stack_depth
       - run: cargo run --locked --release --example stack_depth
 

@@ -344,9 +344,11 @@ all. A buffer of secrets is wiped as it goes back, its whole allocation, and a b
 when a proof takes it again. A buffer that leaves them for the allocator, given up for a larger one
 or freed by `voleith::release_buffers()`, is wiped first, public values too.
 
-After a proof, `prove` overwrites 16 KiB of stack below its frame at λ = 128 and 32 KiB at 192 and
-256, whose wider elements and AES states make the frames deeper: at least 1.38 times what a proof of
-the test statements uses at λ = 128 and 1.83 times at 192 and 256, on the machines below. Round keys
+After a proof, `prove` overwrites 24 KiB of stack below its frame at λ = 128 and 32 KiB at 192 and
+256, whose wider elements and AES states make the frames deeper: at least 1.67 times what a proof of
+the test statements uses at λ = 128 and 1.84 times at 192 and 256, on the machines below, and
+`examples/stack_depth.rs` fails in CI if a depth reaches four fifths of its wipe. It was 16 KiB at
+λ = 128 until 2026-12-14, when the frames there grew to leave it 1.11 times as large. Round keys
 that the AES kernels make as they go may stay there otherwise. Your statement's constraint code runs
 inside the proof and counts toward that depth. With the feature `parallel`, each task of a proof
 does the same on the thread that ran it: it runs in a frame of its own below one that overwrites as
@@ -406,9 +408,19 @@ How the wiping is checked:
   in the library, a FAEST signature used at most 11,688, 15,616 and 20,672 bytes on the EPYC and
   11,960, 16,472 and 20,216 on the M4, a FAEST-EM signature 12,264, 15,584 and 19,920 and 11,496,
   16,472 and 19,992, and the Rijndael gadget's `owf` and `write_witness` at most 616 bytes of their
-  4 KiB. It also checks that nothing is left in the bytes that `prove`, `sign` and those functions
-  overwrite. CI runs it on x86-64 and arm64 Linux and on macOS. It does not measure the tasks on
-  rayon's threads, each a proof or a part of one that overwrites as many bytes.
+  4 KiB. On 2026-12-14, after the vector commitment stopped keeping its tree and the other changes
+  of that milestone, measured with the standard library and without `zeroize`, as since then (the
+  build without default features has no `std`, and so only the instructions that the target enables
+  at compile time), a proof used at most 14,664, 15,272 and 17,352 bytes on the EPYC (Rust 1.100.0)
+  and 10,416, 14,952 and 17,784 on the M4 (Rust 1.100.1), against 11,672, 13,672 and 16,392 and
+  8,216, 15,048 and 17,848 for 0.3.3 with the same compilers, a FAEST signature 13,528, 15,600 and
+  20,672 bytes and 11,928, 16,408 and 20,168, and a FAEST-EM signature 12,856, 15,568 and 19,920 and
+  11,464, 16,408 and 19,944. Without `std`, whose AES and products are then the software ones on
+  x86-64 and arm64 Linux, the deepest at λ = 128 were a proof of 12,848 bytes on the EPYC and a
+  FAEST signature of 14,168 on CI's arm64 Linux. It also checks that nothing is left in the bytes
+  that `prove`, `sign` and those functions overwrite. CI runs it on x86-64 and arm64 Linux and on
+  macOS. It does not measure the tasks on rayon's threads, each a proof or a part of one that
+  overwrites as many bytes.
 
 ## Limits
 

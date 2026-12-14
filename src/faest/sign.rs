@@ -234,14 +234,15 @@ fn sign_whole<L: Level, K: Leaves<L>>(
 }
 
 /// The bytes of stack that [`sign_whole`] overwrites below its frame after a signature of FAEST or
-/// FAEST-EM at $`\lambda = 128`$, where its frames and the gadgets' values may hold secrets: 2.0
-/// times what a signature used on the machines of `docs/faest.md` on 2026-12-12 (12,264 bytes on
-/// x86-64 Linux, 11,960 on AArch64 macOS), more than the 16 KiB of `prove`, which would have left
-/// 1.26 times on 2026-12-11 (`examples/stack_depth.rs`).
+/// FAEST-EM at $`\lambda = 128`$, where its frames and the gadgets' values may hold secrets: at
+/// least 1.73 times what a signature used on 2026-12-14 in the builds of `examples/stack_depth.rs`
+/// (13,528 bytes on x86-64 Linux and 11,928 on AArch64 macOS, the machines of `docs/faest.md`, and
+/// 14,168 on CI's arm64 Linux without the feature `std`, whose AES is then the software one). As
+/// much as `prove` overwrites at 128 since then. 16 KiB would have left 1.26 times on 2026-12-11.
 pub(crate) const SIGN_STACK_WIPE: usize = 24 * 1024;
 
 /// At 192 and 256: at least 1.98 times what a signature uses there (20,672 bytes at 256 on x86-64
-/// Linux on 2026-12-12).
+/// Linux on 2026-12-14, as on 2026-12-12).
 pub(crate) const WIDE_SIGN_STACK_WIPE: usize = 40 * 1024;
 
 /// Overwrites the stack below this frame after a signature at the level `L`.

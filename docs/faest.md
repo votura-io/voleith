@@ -197,15 +197,18 @@ makes `x` and the public key public, as the reference implementation does.
 * A signature frees nothing with data in it, and keeps no buffer with data in it but the leaf
   commitments of the vector commitment, as a proof does (`tests/wipe.rs`), with FAEST-EM's too.
   `sign` overwrites 24 KiB of stack below its frame at λ = 128 and 40 KiB at 192 and 256 when it
-  returns, for both: at least 1.98 times what a signature used on 2026-12-12. A FAEST signature
-  used at most 11,688, 15,616 and 20,672 bytes at the three levels on x86-64 Linux (an AMD EPYC)
-  and 11,960, 16,472 and 20,216 on AArch64 macOS (an Apple M4), a FAEST-EM signature 12,264,
-  15,584 and 19,920 bytes and 11,496, 16,472 and 19,992. Compiled in the library, FAEST's
-  signature uses less on x86-64 than on 2026-12-11 (13,000, 16,424 and 22,648 bytes) and more at
-  λ = 128 on the M4 (10,904). The 16 KiB of `prove` would have left a margin of 1.26 at λ = 128 on
-  x86-64 on 2026-12-11. With the feature `parallel` a signature runs as one task on a
-  thread of the pool, as a proof does, and that thread overwrites the same bytes of its own stack
-  after it.
+  returns, for both: at least 1.73 times what a signature used on 2026-12-14. A FAEST signature used
+  at most 13,528, 15,600 and 20,672 bytes at the three levels on x86-64 Linux (an AMD EPYC) and
+  11,928, 16,408 and 20,168 on AArch64 macOS (an Apple M4), a FAEST-EM signature 12,856, 15,568 and
+  19,920 bytes and 11,464, 16,408 and 19,944, and without the feature `std`, whose AES is then the
+  software one on x86-64 and arm64 Linux, a FAEST signature 14,168 bytes at λ = 128 on CI's arm64
+  Linux. On 2026-12-12 they used 11,688, 15,616 and 20,672 bytes and 11,960, 16,472 and 20,216, and
+  12,264, 15,584 and 19,920 and 11,496, 16,472 and 19,992. Compiled in the library then, FAEST's
+  signature used less on x86-64 than on 2026-12-11 (13,000, 16,424 and 22,648 bytes) and more at
+  λ = 128 on the M4 (10,904). The 16 KiB that `prove` overwrote would have left a margin of 1.26 at
+  λ = 128 on x86-64 on 2026-12-11, and `prove` overwrites 24 KiB there too since 2026-12-14. With
+  the feature `parallel` a signature runs as one task on a thread of the pool, as a proof does, and
+  that thread overwrites the same bytes of its own stack after it.
 
 ## Performance
 

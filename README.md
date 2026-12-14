@@ -174,8 +174,8 @@ proof. voleith runs on the calling thread, or with the feature `parallel` on ray
   timing test (dudect) screens them on an AMD EPYC and an Apple M4. Verification handles public
   data only.
 * **Wiping.** With `zeroize`, the secrets of a proof are wiped when they are dropped or kept for
-  the next proof, and `prove` overwrites 16 KiB of stack when it returns (32 KiB at the 192- and
-  256-bit levels). Signing with FAEST or FAEST-EM overwrites 24 KiB (40 KiB), and their secret
+  the next proof, and `prove` overwrites 24 KiB of stack when it returns (32 KiB at the 192- and
+  256-bit levels). Signing with FAEST or FAEST-EM overwrites 24 KiB too (40 KiB), and their secret
   keys wipe themselves.
 * **Your part.** Wipe the witness that you pass in. In a statement, give back with
   `Eval::give_vals` every vector of values that you take from the evaluator or get from a gadget,

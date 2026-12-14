@@ -1,24 +1,31 @@
 //! The stack of a proof, for each statement of the tests under both profiles of every level, of a
 //! FAEST v3 and a FAEST-EM v3 signature with each of their parameter sets, of
 //! `Layout::write_witness` and of the plain AES and Rijndael of the gadgets, against the bytes that
-//! they overwrite afterwards with the feature `zeroize`: 16 KiB below the caller's frame for
+//! they overwrite afterwards with the feature `zeroize`: 24 KiB below the caller's frame for
 //! `prove` at λ = 128 and 32 KiB at 192 and 256 (`src/proof.rs`), 24 KiB and 40 KiB for
 //! `faest::sign` and `faest::em::sign` (`src/faest/sign.rs`), and 4 KiB for `write_witness`
 //! (`src/gadgets/keccak.rs`) and for the `write_witness` and `owf` of `aes` and `em`
 //! (`src/gadgets/aes.rs`, `src/gadgets/em.rs`).
 //!
 //! ```text
-//! cargo run --release --no-default-features --example stack_depth   # the depth used
-//! cargo run --release --example stack_depth                          # what the wipe leaves
+//! cargo run --release --no-default-features --features std --example stack_depth  # depth used
+//! cargo run --release --no-default-features --example stack_depth  # the same, no std
+//! cargo run --release --example stack_depth  # what the wipe leaves
 //! ```
+//!
+//! Without the feature `std` the instructions are those that the target enables at compile time, so
+//! that on x86-64 and arm64 Linux the AES and the products are the software ones, whose frames
+//! differ.
 //!
 //! A probe fills 64 KiB below the caller's frame with a pattern, the work runs in that space, and
 //! the deepest byte that no longer holds the pattern is reported, counted from the top of the
 //! painted area.
 //!
 //! - Without the feature `zeroize` the wipes are off and the pattern is `0xa5`: the report is the
-//!   depth that the work used. A byte that it wrote with the pattern's value would go unseen, so the
-//!   depth is a lower bound, close in practice. Each depth must stay below its wipe.
+//!   depth that the work used. A byte that it wrote with the pattern's value would go unseen, so
+//!   the depth is a lower bound, close in practice. Each depth must stay below four fifths of its
+//!   wipe, so that the wipe is at least 1.25 times as large: room for frames that another compiler
+//!   or a statement's own code makes deeper.
 //! - With the feature the pattern is zero: the report is the deepest byte that the work left with
 //!   data in it after its wipe, and the window from [`LEFT`] bytes, below the frames of the call
 //!   itself, to the size of the wipe must hold none. The wipe's own frames lie just below the area
@@ -46,7 +53,7 @@ use voleith::{
 };
 
 /// The bytes of stack that `prove` overwrites after a proof at λ = 128 (`PROVER_STACK_WIPE`).
-const PROVE_WIPE: usize = 16 * 1024;
+const PROVE_WIPE: usize = 24 * 1024;
 /// At 192 and 256 (`WIDE_STACK_WIPE`).
 const WIDE_PROVE_WIPE: usize = 32 * 1024;
 /// The bytes of stack that `faest::sign` overwrites at λ = 128 (`SIGN_STACK_WIPE`).
@@ -103,7 +110,7 @@ fn deepest(window: usize, work: impl FnOnce()) -> (usize, Option<usize>) {
 struct Largest {
     depth: usize,
     left_in_window: bool,
-    /// Whether a depth reached its wipe.
+    /// Whether a depth reached four fifths of its wipe.
     over: bool,
 }
 
@@ -116,7 +123,7 @@ impl Largest {
         }
         self.depth = self.depth.max(depth);
         self.left_in_window |= WIPES && within.is_some();
-        self.over |= depth >= wipe;
+        self.over |= depth * 5 >= wipe * 4;
     }
 }
 

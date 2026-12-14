@@ -813,19 +813,22 @@ type ProverPassesRun = InOrder;
 /// The bytes of stack that [`prove`] overwrites after a proof at $`\lambda = 128`$: the round keys
 /// that the AES kernels of the tree and of the leaves made as they went, and the other copies of
 /// secrets that the prover's frames held (`side_channel_toolkit::wipe::wipe_stack`). A proof of the
-/// statements of the tests uses at most 11,848 bytes on x86-64 Linux (an AMD EPYC) and 8,280 on
-/// AArch64 macOS (an Apple M4), measured on 2026-12-10 for 0.3.1 by `examples/stack_depth.rs`, which
-/// in CI also checks that no byte with data is left in the wiped area after a proof: 1.38 and 1.97
-/// times less (0.3.0 used 10,152 and 8,328 bytes). The code of a statement's constraints runs inside
-/// the proof and counts toward it. A larger wipe would only cost stack, which a thread that proves
-/// then needs, and time in each task of the feature `parallel`. With that feature the proof runs as
-/// a task on a thread of the pool, and each task, a proof or a part of one, overwrites as many
-/// bytes after it (`par`): the calling thread then uses at most 3,960 bytes (an Apple M4, 0.3.0).
-pub(crate) const PROVER_STACK_WIPE: usize = 16 * 1024;
+/// statements of the tests used at most 14,664 bytes on x86-64 Linux (an AMD EPYC, Rust 1.100.0)
+/// and 10,416 on AArch64 macOS (an Apple M4, Rust 1.100.1), measured on 2026-12-14 by
+/// `examples/stack_depth.rs`, which in CI also checks that each depth stays below four fifths of
+/// its wipe and that no byte with data is left in the wiped area after a proof: at least 1.67 times
+/// less. It was 16 KiB until then, but the frames of a proof at 128 grew with the changes of
+/// 2026-12-13, by 2,992 bytes on the EPYC (0.3.3: 11,672) and 2,200 on the M4 (8,216), which left
+/// 16 KiB 1.11 times as large. The code of a statement's constraints runs inside the proof and
+/// counts toward it. A larger wipe only costs stack, which a thread that proves then needs, and
+/// time in each task of the feature `parallel`. With that feature the proof runs as a task on a
+/// thread of the pool, and each task, a proof or a part of one, overwrites as many bytes after it
+/// (`par`): the calling thread then uses at most 3,960 bytes (an Apple M4, 0.3.0).
+pub(crate) const PROVER_STACK_WIPE: usize = 24 * 1024;
 
 /// [`PROVER_STACK_WIPE`] at $`\lambda = 192`$ and $`256`$, whose elements and AES states are wider:
-/// a proof of the statements of the tests uses at most 13,784 and 16,472 bytes on x86-64 Linux and
-/// 15,112 and 17,848 on AArch64 macOS, measured as above: at least 1.83 times less.
+/// a proof of the statements of the tests used at most 15,272 and 17,352 bytes on x86-64 Linux and
+/// 14,952 and 17,784 on AArch64 macOS, measured as above: at least 1.84 times less.
 pub(crate) const WIDE_STACK_WIPE: usize = 32 * 1024;
 
 /// The stack wipe after a proof at the level `L`.

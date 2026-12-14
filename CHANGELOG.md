@@ -55,6 +55,16 @@ Milestone 0.4.2, in progress: less memory, and `no_std`.
   `riscv32imac-unknown-none-elf` and `x86_64-unknown-none`, whose code for x86-64 needs SSE2: the
   AES and carry-less code of x86 is compiled where the target has SSE2, as for every x86-64 and
   i686 target with an operating system.
+- `prove` overwrites 24 KiB of stack after a proof at λ = 128 rather than 16 KiB, as much as signing
+  does: with the changes above a proof of the statements of the tests used at most 14,664 bytes
+  there on an AMD EPYC (Rust 1.100.0) and 10,416 on an Apple M4 (Rust 1.100.1), against 11,672 and
+  8,216 for 0.3.3, which left 16 KiB only 1.11 times as large, and 24 KiB is 1.67 times.
+  `examples/stack_depth.rs` now fails when a depth reaches four fifths of its wipe, and CI runs it
+  with `--no-default-features --features std` as well as without `std`: since `std` became a
+  feature, `--no-default-features` alone measured the build whose AES and products are the software
+  ones on x86-64 and arm64 Linux, 12,848 bytes at λ = 128 on the EPYC, and missed the deeper frames
+  of the default build. A signature used at most 13,528 bytes at λ = 128 (12,264 before), and 14,168
+  without `std` on CI's arm64 Linux, within the 24 KiB of `sign`.
 - The timing screen takes `--batch N`, the calls of a measurement of the product in GF(2^128) of
   the build's backend rather than the toolkit's choice, and `--detail`, the largest statistic of
   each order with its crop, so that `screen.yml` compares batches on one runner (its input
