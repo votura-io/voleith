@@ -55,6 +55,8 @@ lifted tags by the method of the four Russians, and a longer timing screen of th
   verifications take 0.95 and 0.99 times. The table, 8 KiB on the stack and wiped, makes signing
   up to 8,320 bytes deeper, within the stack check's bound of four fifths of the bytes that signing
   wipes. The signatures do not change (the known answers of every set).
+- Dependencies: the lockfile has side-channel-toolkit 0.2.1, whose changes leave the modules that
+  voleith uses (`wipe`, `ct`, `dit`, `ctgrind` and `timing`) as they were in 0.2.0.
 
 ## [0.4.0] - 2026-12-14
 
