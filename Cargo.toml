@@ -41,15 +41,14 @@ keccak = { version = "0.2", default-features = false, features = ["parallel"] }
 rand_core = { version = "0.10", default-features = false }
 zeroize = { version = "1", default-features = false, features = ["alloc", "derive"] }
 # The UOV public map, for its gadget, and the arithmetic of GF(256). Its feature `std`, which
-# voleith's turns on, detects AVX2, SSSE3, AES-NI and VAES on x86-64 and the AES instructions on
-# AArch64 at run time, as voleith does.
-uov = { package = "quadric-uov", version = "0.2.2", default-features = false }
+# voleith's turns on, detects AVX-512 with GFNI, AVX2, SSSE3, AES-NI and VAES on x86-64 and the AES
+# instructions on AArch64 at run time, as voleith does. 0.2.5 at least, the first to require
+# side-channel-toolkit 0.2, so that the graph holds one version of it.
+uov = { package = "quadric-uov", version = "0.2.5", default-features = false }
 # Arm's DIT around a proof (with the feature `constant-time`), the hooks of the constant-time check
 # under Valgrind (`ctgrind`), the wiping of secrets (`wipe`), and the selections without a branch
-# on a secret (`ct`). 0.1.7 at least: its `wipe::wipe_stack_after` is inlined into `prove`, so that
-# the area wiped after a proof starts right below its frame, as `examples/stack_depth.rs` measures.
-# 0.1.6 runs `ct` on assembly on 32-bit Arm and RISC-V. 0.1.8 is the version tested: nothing that
-# voleith calls changed in it.
+# on a secret (`ct`). Its `wipe::wipe_stack_after` is inlined into `prove`, so that the area wiped
+# after a proof starts right below its frame, as `examples/stack_depth.rs` measures.
 side-channel-toolkit = { version = "0.2", default-features = false, features = ["alloc"] }
 # The threads of a proof (the feature `parallel`).
 rayon = { version = "1.12", default-features = false, optional = true }
@@ -89,9 +88,9 @@ parallel = ["std", "dep:rayon", "side-channel-toolkit/rayon"]
 # NIST's AES-256 CTR DRBG of the known answers of FAEST (`tests/faest_kat.rs`).
 aes = { version = "0.9", default-features = false }
 # The timing screen (`examples/timing_screen.rs`): dudect's test of side-channel-toolkit. Without
-# its default features, which would turn on its `zeroize` in the builds without voleith's. 0.1.7 at
-# least: its preparation of the inputs no longer biases a short target on Apple silicon with DIT
-# set (docs/side-channels.md).
+# its default features, which would turn on its `zeroize` in the builds without voleith's. 0.2:
+# a measurement lasts about 600 steps of a coarse clock such as Apple's 24 MHz counter
+# (docs/side-channels.md).
 side-channel-toolkit = { version = "0.2", default-features = false, features = ["timing"] }
 rand = { version = "0.10", features = ["std", "std_rng"] }
 serde_json = "1"

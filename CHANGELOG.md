@@ -77,8 +77,10 @@ Milestone 0.4.2, in progress: less memory, and `no_std`.
   the M2 Pro, and 16,384 calls, about 590 steps, in none of the eight tests. Its assembly checker
   0.2.0, which CI runs on its three jobs again, finds voleith's probes as expected on arm64 Linux,
   where 0.1.11 flagged the 3 of FAEST-EM's Rijndael and 2 of LeafHash in the portable build.
-  quadric-uov 0.2.4 still requires side-channel-toolkit 0.1, so that both are in the graph of
-  dependencies until it moves.
+- quadric-uov 0.2.5 at least (0.2.2 before), the first to require side-channel-toolkit 0.2, so that
+  the graph of dependencies holds one version of the toolkit. Its new backends (AVX-512 with GFNI on
+  x86-64, SSE2 on 32-bit x86) make the tests' UOV keys and signatures, and the gadget takes from it
+  only the public key, so that no proof changes (the pinned proofs pass as before).
 
 ## [0.3.3] - 2026-12-13
 
