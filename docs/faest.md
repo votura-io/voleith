@@ -96,7 +96,12 @@ FAEST v3 differs from the version 2 building blocks of voleith's proofs in four 
   each. The gates come from the tables `F`, `G`, `W_tree`, `W_gate` and `W_crt` of the reference
   implementation (`NOTICE`), which a test checks against the identity of Appendix B.6 on every
   basis pair of every set. The rows of the witness's VOLE are lifted by `W_crt`, so that
-  Q = V + u·Δ holds with Δ = W_crt·Δ′.
+  Q = V + u·Δ holds with Δ = W_crt·Δ′. This product over GF(2) of the public `W_crt` and the
+  rows, secret for the prover, takes the rows six at a time by the method of the four Russians:
+  a table of the 64 sums of each six rows, from which each lifted row adds the sum that its six
+  bits of `W_crt` select, 128 bytes of the rows at a time. What it reads and writes depends on
+  `W_crt` only. The product alone takes 0.35 to 0.49 times the time of a sum of the rows of each
+  set bit on an Apple M4 and 0.56 to 0.67 on an AMD EPYC (Zen 3), at the twelve sets.
 * **A VOLE check of four outputs** over the tags of the witness and the masks (§4.2.3), and the
   hash H5 of the gate labels.
 * **The constraints of degree 7** of the AES gadget, after a check that each witness bit is a bit

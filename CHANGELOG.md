@@ -5,7 +5,8 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
 ## [Unreleased]
 
-Milestone 0.4.1, in progress: FAEST v3's profiles for voleith's own proofs, and `VOLEHash`.
+Milestone 0.4.1, in progress: FAEST v3's profiles for voleith's own proofs, `VOLEHash`, FAEST's
+lifted tags by the method of the four Russians, and a longer timing screen of the transposition.
 
 ### Added
 
@@ -35,6 +36,19 @@ Milestone 0.4.1, in progress: FAEST v3's profiles for voleith's own proofs, and 
   the time on an AMD EPYC, where either change alone gave 0.91 to 1.02 (three rounds, four builds
   alternated). Proofs and verifications at 128 take 0.99 to 1.01 times the time of 0.4.0 on both
   machines (12 rounds alternated).
+- FAEST's and FAEST-EM's lifted tags: the product over GF(2) of the public `W_crt` and the rows
+  of the witness's VOLE, which gives the prover the tags of the witness bits and the verifier their
+  keys, takes the rows six at a time by the method of the four Russians, a table of the 64 sums of
+  each six rows from which each lifted row adds the sum that its six bits of `W_crt` select, where
+  it added the row of each set bit. What it reads and writes depends on `W_crt` only. The product
+  takes 0.35 to 0.49 times the time on an Apple M4 and 0.56 to 0.67 on an AMD EPYC, and signing
+  takes 0.95 to 1.01 times the time of 0.4.0 on the M4 and 0.98 to 1.00 on the EPYC, verifying
+  0.92 to 1.02 and 0.95 to 1.00 (3 rounds alternated on the M4, 7 for verifying, 6 on the EPYC).
+  The three cases above 1.01 are FAEST-192's on the M4, where the placement of the code costs more
+  than the product saves: with every function of both builds aligned to 64 bytes, its
+  verifications take 0.95 and 0.99 times. The table, 8 KiB on the stack and wiped, makes signing
+  up to 8,320 bytes deeper, within the stack check's bound of four fifths of the bytes that signing
+  wipes. The signatures do not change (the known answers of every set).
 
 ## [0.4.0] - 2026-12-14
 

@@ -137,7 +137,8 @@ fn gate_label<L: Level>(set: &ParameterSet<L>, rows: &Rows<L::Field>, e: usize, 
 /// Adds to `out` the first `out.len()` bytes of each row `j` of `rows` whose bit `j` of `sel`, a
 /// public row of a table, is set, for `j` below `n`: its product over $`\mathrm{GF}(2)`$ with the
 /// rows. The set bits are found a word at a time, where a branch on each bit, which the processor
-/// mispredicted about half the time, made most of the time of the CRT masks' gates and lifted tags.
+/// mispredicted about half the time, made most of the time of the CRT masks' gates and of the
+/// lifted tags, which [`mul_rows`] makes now.
 #[inline]
 fn xor_selected<L: Level>(sel: &[u64], n: usize, rows: &Rows<L::Field>, out: &mut [u8]) {
     for (k, &word) in sel.iter().enumerate() {
@@ -160,6 +161,99 @@ fn xor_selected<L: Level>(sel: &[u64], n: usize, rows: &Rows<L::Field>, out: &mu
     }
 }
 
+/// The rows that a table of [`mul_rows`] sums.
+const GROUP_ROWS: usize = 6;
+
+/// The bytes of each row that [`mul_rows`] takes at a time.
+const STRIP: usize = 128;
+
+/// Bits `start..start + k` of `row`, a public row of a table, `k` below 64.
+#[inline(always)]
+fn row_bits(row: &[u64], start: usize, k: usize) -> usize {
+    let (w, o) = (start / 64, start % 64);
+    let mut v = row[w] >> o;
+    if o + k > 64 {
+        v |= row[w + 1] << (64 - o);
+    }
+    (v & ((1u64 << k) - 1)) as usize
+}
+
+/// `dst` becomes `a ^ b` over the first `len` bytes, at most [`STRIP`]: a whole strip at a length
+/// that the compiler knows.
+#[inline(always)]
+fn sum_strip(dst: &mut [u8], a: &[u8], b: &[u8], len: usize) {
+    if len == STRIP {
+        let dst: &mut [u8; STRIP] = (&mut dst[..STRIP]).try_into().expect("a strip");
+        let (a, b): (&[u8; STRIP], &[u8; STRIP]) = (
+            a[..STRIP].try_into().expect("a strip"),
+            b[..STRIP].try_into().expect("a strip"),
+        );
+        for ((d, x), y) in dst.iter_mut().zip(a).zip(b) {
+            *d = x ^ y;
+        }
+    } else {
+        for ((d, x), y) in dst[..len].iter_mut().zip(a).zip(b) {
+            *d = x ^ y;
+        }
+    }
+}
+
+/// `dst ^= src` over the first `len` bytes, at most [`STRIP`], as [`sum_strip`].
+#[inline(always)]
+fn add_strip(dst: &mut [u8], src: &[u8; STRIP], len: usize) {
+    if len == STRIP {
+        let dst: &mut [u8; STRIP] = (&mut dst[..STRIP]).try_into().expect("a strip");
+        for (d, s) in dst.iter_mut().zip(src) {
+            *d ^= s;
+        }
+    } else {
+        for (d, s) in dst[..len].iter_mut().zip(src) {
+            *d ^= s;
+        }
+    }
+}
+
+/// The product over $`\mathrm{GF}(2)`$ of the public matrix `mat`, $`n`$ rows of `words` words over
+/// $`n`$ columns, and the first `len` bytes of the first $`n`$ rows of `rows`, added to the first
+/// $`n`$ rows of `out`: row $`r`$ of `out` gets the sum of the rows $`j < n`$ whose bit $`j`$ of
+/// row $`r`$ of `mat` is set. By the method of the four Russians: [`STRIP`] bytes of the rows at a
+/// time, the rows in groups of [`GROUP_ROWS`], for each group a table of the $`2^6`$ sums of its
+/// rows, one sum of two strips each, and for each row of `out` the sum that its bits of `mat` for
+/// the group select, $`\lceil n / 6 \rceil (2^6 + n)`$ sums of strips where a row per set bit of
+/// `mat` takes about $`n^2 / 2`$. What it reads and writes depends on `mat` and the sizes only,
+/// never on the rows. The table lies on the stack, wiped after if `secret`.
+fn mul_rows<L: Level>(
+    mat: &[u64],
+    words: usize,
+    n: usize,
+    rows: &Rows<L::Field>,
+    len: usize,
+    out: &mut Rows<L::Field>,
+    secret: bool,
+) {
+    let mut table = [[0u8; STRIP]; 1 << GROUP_ROWS];
+    for s0 in (0..len).step_by(STRIP) {
+        let width = (len - s0).min(STRIP);
+        for g in (0..n).step_by(GROUP_ROWS) {
+            let k = (n - g).min(GROUP_ROWS);
+            // entry `s` sums the rows `g + b` of the set bits `b` of `s`: the entry without the
+            // lowest bit plus the row of that bit (entry 0 stays zero)
+            for s in 1..1usize << k {
+                let (done, next) = table.split_at_mut(s);
+                let row = &rows.row(g + s.trailing_zeros() as usize)[s0..s0 + width];
+                sum_strip(&mut next[0], &done[s & (s - 1)], row, width);
+            }
+            for r in 0..n {
+                let entry = row_bits(&mat[r * words..(r + 1) * words], g, k);
+                add_strip(&mut out.row_mut(r)[s0..s0 + width], &table[entry], width);
+            }
+        }
+    }
+    if secret {
+        zeroize::Zeroize::zeroize(&mut table);
+    }
+}
+
 /// The rows of the first $`\ell`$ positions lifted by `W_crt`, then their columns as field
 /// elements: the tags (or keys) of the witness bits, in the lifted rows' own buffer with the
 /// feature `low-memory` where that takes less memory (`vole::in_place`).
@@ -173,10 +267,15 @@ fn lifted_tags<L: Level>(
     let lb = ell / 8;
     let n_delta = set.profile().delta_bits();
     let mut lifted = Rows::<L::Field>::zero(lb, L::LAMBDA, secret);
-    for r in 0..n_delta {
-        let w = &tables.w_crt[r * tables.w_crt_words..(r + 1) * tables.w_crt_words];
-        xor_selected::<L>(w, n_delta, rows, &mut lifted.row_mut(r)[..lb]);
-    }
+    mul_rows::<L>(
+        tables.w_crt,
+        tables.w_crt_words,
+        n_delta,
+        rows,
+        lb,
+        &mut lifted,
+        secret,
+    );
     match () {
         // in place where that needs less memory (`vole::in_place`)
         #[cfg(feature = "low-memory")]
@@ -440,6 +539,70 @@ mod tests {
                 "mask {m}"
             );
         }
+    }
+
+    /// Random rows at the positions of the witness of `set`, from a fixed seed.
+    fn random_rows<L: Level>(set: &ParameterSet<L>) -> Rows<L::Field> {
+        use rand::{RngExt, SeedableRng, rngs::StdRng};
+        let mut rng = StdRng::seed_from_u64(0x5275_7373_6961_6e73);
+        let mut rows = Rows::<L::Field>::zero(set.lhat().div_ceil(8), L::LAMBDA, true);
+        for r in 0..set.profile().delta_bits() {
+            for b in rows.row_mut(r) {
+                *b = rng.random();
+            }
+        }
+        rows
+    }
+
+    /// `W_crt` times `rows`, a row per set bit.
+    fn lifted_per_bit<L: Level>(set: &ParameterSet<L>, rows: &Rows<L::Field>) -> Rows<L::Field> {
+        let tables = set.set().tables;
+        let (lb, n) = (set.ell() / 8, set.profile().delta_bits());
+        let mut out = Rows::<L::Field>::zero(lb, L::LAMBDA, true);
+        for r in 0..n {
+            let w = &tables.w_crt[r * tables.w_crt_words..(r + 1) * tables.w_crt_words];
+            xor_selected::<L>(w, n, rows, &mut out.row_mut(r)[..lb]);
+        }
+        out
+    }
+
+    /// The four Russians' product by `W_crt` is the sum of the rows of its set bits, at every
+    /// set: groups of 6 rows that cross a word of the table and end short of 6, and rows whose
+    /// last strip is shorter than 128 bytes.
+    fn four_russians<L: Level>(set: &ParameterSet<L>) {
+        let tables = set.set().tables;
+        let (lb, n) = (set.ell() / 8, set.profile().delta_bits());
+        let rows = random_rows(set);
+        let want = lifted_per_bit(set, &rows);
+        let mut got = Rows::<L::Field>::zero(lb, L::LAMBDA, true);
+        mul_rows::<L>(
+            tables.w_crt,
+            tables.w_crt_words,
+            n,
+            &rows,
+            lb,
+            &mut got,
+            true,
+        );
+        for r in 0..L::LAMBDA {
+            assert_eq!(got.row(r), want.row(r), "{}, row {r}", set.name());
+        }
+    }
+
+    #[test]
+    fn the_four_russians_sum_the_rows_of_the_set_bits() {
+        four_russians(&ParameterSet::<L128>::SMALL);
+        four_russians(&ParameterSet::<L128>::FAST);
+        four_russians(&ParameterSet::<L192>::SMALL);
+        four_russians(&ParameterSet::<L192>::FAST);
+        four_russians(&ParameterSet::<L256>::SMALL);
+        four_russians(&ParameterSet::<L256>::FAST);
+        four_russians(&em::ParameterSet::<L128>::SMALL.inner());
+        four_russians(&em::ParameterSet::<L128>::FAST.inner());
+        four_russians(&em::ParameterSet::<L192>::SMALL.inner());
+        four_russians(&em::ParameterSet::<L192>::FAST.inner());
+        four_russians(&em::ParameterSet::<L256>::SMALL.inner());
+        four_russians(&em::ParameterSet::<L256>::FAST.inner());
     }
 
     #[test]

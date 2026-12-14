@@ -159,26 +159,31 @@ allocator: voleith does not change the allocator of the process it runs in.
 ## FAEST v3 signatures
 
 `faest::sign` and `faest::verify` with each parameter set of FAEST v3 ([FAEST v3
-signatures](faest.md)), a message of 33 bytes, one thread, the default build of voleith 0.4.0,
-2026-12-14: the median of criterion's estimates over 3 rounds on the M4 and 6 on the EPYC, each
-benchmark run for 0.3.3 and 0.4.0 back to back in alternated order, 30 samples each (`cargo bench
---bench voleith -- faest/`). The signatures have the sizes of FAEST v3.
+signatures](faest.md)), a message of 33 bytes, one thread, the default build of voleith 0.4.1,
+2026-12-14: the median of criterion's estimates over 3 rounds on the M4 (7 for verifying) and 6 on
+the EPYC, each benchmark run for 0.4.0's code of FAEST and 0.4.1 back to back in alternated order,
+30 samples each (`cargo bench --bench voleith -- faest/`). The signatures have the sizes of FAEST
+v3.
 
 | set | signature | M4: sign | M4: verify | EPYC: sign | EPYC: verify |
 |---|---|---|---|---|---|
-| FAEST-128s | 4,066 B | 3.27 ms | 1.65 ms | 7.03 ms | 3.47 ms |
-| FAEST-128f | 5,170 B | 0.601 ms | 0.316 ms | 1.46 ms | 0.706 ms |
-| FAEST-192s | 9,410 B | 9.05 ms | 5.58 ms | 19.4 ms | 11.9 ms |
-| FAEST-192f | 11,738 B | 1.91 ms | 1.01 ms | 4.81 ms | 2.37 ms |
-| FAEST-256s | 16,626 B | 13.2 ms | 11.8 ms | 31.3 ms | 26.9 ms |
-| FAEST-256f | 20,856 B | 3.18 ms | 1.85 ms | 8.83 ms | 4.52 ms |
+| FAEST-128s | 4,066 B | 3.27 ms | 1.66 ms | 7.13 ms | 3.45 ms |
+| FAEST-128f | 5,170 B | 0.581 ms | 0.299 ms | 1.43 ms | 0.680 ms |
+| FAEST-192s | 9,410 B | 9.45 ms | 5.93 ms | 19.2 ms | 11.6 ms |
+| FAEST-192f | 11,738 B | 1.90 ms | 1.05 ms | 4.75 ms | 2.26 ms |
+| FAEST-256s | 16,626 B | 13.1 ms | 12.1 ms | 31.2 ms | 26.7 ms |
+| FAEST-256f | 20,856 B | 3.18 ms | 1.77 ms | 8.71 ms | 4.34 ms |
 
-The Apple M4 with the desktop in use (load average 1.7 to 2.4), rustc 1.100.1. The AMD EPYC on the
-idlest of its cores 64 to 127 at each benchmark, while they carried a load average of 116 to 120,
-rustc 1.100.0. Against 0.3.3 in the same runs, FAEST and FAEST-EM sign in 0.61 to 0.98 times the
-time on the M4 and 0.62 to 0.97 on the EPYC, and verify in 0.71 to 1.00 and 0.68 to 0.97 times:
-the products of GF(2¹⁹²) and GF(2²⁵⁶) in vector registers, and the rows of the VOLE that the
-tables of the CRT-based masks select added up a word of a table's row at a time.
+The Apple M4 with the desktop in use (load average 2.7 to 5.7), rustc 1.100.1. The AMD EPYC on the
+idlest of its cores 64 to 127 at each benchmark, while they carried a load average of 116 to 138,
+rustc 1.100.0. Against 0.4.0 in the same runs, FAEST and FAEST-EM sign in 0.95 to 1.01 times the
+time on the M4 and 0.98 to 1.00 on the EPYC, and verify in 0.92 to 1.02 and 0.95 to 1.00 times:
+the lifted tags by the method of the four Russians ([FAEST v3 signatures](faest.md)), whose
+product takes 0.35 to 0.49 times its time of 0.4.0 on the M4 and 0.56 to 0.67 on the EPYC. The
+three cases above 1.01 are FAEST-192's on the M4: verifying with 192f and 192s (1.02 times) and
+signing with 192s (1.01). With every function of both builds aligned to 64 bytes, the two
+verifications took 0.95 and 0.99 times (5 rounds): there the placement of the code costs more than
+the product saves, as for 0.3.3 below.
 
 On the M4, `VOLEITH_TRACE=1` puts 37 % to 39 % of a signature of FAEST-192f and FAEST-256f in the
 passes over the constraints of degree 7 at seven points, about 45 % with 0.3.3, and 35 % to 39 %
@@ -190,9 +195,8 @@ implementation in C on an Apple M1 (Apple Clang for armv8-a+crypto, the mean of 
 and verify in 0.727 and 0.480 ms with FAEST-128f, 4.758 and 3.354 ms with 128s, 2.191 and 1.701 ms
 with 192f, 17.090 and 10.625 ms with 192s, 3.229 and 2.658 ms with 256f, and 20.616 and 20.050 ms
 with 256s. An M4 is three generations newer than an M1, and those are means where the table above
-gives medians, so the two say little about each other beyond the order of magnitude. voleith 0.4.0
-signs and verifies with every set in less time on the M4 than that implementation on the M1, where
-0.3.3 signed with FAEST-192f and FAEST-256f in more (2.67 and 5.23 ms in the runs above).
+gives medians, so the two say little about each other beyond the order of magnitude. voleith 0.4.1
+signs and verifies with every set in less time on the M4 than that implementation on the M1.
 
 ## FAEST-EM v3 signatures
 
@@ -201,20 +205,19 @@ as above (`cargo bench --bench voleith -- faest-em/`).
 
 | set | signature | M4: sign | M4: verify | EPYC: sign | EPYC: verify |
 |---|---|---|---|---|---|
-| FAEST-EM-128s | 3,466 B | 1.80 ms | 1.30 ms | 3.98 ms | 2.77 ms |
-| FAEST-EM-128f | 4,170 B | 0.515 ms | 0.257 ms | 1.23 ms | 0.598 ms |
-| FAEST-EM-192s | 7,874 B | 5.94 ms | 5.26 ms | 12.2 ms | 10.4 ms |
-| FAEST-EM-192f | 9,818 B | 1.52 ms | 0.765 ms | 3.48 ms | 1.69 ms |
-| FAEST-EM-256s | 14,554 B | 9.15 ms | 7.87 ms | 19.1 ms | 15.2 ms |
-| FAEST-EM-256f | 18,084 B | 2.61 ms | 1.48 ms | 6.91 ms | 3.07 ms |
+| FAEST-EM-128s | 3,466 B | 1.79 ms | 1.31 ms | 3.96 ms | 2.79 ms |
+| FAEST-EM-128f | 4,170 B | 0.519 ms | 0.253 ms | 1.20 ms | 0.576 ms |
+| FAEST-EM-192s | 7,874 B | 6.20 ms | 5.36 ms | 12.0 ms | 10.4 ms |
+| FAEST-EM-192f | 9,818 B | 1.46 ms | 0.746 ms | 3.41 ms | 1.60 ms |
+| FAEST-EM-256s | 14,554 B | 9.27 ms | 7.95 ms | 18.9 ms | 15.0 ms |
+| FAEST-EM-256f | 18,084 B | 2.67 ms | 1.34 ms | 6.82 ms | 2.93 ms |
 
 The specification gives FAEST-EM's times on the Apple M1 in the same Table 9.1 (the mean of 1,000
 runs): sign and verify in 0.685 and 0.386 ms with FAEST-EM-128f, 3.595 and 2.574 ms with 128s,
 1.520 and 1.174 ms with 192f, 10.987 and 9.589 ms with 192s, 2.701 and 2.147 ms with 256f, and
-16.393 and 15.170 ms with 256s. With the same caveats as above, voleith 0.4.0 signs with
-FAEST-EM-192f in the same time on the M4 as that implementation on the M1 (1.519 against 1.520 ms)
-and takes less in every other case, where 0.3.3 signed with FAEST-EM-192f and FAEST-EM-256f in
-more (1.99 and 4.30 ms in the runs above).
+16.393 and 15.170 ms with 256s. With the same caveats as above, voleith 0.4.1 signs and verifies
+with every set in less time on the M4 than that implementation on the M1, FAEST-EM-192f's
+signature in 1.46 against 1.520 ms, where 0.4.0 took 1.519 ms in the runs of its release.
 
 For 0.3.3, against 0.3.2 in the runs of its release, alternated, voleith's proofs and their
 building blocks took 0.99 to 1.02 times the time on the M4 and 0.97 to 1.01 times on the EPYC, and FAEST's signatures and
