@@ -3,6 +3,24 @@
 All notable changes to this crate are listed here. The crate follows [semantic
 versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
+## [Unreleased]
+
+Milestone 0.4.1, in progress: FAEST v3's profiles for voleith's own proofs, and `VOLEHash`.
+
+### Changed
+
+- `VOLEHash` over GF(2^192) and GF(2^256) of the rows of a proof absorbs batches of eight blocks
+  in vector registers with PMULL and PCLMULQDQ, each sum of products reduced once per batch, as at
+  λ = 128, where it took one product at a time, each a call that detected the instructions. The
+  λ + 1 rows of 1,098 or 4,674 bytes take 0.08 to 0.15 times the time on an Apple M4 and 0.41 to
+  0.47 times on an AMD EPYC (three rounds alternated). The portable products keep one block at a
+  time.
+- `VOLEHash` over GF(2^128) with VPCLMULQDQ takes sixteen blocks a batch rather than eight, and a
+  block's product by its power of the key in Karatsuba's three carry-less products of 64 bits
+  rather than the schoolbook's four: 129 rows of 1,098 and 4,674 bytes take 0.90 and 0.79 times
+  the time on an AMD EPYC, where either change alone gave 0.91 to 1.02 (three rounds, four builds
+  alternated).
+
 ## [0.4.0] - 2026-12-14
 
 Less memory, `no_std`, faster signatures and proofs at λ = 192 and 256, and a CI that takes a

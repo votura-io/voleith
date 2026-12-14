@@ -92,9 +92,9 @@ and 2.3 times under the fast one, each leaf's PRG gives 1.5 and 2 times the bloc
 and 14 rounds, and a product in GF(2¹⁹²) or GF(2²⁵⁶) takes 13 or 21 carry-less products of 64 bits
 with PMULL and 10 or 14 with PCLMULQDQ, the reduction's among them, against 6 in GF(2¹²⁸). The
 products run in vector registers on the backend that the proof chooses, in passes compiled with
-its instructions as those of GF(2¹²⁸), with kernels of their own for four products at once and for
-`ZKHash`'s absorption, but the larger fields' `VOLEHash` over the rows of a proof takes one product
-at a time, each detecting the instructions. The EPYC takes 2.2 to 3.0 times the
+its instructions as those of GF(2¹²⁸), with kernels of their own for four products at once, for
+`ZKHash`'s absorption and, since 0.4.1, for `VOLEHash` over the rows of a proof, which took one
+product at a time, each detecting the instructions. The EPYC takes 2.2 to 3.0 times the
 M4's time at 192 and 256, against 1.8 to 2.4 times at 128 in the same runs.
 
 ### Memory and the allocator

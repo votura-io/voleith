@@ -236,7 +236,11 @@ pub trait Field:
 mod large;
 
 pub use large::{Gf192, Gf256};
-pub(crate) use large::{leaf_hash192 as large_leaf_hash192, leaf_hash256 as large_leaf_hash256};
+pub(crate) use large::{
+    WIDE_VOLE_BATCH, WideVolePowers, leaf_hash192 as large_leaf_hash192,
+    leaf_hash256 as large_leaf_hash256, vole_hash192 as large_vole_hash192,
+    vole_hash256 as large_vole_hash256,
+};
 
 /// An element of $`\mathrm{GF}(2^{128})`$, the field of [`L128`](crate::L128). Bit `i` of the
 /// integer is the coefficient of $`x^i`$.
@@ -712,6 +716,14 @@ fn zk_absorb_k<C: Clmul>(h: [Gf128; 2], xs: &[Gf128], pows: [&[Gf128]; 2]) -> [G
 /// The blocks of 16 bytes that `VOLEHash` absorbs at once ([`vole_hash`]).
 const VOLE_BATCH: usize = 8;
 
+/// The blocks that `VOLEHash` absorbs at once with VPCLMULQDQ (`x86::vole_hash_wide`).
+const VOLE_BATCH_WIDE: usize = 16;
+
+/// Whether `VOLEHash` with VPCLMULQDQ makes a block's product by its power of $`s`$ by
+/// Karatsuba's three carry-less products of 64 bits rather than the schoolbook's four.
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+const VOLE_KARATSUBA: bool = true;
+
 /// The powers of the keys $`s`$ and $`t`$ of `VOLEHash` that its batches multiply by, made once
 /// per hash function (`uhash::VoleHasher`).
 #[derive(Clone, Debug)]
@@ -725,27 +737,57 @@ pub(crate) struct VolePowers {
     t: [u128; VOLE_BATCH],
     /// $`t^{2B}`$.
     t_batch: u64,
+    /// The same for the batches of [`VOLE_BATCH_WIDE`] blocks of VPCLMULQDQ.
+    #[cfg_attr(
+        not(all(target_arch = "x86_64", target_feature = "sse2")),
+        allow(dead_code)
+    )]
+    wide: WidePowers,
+}
+
+/// [`VolePowers`] for batches of [`VOLE_BATCH_WIDE`] blocks, with the sums of the halves of the
+/// powers of $`s`$ for Karatsuba's middle product.
+#[derive(Clone, Debug)]
+#[cfg_attr(
+    not(all(target_arch = "x86_64", target_feature = "sse2")),
+    allow(dead_code)
+)]
+struct WidePowers {
+    s: [u128; VOLE_BATCH_WIDE],
+    /// The low and the high half of each power of `s` added, in the low half.
+    s_sums: [u128; VOLE_BATCH_WIDE],
+    s_batch: u128,
+    t: [u128; VOLE_BATCH_WIDE],
+    t_batch: u64,
 }
 
 impl VolePowers {
     /// The powers of `s` and `t`.
     pub(crate) fn new(s: Gf128, t: Gf64) -> Self {
-        let mut sp = [Gf128::ONE; VOLE_BATCH + 1];
-        let mut tp = [Gf64(1); 2 * VOLE_BATCH + 1];
+        let mut sp = [Gf128::ONE; VOLE_BATCH_WIDE + 1];
+        let mut tp = [Gf64(1); 2 * VOLE_BATCH_WIDE + 1];
         for k in 1..sp.len() {
             sp[k] = sp[k - 1] * s;
         }
         for k in 1..tp.len() {
             tp[k] = tp[k - 1] * t;
         }
+        let pair = |hi_exp: usize| tp[hi_exp].0 as u128 | (tp[hi_exp - 1].0 as u128) << 64;
         let b = VOLE_BATCH;
+        let wb = VOLE_BATCH_WIDE;
+        let s_wide: [u128; VOLE_BATCH_WIDE] = core::array::from_fn(|j| sp[wb - 1 - j].0);
         Self {
             s: core::array::from_fn(|j| sp[b - 1 - j].0),
             s_batch: sp[b].0,
-            t: core::array::from_fn(|j| {
-                tp[2 * b - 1 - 2 * j].0 as u128 | (tp[2 * b - 2 - 2 * j].0 as u128) << 64
-            }),
+            t: core::array::from_fn(|j| pair(2 * b - 1 - 2 * j)),
             t_batch: tp[2 * b].0,
+            wide: WidePowers {
+                s: s_wide,
+                s_sums: s_wide.map(|x| (x ^ (x >> 64)) & u128::from(u64::MAX)),
+                s_batch: sp[wb].0,
+                t: core::array::from_fn(|j| pair(2 * wb - 1 - 2 * j)),
+                t_batch: tp[2 * wb].0,
+            },
         }
     }
 }
@@ -1562,6 +1604,18 @@ mod arm {
         super::large::zk_absorb256_v::<Pmull>(h, xs, pows)
     );
     entry!(
+        vole_hash192,
+        vole_hash192_tf,
+        (p: &super::large::WideVolePowers, x0: &[u8]) -> ([u64; 3], u64),
+        super::large::vole_hash192_v::<Pmull>(p, x0)
+    );
+    entry!(
+        vole_hash256,
+        vole_hash256_tf,
+        (p: &super::large::WideVolePowers, x0: &[u8]) -> ([u64; 4], u64),
+        super::large::vole_hash256_v::<Pmull>(p, x0)
+    );
+    entry!(
         leaf_hash192,
         leaf_hash192_tf,
         (u: &[u64; 9], x0: &[u64; 3], x1: &[u64; 9]) -> [u64; 9],
@@ -1661,8 +1715,8 @@ mod x86 {
         __m128i, __m256i, _mm_clmulepi64_si128, _mm_cvtsi64_si128, _mm_set_epi64x, _mm_set1_epi64x,
         _mm_setzero_si128, _mm_slli_si128, _mm_srli_si128, _mm_xor_si128, _mm256_castsi256_si128,
         _mm256_clmulepi64_epi128, _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_set1_epi64x,
-        _mm256_setzero_si256, _mm256_slli_si256, _mm256_srli_si256, _mm256_storeu_si256,
-        _mm256_xor_si256,
+        _mm256_setzero_si256, _mm256_shuffle_epi32, _mm256_slli_si256, _mm256_srli_si256,
+        _mm256_storeu_si256, _mm256_xor_si256,
     };
 
     use super::{Clmul, WideClmul};
@@ -1865,6 +1919,18 @@ mod x86 {
         super::large::zk_absorb256_v::<Pclmul>(h, xs, pows)
     );
     entry!(
+        vole_hash192,
+        vole_hash192_tf,
+        (p: &super::large::WideVolePowers, x0: &[u8]) -> ([u64; 3], u64),
+        super::large::vole_hash192_v::<Pclmul>(p, x0)
+    );
+    entry!(
+        vole_hash256,
+        vole_hash256_tf,
+        (p: &super::large::WideVolePowers, x0: &[u8]) -> ([u64; 4], u64),
+        super::large::vole_hash256_v::<Pclmul>(p, x0)
+    );
+    entry!(
         leaf_hash192,
         leaf_hash192_tf,
         (u: &[u64; 9], x0: &[u64; 3], x1: &[u64; 9]) -> [u64; 9],
@@ -2003,7 +2069,7 @@ mod x86 {
     #[target_feature(enable = "pclmulqdq,avx2,vpclmulqdq")]
     #[inline]
     fn vole_hash_wide_tf(p: &super::VolePowers, x0: &[u8]) -> (u128, u64) {
-        const B: usize = super::VOLE_BATCH;
+        const B: usize = super::VOLE_BATCH_WIDE;
         let (blocks, rem) = x0.as_chunks::<16>();
         let n = blocks.len() + usize::from(!rem.is_empty());
         if n == 0 {
@@ -2053,39 +2119,48 @@ mod x86 {
     fn wide_batch(
         h: &mut (__m128i, u64),
         p: &super::VolePowers,
-        batch: &[[u8; 16]; super::VOLE_BATCH],
+        batch: &[[u8; 16]; super::VOLE_BATCH_WIDE],
     ) {
+        let p = &p.wide;
         let (mut lo, mut hi, mut mid, mut w) = (
             _mm256_setzero_si256(),
             _mm256_setzero_si256(),
             _mm256_setzero_si256(),
             _mm256_setzero_si256(),
         );
-        for ((x, s), t) in batch
+        for (((x, s), ss), t) in batch
             .as_chunks::<2>()
             .0
             .iter()
             .zip(p.s.as_chunks::<2>().0)
+            .zip(p.s_sums.as_chunks::<2>().0)
             .zip(p.t.as_chunks::<2>().0)
         {
             // SAFETY: two blocks and two `u128` are 32 bytes each, and the loads take any
             // alignment.
-            let (x, s, t) = unsafe {
+            let (x, s, ss, t) = unsafe {
                 (
                     _mm256_loadu_si256(x.as_ptr().cast::<__m256i>()),
                     _mm256_loadu_si256(s.as_ptr().cast::<__m256i>()),
+                    _mm256_loadu_si256(ss.as_ptr().cast::<__m256i>()),
                     _mm256_loadu_si256(t.as_ptr().cast::<__m256i>()),
                 )
             };
             lo = _mm256_xor_si256(lo, _mm256_clmulepi64_epi128::<0x00>(x, s));
             hi = _mm256_xor_si256(hi, _mm256_clmulepi64_epi128::<0x11>(x, s));
-            mid = _mm256_xor_si256(
-                mid,
+            mid = if super::VOLE_KARATSUBA {
+                // (x_lo + x_hi)(s_lo + s_hi), to which lo and hi are added at the end
+                let xs = _mm256_xor_si256(x, _mm256_shuffle_epi32::<0x4e>(x));
+                _mm256_xor_si256(mid, _mm256_clmulepi64_epi128::<0x00>(xs, ss))
+            } else {
                 _mm256_xor_si256(
-                    _mm256_clmulepi64_epi128::<0x01>(x, s),
-                    _mm256_clmulepi64_epi128::<0x10>(x, s),
-                ),
-            );
+                    mid,
+                    _mm256_xor_si256(
+                        _mm256_clmulepi64_epi128::<0x01>(x, s),
+                        _mm256_clmulepi64_epi128::<0x10>(x, s),
+                    ),
+                )
+            };
             // each word of a block times its power of t, the halves of the lane's pair
             w = _mm256_xor_si256(
                 w,
@@ -2095,7 +2170,11 @@ mod x86 {
                 ),
             );
         }
-        let mid = fold(mid);
+        let mid = if super::VOLE_KARATSUBA {
+            fold(_mm256_xor_si256(mid, _mm256_xor_si256(lo, hi)))
+        } else {
+            fold(mid)
+        };
         let (l, hh) = Pclmul::clmul(h.0, Pclmul::load(p.s_batch));
         let lo = _mm_xor_si128(_mm_xor_si128(fold(lo), l), _mm_slli_si128::<8>(mid));
         let hi = _mm_xor_si128(_mm_xor_si128(fold(hi), hh), _mm_srli_si128::<8>(mid));

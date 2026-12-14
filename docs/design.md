@@ -131,9 +131,9 @@ instructions on 64-bit limbs held in vector registers, on the backend that a pro
 with the passes over the constraints compiled with the instructions as for GF(2¹²⁸): the
 schoolbook's carry-less products of 64 bits with PMULL (9 and 16), Karatsuba's with PCLMULQDQ (6
 and 9), whose throughput is lower, then the reduction by carry-less products of the high limbs with
-the modulus's low terms. Four products at once and the absorption of `ZKHash`, each sum reduced
-once, have kernels of their own there, and FAEST's `VOLEHash` runs four of its five chains through
-the kernel of four. The portable products of these fields stay Karatsuba's over the limbs, reduced
+the modulus's low terms. Four products at once, the absorption of `ZKHash`, each sum reduced
+once, and `VOLEHash` over the rows of a proof have kernels of their own there, and FAEST's
+`VOLEHash` runs four of its five chains through the kernel of four. The portable products of these fields stay Karatsuba's over the limbs, reduced
 by shifts. AES uses `AESE` and `AESMC`
 on AArch64 and AES-NI on x86-64, with VAES for the expansion of the leaves at λ = 128, and the
 `aes` crate elsewhere.
@@ -154,12 +154,16 @@ product, it multiplied the code that the compiler optimizes, and CI's build of t
 s on four cores of an AMD EPYC, against 349 s with the call, built at the same time on other cores,
 while proofs with the portable products took 0.99 to 1.01 times as long with it.
 
-At λ = 128, `VOLEHash` absorbs eight blocks of a row at a time in both of its hashes, the GF(2¹²⁸)
-one over the blocks and the GF(2⁶⁴) one over their words, with the powers of the keys made once per
-proof. Each batch accumulates its products unreduced and reduces once, so a block's products do
-not wait on the previous block's. One block at a time, the latency of the products bound it. At
-192 and 256 the hashes run one block, word or input at a time (`uhash::wide`), and `LeafHash` one
-leaf at a time.
+`VOLEHash` absorbs eight blocks of a row at a time in both of its hashes, the one in the field of
+the level over the blocks and the GF(2⁶⁴) one over their words, with the powers of the keys made
+once per proof. Each batch accumulates its products unreduced and reduces once, so a block's
+products do not wait on the previous block's. One block at a time, the latency of the products
+bound it. With VPCLMULQDQ at λ = 128 a batch takes sixteen blocks, two to a register, and a
+block's product by its power of the key takes Karatsuba's three carry-less products of 64 bits:
+on an AMD EPYC (Zen 3), 129 rows of 4,674 bytes took 0.79 times the time of eight blocks by the
+schoolbook's four. At 192 and 256 the batches run in vector registers on PMULL and PCLMULQDQ
+(`field::large::vole_hash_v`), and with the portable products one block at a time
+(`uhash::wide`). `LeafHash` at 192 and 256 takes one leaf at a time.
 
 The rows of the VOLE correlations become one field element per bit position in groups of 256
 positions: four blocks of 64 × 64 bits, each transposed by six rounds of exchanges between rows,

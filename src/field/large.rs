@@ -388,6 +388,176 @@ pub(super) fn zk_absorb256_v<C: WideClmul>(
     )
 }
 
+/// The blocks of `VOLEHash` over $`\mathrm{GF}(2^{192})`$ and $`\mathrm{GF}(2^{256})`$ that a
+/// batch absorbs ([`vole_hash_v`]).
+pub(crate) const WIDE_VOLE_BATCH: usize = 8;
+
+/// The powers of the keys $`s`$ (of the field, its limbs in the first of four) and $`t`$ (of
+/// $`\mathrm{GF}(2^{64})`$) of `VOLEHash` over a larger field that its batches multiply by, made
+/// once per hash function (`uhash::wide::VoleHasher`), as `field::VolePowers` at
+/// $`\lambda = 128`$.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(
+    not(any(
+        target_arch = "aarch64",
+        all(target_arch = "x86_64", target_feature = "sse2")
+    )),
+    allow(dead_code)
+)]
+pub(crate) struct WideVolePowers {
+    /// $`s^{B-1-j}`$ for block $`j`$ of a batch of $`B`$ blocks.
+    pub(crate) s: [[u64; 4]; WIDE_VOLE_BATCH],
+    /// $`s^B`$, by which a batch multiplies the hash so far.
+    pub(crate) s_batch: [u64; 4],
+    /// $`t^{N(B-j)-1-i}`$ for word $`i`$ of block $`j`$, $`N`$ words a block.
+    pub(crate) t: [[u64; 4]; WIDE_VOLE_BATCH],
+    /// $`t^{NB}`$.
+    pub(crate) t_batch: u64,
+}
+
+/// `VOLEHash`'s two polynomial hashes of `x0` over a field of `N` limbs, blocks of `BB` = 8 `N`
+/// bytes, in vector registers: $`h_0`$ over the blocks with the key $`s`$ and $`h_1`$ over their
+/// 64-bit words with $`t`$ in $`\mathrm{GF}(2^{64})`$, the last block zero padded, by Horner's
+/// rule over batches of $`B`$ blocks, $`h \leftarrow h \cdot s^B + \sum_j x_j s^{B-1-j}`$ and the
+/// same with $`t`$ over the words, each sum of products added unreduced and reduced once per batch,
+/// as `field::vole_hash_k` does in $`\mathrm{GF}(2^{128})`$. The first batch takes the
+/// $`n \bmod B`$ blocks left over (or $`B`$) in its last places, as if the input began with zero
+/// blocks, which change neither hash.
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "x86_64", target_feature = "sse2")
+))]
+#[inline(always)]
+pub(super) fn vole_hash_v<C: WideClmul, const N: usize, const BB: usize, const W: usize>(
+    p: &WideVolePowers,
+    x0: &[u8],
+    clmul: impl Fn(&[u64; N], &[u64; N]) -> [C::V; W],
+    reduce: impl Fn([C::V; W]) -> [u64; N],
+) -> ([u64; N], u64) {
+    const B: usize = WIDE_VOLE_BATCH;
+    let (blocks, rem) = x0.as_chunks::<BB>();
+    let n = blocks.len() + usize::from(!rem.is_empty());
+    if n == 0 {
+        return ([0; N], 0);
+    }
+    let first = n - B * ((n - 1) / B);
+    // the last batch from a copy that holds the zero-padded block, so that each batch reads whole
+    // blocks
+    let last = if n > first { B } else { first };
+    let last_start = n - last;
+    let mut tail = [[0u8; BB]; B];
+    for (k, t) in tail[..last].iter_mut().enumerate() {
+        match blocks.get(last_start + k) {
+            Some(b) => *t = *b,
+            None => t[..rem.len()].copy_from_slice(rem),
+        }
+    }
+    let mut h = ([0u64; N], 0u64);
+    let mut i = 0;
+    let mut at = B - first;
+    while i < last_start {
+        let len = B - at;
+        vole_hash_batch::<C, N, BB, W>(&mut h, p, &blocks[i..i + len], at, &clmul, &reduce);
+        i += len;
+        at = 0;
+    }
+    vole_hash_batch::<C, N, BB, W>(&mut h, p, &tail[..last], B - last, &clmul, &reduce);
+    h
+}
+
+/// One batch of [`vole_hash_v`]: `blocks` in the places from `at` of a batch.
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "x86_64", target_feature = "sse2")
+))]
+#[inline(always)]
+fn vole_hash_batch<C: WideClmul, const N: usize, const BB: usize, const W: usize>(
+    h: &mut ([u64; N], u64),
+    p: &WideVolePowers,
+    blocks: &[[u8; BB]],
+    at: usize,
+    clmul: &impl Fn(&[u64; N], &[u64; N]) -> [C::V; W],
+    reduce: &impl Fn([C::V; W]) -> [u64; N],
+) {
+    let low = |x: u64| C::load(u128::from(x));
+    let s_batch: [u64; N] = core::array::from_fn(|i| p.s_batch[i]);
+    let mut acc = clmul(&h.0, &s_batch);
+    let mut w = C::ll(low(h.1), low(p.t_batch));
+    for ((block, s), t) in blocks.iter().zip(&p.s[at..]).zip(&p.t[at..]) {
+        let (words, _) = block.as_chunks::<8>();
+        let x: [u64; N] = core::array::from_fn(|i| u64::from_le_bytes(words[i]));
+        let s: [u64; N] = core::array::from_fn(|i| s[i]);
+        let prod = clmul(&x, &s);
+        acc = core::array::from_fn(|k| C::xor(acc[k], prod[k]));
+        // the block's words times their powers of t, two to a register, and an odd one alone
+        for i in (0..N).step_by(2) {
+            let prod = if i + 1 < N {
+                C::clmul_halves(
+                    C::load(u128::from(x[i]) | u128::from(x[i + 1]) << 64),
+                    C::load(u128::from(t[i]) | u128::from(t[i + 1]) << 64),
+                )
+            } else {
+                C::ll(low(x[i]), low(t[i]))
+            };
+            w = C::xor(w, prod);
+        }
+    }
+    h.0 = reduce(acc);
+    h.1 = super::reduce64(C::store(w));
+}
+
+/// [`vole_hash_v`] in $`\mathrm{GF}(2^{192})`$.
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "x86_64", target_feature = "sse2")
+))]
+#[inline(always)]
+pub(super) fn vole_hash192_v<C: WideClmul>(p: &WideVolePowers, x0: &[u8]) -> ([u64; 3], u64) {
+    vole_hash_v::<C, 3, 24, 3>(p, x0, clmul192_v::<C>, reduce192_v::<C>)
+}
+
+/// [`vole_hash_v`] in $`\mathrm{GF}(2^{256})`$.
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "x86_64", target_feature = "sse2")
+))]
+#[inline(always)]
+pub(super) fn vole_hash256_v<C: WideClmul>(p: &WideVolePowers, x0: &[u8]) -> ([u64; 4], u64) {
+    vole_hash_v::<C, 4, 32, 4>(p, x0, clmul256_v::<C>, reduce256_v::<C>)
+}
+
+/// `VOLEHash`'s two hashes of `x0` over $`\mathrm{GF}(2^{192})`$ in one call compiled with the
+/// instructions where the processor has them ([`vole_hash_v`]), or `None` with the portable
+/// products, for which `uhash::wide` hashes one block at a time.
+#[inline]
+pub(crate) fn vole_hash192(p: &WideVolePowers, x0: &[u8]) -> Option<([u64; 3], u64)> {
+    #[cfg(target_arch = "aarch64")]
+    if let Some(t) = super::arm::token() {
+        return Some(super::arm::vole_hash192(t, p, x0));
+    }
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    if let Some(t) = super::x86::token() {
+        return Some(super::x86::vole_hash192(t, p, x0));
+    }
+    let _ = (p, x0);
+    None
+}
+
+/// [`vole_hash192`] over $`\mathrm{GF}(2^{256})`$.
+#[inline]
+pub(crate) fn vole_hash256(p: &WideVolePowers, x0: &[u8]) -> Option<([u64; 4], u64)> {
+    #[cfg(target_arch = "aarch64")]
+    if let Some(t) = super::arm::token() {
+        return Some(super::arm::vole_hash256(t, p, x0));
+    }
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    if let Some(t) = super::x86::token() {
+        return Some(super::x86::vole_hash256(t, p, x0));
+    }
+    let _ = (p, x0);
+    None
+}
+
 /// Four independent products of `mul` in one call, which the processor overlaps: the operations of
 /// the prover at four points (`cs::L4`) in the larger fields.
 #[cfg(any(
