@@ -27,8 +27,8 @@
 //! `ZKHash` is read through its absorption (`field::zk_absorb`): a `uhash::ZkHasher` keeps its
 //! state in memory, which the checker takes for secret, and the branches on its count with it.
 //!
-//! The levels λ = 192 and 256 have their own probes (`_192`, `_256`): their fields' products, the
-//! masks and sums of their elements at four points, the absorption of `ZKHash`, `VOLEHash`,
+//! The levels λ = 192 and 256 have their own probes (`_192`, `_256`): their fields' products, one
+//! and four in a call, the masks and sums of their elements at four points, the absorption of `ZKHash`, `VOLEHash`,
 //! `LeafHash`, the transposition of their rows, and AES-192 and AES-256 (the schedules of eight
 //! keys in step with the blocks of nodes and leaves, and a leaf's expansion).
 //!
@@ -298,6 +298,37 @@ pub extern "C" fn voleith_probe_gf256_mul_portable(a: &Gf256, b: &Gf256, out: &m
     *out = a.mul_portable(*b);
 }
 
+/// Four products of secret factors in one call, as the prover's passes make them at four points:
+/// with the products that a proof uses (`Field::with_products`), in GF(2¹⁹²) and GF(2²⁵⁶), whose
+/// kernels make them in step in vector registers. Not with the portable products, which make them
+/// one after another (`voleith_probe_gf192_mul_portable`).
+#[cfg(not(voleith_portable))]
+fn mul4_with_products<F: Field>(a: &[F; 4], b: &[F; 4]) -> [F; 4] {
+    struct Four<'a, F>(&'a [F; 4], &'a [F; 4]);
+    impl<F: Field> WithProducts<F> for Four<'_, F> {
+        type Output = [F; 4];
+        #[inline(always)]
+        fn run<P: Products<F>>(self, p: P) -> [F; 4] {
+            p.mul4(self.0, self.1)
+        }
+    }
+    F::with_products(Four(a, b))
+}
+
+/// [`mul4_with_products`] in GF(2¹⁹²).
+#[cfg(not(voleith_portable))]
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_gf192_mul4(a: &[Gf192; 4], b: &[Gf192; 4], out: &mut [Gf192; 4]) {
+    *out = mul4_with_products(a, b);
+}
+
+/// [`mul4_with_products`] in GF(2²⁵⁶).
+#[cfg(not(voleith_portable))]
+#[unsafe(no_mangle)]
+pub extern "C" fn voleith_probe_gf256_mul4(a: &[Gf256; 4], b: &[Gf256; 4], out: &mut [Gf256; 4]) {
+    *out = mul4_with_products(a, b);
+}
+
 /// A committed bit's term `w_i·X` at four points of GF(2²⁵⁶): the mask over the four limbs of
 /// each element.
 #[unsafe(no_mangle)]
@@ -327,7 +358,7 @@ pub extern "C" fn voleith_probe_fold_failure_256(values: &[Gf256; 8], out: &mut 
 }
 
 /// `ZKHash`'s absorption of eight secret values of GF(2¹⁹²) with the products that the passes of
-/// a proof use (`Field::with_products`), one product at a time. Not with the portable products,
+/// a proof use (`Field::with_products`), each sum reduced once. Not with the portable products,
 /// for the reason of `voleith_probe_zk_absorb`: the product is then a call, after which the loop
 /// reloads the slices of powers and their lengths from stack slots that the checker takes for
 /// secret (Apple M4, 2026-12-10). Memcheck checks that build.

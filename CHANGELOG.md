@@ -65,6 +65,27 @@ Milestone 0.4.2, in progress: less memory, and `no_std`.
   ones on x86-64 and arm64 Linux, 12,848 bytes at λ = 128 on the EPYC, and missed the deeper frames
   of the default build. A signature used at most 13,528 bytes at λ = 128 (12,264 before), and 14,168
   without `std` on CI's arm64 Linux, within the 24 KiB of `sign`.
+- Products in GF(2^192) and GF(2^256), the fields of λ = 192 and 256, stay in vector registers
+  with PMULL and PCLMULQDQ, where each 64-bit product went into the general registers to be added
+  and reduced there: the schoolbook's products with PMULL (9 and 16 of 64 bits) and Karatsuba's
+  with PCLMULQDQ (6 and 9), whose throughput is lower, then the reduction by carry-less products of
+  the high limbs with the modulus's low terms. Four products in one call of a kernel that makes
+  them in step serve the prover's four points, `ZKHash`'s absorption reduces each sum once, as in
+  GF(2^128), and FAEST's `VOLEHash` runs four of its five chains through the kernel of four. A
+  signature with FAEST or FAEST-EM at 192f or 256f spent 41 % to 51 % of its time in the passes over
+  the constraints on an Apple M4. Those passes now take 0.64 to 0.67 (192f) and 0.48 to 0.50 (256f)
+  times as long on the M4 and 0.53 to 0.59 times on an AMD EPYC, and the signatures 0.83 to 0.86 and
+  0.73 to 0.75 times on the M4 and 0.72 to 0.74 times on the EPYC (`VOLEITH_TRACE`, four runs of
+  three rounds alternated on the M4, whose load varied, one on the EPYC). Proofs and signatures do
+  not change.
+- A product that falls back to the portable one, without the instructions, calls it rather than
+  inlining it at every product of the code, beside the call of the instructions where they are
+  detected at run time, which multiplied the code that the compiler optimizes: CI's build of the
+  tests took 1,044 s on four cores of an AMD EPYC (3,390 s of CPU), against 349 s (1,375 s) with the
+  call, built at the same time on other cores, and without default features, where the portable
+  product is the only one, 979 s against 249 s. The passes over the constraints still inline the
+  portable products of their backend, and proofs with the portable products took 0.99 to 1.01 times
+  as long as with the product inlined (x86-64, `--cfg voleith_portable`, three rounds alternated).
 - The timing screen takes `--batch N`, the calls of a measurement of the product in GF(2^128) of
   the build's backend rather than the toolkit's choice, and `--detail`, the largest statistic of
   each order with its crop, so that `screen.yml` compares batches on one runner (its input

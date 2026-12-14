@@ -15,6 +15,11 @@ use core::{
     ops::{Add, AddAssign, Mul, MulAssign, Sub, SubAssign},
 };
 
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "x86_64", target_feature = "sse2")
+))]
+use super::WideClmul;
 use super::{Clmul, Field, Portable};
 use crate::sealed::Sealed;
 
@@ -147,6 +152,257 @@ pub(super) fn mul256_k<C: Clmul>(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
     reduce256(&clmul256::<C>(a, b))
 }
 
+/// The 128-bit value of the limbs `lo` and `hi`.
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "x86_64", target_feature = "sse2")
+))]
+#[inline(always)]
+const fn join(lo: u64, hi: u64) -> u128 {
+    lo as u128 | (hi as u128) << 64
+}
+
+/// The 384-bit carry-less product of $`a`$ and $`b`$ in $`\mathrm{GF}(2^{192})`$ in vector
+/// registers ([`WideClmul`]), where [`clmul192`] took each 64-bit product into the general
+/// registers: $`(a_0, a_1)`$ in one register and $`a_2`$ in another, the products of the limbs
+/// added in registers by the power of $`x^{64}`$ they land at (an even one on a register's
+/// boundary, an odd one across two), Karatsuba's or the schoolbook's ([`WideClmul::KARATSUBA`]).
+/// Every step is the same for every operand.
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "x86_64", target_feature = "sse2")
+))]
+#[inline(always)]
+fn clmul192_v<C: WideClmul>(a: &[u64; 3], b: &[u64; 3]) -> [C::V; 3] {
+    let x = C::xor;
+    let (a0, a2) = (C::load(join(a[0], a[1])), C::splat(a[2]));
+    let (b0, b2) = (C::load(join(b[0], b[1])), C::splat(b[2]));
+    // the products at x^0 (w0), x^64 (o1), x^128 (w1), x^192 (o3) and x^256 (w2)
+    let (w0, o1, w1, o3, w2) = if C::KARATSUBA {
+        // d_i = a_i b_i, and (a_i + a_j)(b_i + b_j) + d_i + d_j = a_i b_j + a_j b_i
+        let d0 = C::ll(a0, b0);
+        let d1 = C::hh(a0, b0);
+        let d2 = C::ll(a2, b2);
+        // (a_0 + a_1, ·) and (a_0 + a_2, a_1 + a_2)
+        let (sa, sb) = (x(a0, C::down(a0)), x(b0, C::down(b0)));
+        let (ta, tb) = (x(a0, a2), x(b0, b2));
+        let e01 = x(x(C::ll(sa, sb), d0), d1);
+        let e02 = x(x(C::ll(ta, tb), d0), d2);
+        let e12 = x(x(C::hh(ta, tb), d1), d2);
+        (d0, e01, x(e02, d1), e12, d2)
+    } else {
+        (
+            C::ll(a0, b0),
+            x(C::lh(a0, b0), C::hl(a0, b0)),
+            x(x(C::ll(a0, b2), C::hh(a0, b0)), C::ll(a2, b0)),
+            x(C::hl(a0, b2), C::lh(a2, b0)),
+            C::ll(a2, b2),
+        )
+    };
+    [
+        x(w0, C::up(o1)),
+        x(x(w1, C::down(o1)), C::up(o3)),
+        x(w2, C::down(o3)),
+    ]
+}
+
+/// Reduces the 384-bit product `w` ([`clmul192_v`]): $`x^{192} \equiv x^7 + x^2 + x + 1`$, so
+/// that the high limbs $`r_3`$, $`r_4`$ and $`r_5`$ times its low terms land at $`x^0`$, $`x^{64}`$
+/// and $`x^{128}`$, by the same products, and the high half of $`r_5`$'s product (at most 7 bits),
+/// past $`x^{192}`$, folds once more.
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "x86_64", target_feature = "sse2")
+))]
+#[inline(always)]
+fn reduce192_v<C: WideClmul>(w: [C::V; 3]) -> [u64; 3] {
+    let x = C::xor;
+    let [w0, w1, w2] = w;
+    let k = C::splat(0x87);
+    let t4 = C::ll(w2, k);
+    let s = x(C::down(t4), C::hl(w2, k));
+    let w0 = x(x(x(w0, C::hl(w1, k)), C::up(t4)), C::hl(s, k));
+    let (r0, r1) = halves(C::store(w0));
+    let (r2, _) = halves(C::store(x(w1, s)));
+    [r0, r1, r2]
+}
+
+/// $`a \cdot b`$ in $`\mathrm{GF}(2^{192})`$ in vector registers.
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "x86_64", target_feature = "sse2")
+))]
+#[inline(always)]
+pub(super) fn mul192_v<C: WideClmul>(a: &[u64; 3], b: &[u64; 3]) -> [u64; 3] {
+    reduce192_v::<C>(clmul192_v::<C>(a, b))
+}
+
+/// The 512-bit carry-less product of $`a`$ and $`b`$ in $`\mathrm{GF}(2^{256})`$ in four vector
+/// registers, as [`clmul192_v`]: Karatsuba's over the halves of 128 bits and over the 64-bit
+/// halves of those (nine products), or the schoolbook's (sixteen).
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "x86_64", target_feature = "sse2")
+))]
+#[inline(always)]
+fn clmul256_v<C: WideClmul>(a: &[u64; 4], b: &[u64; 4]) -> [C::V; 4] {
+    let x = C::xor;
+    let (a0, a1) = (C::load(join(a[0], a[1])), C::load(join(a[2], a[3])));
+    let (b0, b1) = (C::load(join(b[0], b[1])), C::load(join(b[2], b[3])));
+    if C::KARATSUBA {
+        // a product of 128-bit halves in three: lo, hi and (a_0 + a_1)(b_0 + b_1) + lo + hi
+        let half = |a: C::V, b: C::V| {
+            let lo = C::ll(a, b);
+            let hi = C::hh(a, b);
+            let mid = x(x(C::ll(x(a, C::down(a)), x(b, C::down(b))), lo), hi);
+            (x(lo, C::up(mid)), x(hi, C::down(mid)))
+        };
+        let (p0, q0) = half(a0, b0);
+        let (p2, q2) = half(a1, b1);
+        let (m0, m1) = half(x(a0, a1), x(b0, b1));
+        let (m0, m1) = (x(x(m0, p0), p2), x(x(m1, q0), q2));
+        [p0, x(q0, m0), x(p2, m1), q2]
+    } else {
+        // by the power of x^64, 0 to 6: the odd ones across two registers
+        let o1 = x(C::lh(a0, b0), C::hl(a0, b0));
+        let o3 = x(
+            x(C::lh(a0, b1), C::hl(a0, b1)),
+            x(C::lh(a1, b0), C::hl(a1, b0)),
+        );
+        let o5 = x(C::lh(a1, b1), C::hl(a1, b1));
+        let e2 = x(x(C::ll(a0, b1), C::hh(a0, b0)), C::ll(a1, b0));
+        let e4 = x(x(C::hh(a0, b1), C::ll(a1, b1)), C::hh(a1, b0));
+        [
+            x(C::ll(a0, b0), C::up(o1)),
+            x(e2, x(C::down(o1), C::up(o3))),
+            x(e4, x(C::down(o3), C::up(o5))),
+            x(C::hh(a1, b1), C::down(o5)),
+        ]
+    }
+}
+
+/// Reduces the 512-bit product `w` ([`clmul256_v`]): $`x^{256} \equiv x^{10} + x^5 + x^2 + 1`$,
+/// so that $`r_4`$ to $`r_7`$ land at $`x^0`$ to $`x^{192}`$, and the high half of $`r_7`$'s product
+/// (at most 10 bits), past $`x^{256}`$, folds once more.
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "x86_64", target_feature = "sse2")
+))]
+#[inline(always)]
+fn reduce256_v<C: WideClmul>(w: [C::V; 4]) -> [u64; 4] {
+    let x = C::xor;
+    let [w0, w1, w2, w3] = w;
+    let k = C::splat(0x425);
+    let t5 = C::hl(w2, k);
+    let t7 = C::hl(w3, k);
+    let w0 = x(x(x(w0, C::ll(w2, k)), C::up(t5)), C::ll(C::down(t7), k));
+    let w1 = x(x(x(w1, C::down(t5)), C::ll(w3, k)), C::up(t7));
+    let (r0, r1) = halves(C::store(w0));
+    let (r2, r3) = halves(C::store(w1));
+    [r0, r1, r2, r3]
+}
+
+/// $`a \cdot b`$ in $`\mathrm{GF}(2^{256})`$ in vector registers.
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "x86_64", target_feature = "sse2")
+))]
+#[inline(always)]
+pub(super) fn mul256_v<C: WideClmul>(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+    reduce256_v::<C>(clmul256_v::<C>(a, b))
+}
+
+/// `ZKHash`'s absorption in $`\mathrm{GF}(2^{192})`$ and $`\mathrm{GF}(2^{256})`$ in vector
+/// registers (`field::zk_absorb`, whose form it keeps): for each key, $`h`$ times its power
+/// $`s^r`$ plus the inputs times $`s^{r-1}`$ down to $`s^0`$, the products added unreduced and the
+/// sum reduced once, as `field::zk_absorb_k` does in $`\mathrm{GF}(2^{128})`$, where each product
+/// was reduced before. `pows[k]` holds at least $`r + 1`$ powers, and without a panic path a
+/// shorter one counts as zeros past its end. `clmul` and `reduce` take the limbs.
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "x86_64", target_feature = "sse2")
+))]
+#[inline(always)]
+fn zk_absorb_v<F: Field, V: Copy, const W: usize>(
+    h: [F; 2],
+    xs: &[F],
+    pows: [&[F]; 2],
+    clmul: impl Fn(&F, &F) -> [V; W],
+    xor: impl Fn(V, V) -> V,
+    reduce: impl Fn([V; W]) -> F,
+) -> [F; 2] {
+    let absorb = |h: F, pw: &[F]| {
+        let r = xs.len();
+        let (low, high) = pw.split_at(r.min(pw.len()));
+        let top = high.first().copied().unwrap_or(F::ZERO);
+        let mut acc = clmul(&h, &top);
+        for (x, w) in xs.iter().zip(low.iter().rev()) {
+            let t = clmul(x, w);
+            acc = core::array::from_fn(|i| xor(acc[i], t[i]));
+        }
+        reduce(acc)
+    };
+    let [s, t] = pows;
+    [absorb(h[0], s), absorb(h[1], t)]
+}
+
+/// [`zk_absorb_v`] in $`\mathrm{GF}(2^{192})`$.
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "x86_64", target_feature = "sse2")
+))]
+#[inline(always)]
+pub(super) fn zk_absorb192_v<C: WideClmul>(
+    h: [Gf192; 2],
+    xs: &[Gf192],
+    pows: [&[Gf192]; 2],
+) -> [Gf192; 2] {
+    zk_absorb_v(
+        h,
+        xs,
+        pows,
+        |a: &Gf192, b: &Gf192| clmul192_v::<C>(&a.0, &b.0),
+        C::xor,
+        |w| Gf192(reduce192_v::<C>(w)),
+    )
+}
+
+/// [`zk_absorb_v`] in $`\mathrm{GF}(2^{256})`$.
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "x86_64", target_feature = "sse2")
+))]
+#[inline(always)]
+pub(super) fn zk_absorb256_v<C: WideClmul>(
+    h: [Gf256; 2],
+    xs: &[Gf256],
+    pows: [&[Gf256]; 2],
+) -> [Gf256; 2] {
+    zk_absorb_v(
+        h,
+        xs,
+        pows,
+        |a: &Gf256, b: &Gf256| clmul256_v::<C>(&a.0, &b.0),
+        C::xor,
+        |w| Gf256(reduce256_v::<C>(w)),
+    )
+}
+
+/// Four independent products of `mul` in one call, which the processor overlaps: the operations of
+/// the prover at four points (`cs::L4`) in the larger fields.
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "x86_64", target_feature = "sse2")
+))]
+#[inline(always)]
+pub(super) fn mul4_v<const N: usize>(
+    a: &[[u64; N]; 4],
+    b: &[[u64; N]; 4],
+    mul: impl Fn(&[u64; N], &[u64; N]) -> [u64; N],
+) -> [[u64; N]; 4] {
+    core::array::from_fn(|i| mul(&a[i], &b[i]))
+}
+
 /// $`a \cdot b`$ in $`\mathrm{GF}(2^{192})`$, one call where the instructions are detected at run
 /// time.
 #[inline(always)]
@@ -159,7 +415,7 @@ fn mul192(a: &[u64; 3], b: &[u64; 3]) -> [u64; 3] {
     if let Some(t) = super::x86::token() {
         return super::x86::mul192(t, a, b);
     }
-    mul192_k::<Portable>(a, b)
+    super::portable_fallback(|| mul192_k::<Portable>(a, b))
 }
 
 /// $`a \cdot b`$ in $`\mathrm{GF}(2^{256})`$, one call where the instructions are detected at run
@@ -174,7 +430,7 @@ fn mul256(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
     if let Some(t) = super::x86::token() {
         return super::x86::mul256(t, a, b);
     }
-    mul256_k::<Portable>(a, b)
+    super::portable_fallback(|| mul256_k::<Portable>(a, b))
 }
 
 /// The methods that the two fields share, written once: their bytes, $`x \cdot`$, powers, the
@@ -782,6 +1038,129 @@ mod tests {
             let expected = mul_by_doubling(a, bits(b.0), Gf256::ZERO, Gf256::double);
             assert_eq!(a * b, expected);
             assert_eq!(a.mul_portable(b), expected);
+        }
+    }
+
+    /// Four products in one call of this processor's backend, as the prover's passes make them
+    /// (`Products::mul4`), against the reference: random elements, and first the edges of the
+    /// reductions (the top bit, all ones).
+    #[test]
+    fn four_products_in_one_call() {
+        use crate::field::{Products, WithProducts};
+
+        struct Four<F>([F; 4], [F; 4]);
+        impl<F: Field> WithProducts<F> for Four<F> {
+            type Output = [F; 4];
+            fn run<P: Products<F>>(self, p: P) -> [F; 4] {
+                p.mul4(&self.0, &self.1)
+            }
+        }
+
+        let mut rng = StdRng::seed_from_u64(0x666f_7572);
+        let (ones192, top192) = (Gf192([u64::MAX; 3]), Gf192([0, 0, 1 << 63]));
+        let (ones256, top256) = (Gf256([u64::MAX; 4]), Gf256([0, 0, 0, 1 << 63]));
+        for round in 0..200 {
+            let (a, b) = if round == 0 {
+                (
+                    [ones192, top192, top192, Gf192::ONE],
+                    [ones192, Gf192::X, top192, ones192],
+                )
+            } else {
+                (
+                    core::array::from_fn(|_| r192(&mut rng)),
+                    core::array::from_fn(|_| r192(&mut rng)),
+                )
+            };
+            let got = Gf192::with_backend(Four(a, b));
+            for i in 0..4 {
+                let expected = mul_by_doubling(a[i], bits(b[i].0), Gf192::ZERO, Gf192::double);
+                assert_eq!(got[i], expected, "GF(2^192), round {round}, product {i}");
+            }
+            let (a, b) = if round == 0 {
+                (
+                    [ones256, top256, top256, Gf256::ONE],
+                    [ones256, Gf256::X, top256, ones256],
+                )
+            } else {
+                (
+                    core::array::from_fn(|_| r256(&mut rng)),
+                    core::array::from_fn(|_| r256(&mut rng)),
+                )
+            };
+            let got = Gf256::with_backend(Four(a, b));
+            for i in 0..4 {
+                let expected = mul_by_doubling(a[i], bits(b[i].0), Gf256::ZERO, Gf256::double);
+                assert_eq!(got[i], expected, "GF(2^256), round {round}, product {i}");
+            }
+        }
+    }
+
+    /// `ZKHash`'s absorption of this processor's backend, each sum reduced once, against the sums
+    /// of products made one by one with the portable products: every count of inputs of a batch,
+    /// random elements and all ones.
+    #[test]
+    fn zk_absorption_reduced_once() {
+        use alloc::vec::Vec;
+
+        use crate::field::{Products, WithProducts};
+
+        struct Absorb<'a, F>([F; 2], &'a [F], [&'a [F]; 2]);
+        impl<F: Field> WithProducts<F> for Absorb<'_, F> {
+            type Output = [F; 2];
+            fn run<P: Products<F>>(self, p: P) -> [F; 2] {
+                p.zk_absorb(self.0, self.1, self.2)
+            }
+        }
+
+        fn check<F: Field>(
+            h: [F; 2],
+            xs: &[F],
+            pows: [&[F]; 2],
+            got: [F; 2],
+            mul: impl Fn(F, F) -> F,
+        ) {
+            let r = xs.len();
+            for k in 0..2 {
+                let p = pows[k];
+                let expected = xs
+                    .iter()
+                    .enumerate()
+                    .fold(mul(h[k], p[r]), |acc, (j, &x)| acc + mul(x, p[r - 1 - j]));
+                assert_eq!(got[k], expected, "{r} inputs, key {k}");
+            }
+        }
+
+        let mut rng = StdRng::seed_from_u64(0x7a6b_6873);
+        for round in 0..20 {
+            for r in 0..=8 {
+                let ones = round == 0;
+                let e192 = |rng: &mut StdRng| {
+                    if ones {
+                        Gf192([u64::MAX; 3])
+                    } else {
+                        r192(rng)
+                    }
+                };
+                let e256 = |rng: &mut StdRng| {
+                    if ones {
+                        Gf256([u64::MAX; 4])
+                    } else {
+                        r256(rng)
+                    }
+                };
+                let h = [e192(&mut rng), e192(&mut rng)];
+                let xs: Vec<Gf192> = (0..r).map(|_| e192(&mut rng)).collect();
+                let (s, t): (Vec<Gf192>, Vec<Gf192>) =
+                    (0..=8).map(|_| (e192(&mut rng), e192(&mut rng))).unzip();
+                let got = Gf192::with_backend(Absorb(h, &xs, [&s, &t]));
+                check(h, &xs, [&s, &t], got, Gf192::mul_portable);
+                let h = [e256(&mut rng), e256(&mut rng)];
+                let xs: Vec<Gf256> = (0..r).map(|_| e256(&mut rng)).collect();
+                let (s, t): (Vec<Gf256>, Vec<Gf256>) =
+                    (0..=8).map(|_| (e256(&mut rng), e256(&mut rng))).unzip();
+                let got = Gf256::with_backend(Absorb(h, &xs, [&s, &t]));
+                check(h, &xs, [&s, &t], got, Gf256::mul_portable);
+            }
         }
     }
 

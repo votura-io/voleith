@@ -127,10 +127,14 @@ many constraints into one, derives it from the challenge `chall2` in `Statement:
 Products in GF(2¹²⁸) use PMULL on AArch64 and PCLMULQDQ on x86-64, with VPCLMULQDQ for four
 products at once where the processor has it. Other processors get a portable carry-less
 multiplication built from integer products. Products in GF(2¹⁹²) and GF(2²⁵⁶) use the same
-instructions on 64-bit limbs by Karatsuba (six and nine carry-less products of 64 bits), on the
-backend that a proof chooses once, with the passes over the constraints compiled with the
-instructions as for GF(2¹²⁸), one product at a time: the batched kernels of four products, of
-`ZKHash` and of `VOLEHash` are those of GF(2¹²⁸) only. AES uses `AESE` and `AESMC`
+instructions on 64-bit limbs held in vector registers, on the backend that a proof chooses once,
+with the passes over the constraints compiled with the instructions as for GF(2¹²⁸): the
+schoolbook's carry-less products of 64 bits with PMULL (9 and 16), Karatsuba's with PCLMULQDQ (6
+and 9), whose throughput is lower, then the reduction by carry-less products of the high limbs with
+the modulus's low terms. Four products at once and the absorption of `ZKHash`, each sum reduced
+once, have kernels of their own there, and FAEST's `VOLEHash` runs four of its five chains through
+the kernel of four. The portable products of these fields stay Karatsuba's over the limbs, reduced
+by shifts. AES uses `AESE` and `AESMC`
 on AArch64 and AES-NI on x86-64, with VAES for the expansion of the leaves at λ = 128, and the
 `aes` crate elsewhere.
 
@@ -142,7 +146,12 @@ operation, a batch of `ZKHash`, a row of `VOLEHash`, and `LeafHash` of all the l
 instance. A statement's `constraints` is a function of its own, compiled without the
 instructions, so each of its products is a direct call, unless it is marked `#[inline(always)]`:
 it is then compiled into the pass, with its products inline. Building with the instructions
-enabled, for instance with `-C target-cpu=native`, lets them inline everywhere.
+enabled, for instance with `-C target-cpu=native`, lets them inline everywhere. Where they are
+detected at run time, a product outside these functions checks for them and calls them, and the
+portable product is a call everywhere but in the passes over the constraints: inlined at every
+product, it multiplied the code that the compiler optimizes, and CI's build of the tests took 1,044
+s on four cores of an AMD EPYC, against 349 s with the call, built at the same time on other cores,
+while proofs with the portable products took 0.99 to 1.01 times as long with it.
 
 At λ = 128, `VOLEHash` absorbs eight blocks of a row at a time in both of its hashes, the GF(2¹²⁸)
 one over the blocks and the GF(2⁶⁴) one over their words, with the powers of the keys made once per

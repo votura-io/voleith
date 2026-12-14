@@ -580,6 +580,38 @@ trait Clmul {
     fn clmul_halves(a: Self::V, b: Self::V) -> Self::V;
 }
 
+/// The carry-less products of one 64-bit half of each operand and the moves of a half within a
+/// register, from which the products of $`\mathrm{GF}(2^{192})`$ and $`\mathrm{GF}(2^{256})`$ are
+/// made in vector registers (`field::large::mul192_v`): PMULL and PCLMULQDQ. The portable product
+/// keeps its kernels over the limbs, which take fewer 64-bit products.
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_arch = "x86_64", target_feature = "sse2")
+))]
+trait WideClmul: Clmul {
+    /// Karatsuba's products rather than the schoolbook's: 6 rather than 9 at 192 bits and 9 rather
+    /// than 16 at 256, for more additions and moves. PCLMULQDQ takes them, which an AMD EPYC (Zen 3)
+    /// runs one per two cycles, and PMULL the schoolbook's, which an Apple M4 runs faster: in a
+    /// loop of four independent products at a time, 6.8 against 8.5 ns a product at 192 bits and
+    /// 10.0 against 13.2 at 256 on the EPYC, 2.1 against 1.8 and 2.9 against 2.4 on the M4
+    /// (2026-12-14).
+    const KARATSUBA: bool;
+    /// `x` in both halves.
+    fn splat(x: u64) -> Self::V;
+    /// The carry-less product of the low halves of `a` and `b`.
+    fn ll(a: Self::V, b: Self::V) -> Self::V;
+    /// Of the high halves.
+    fn hh(a: Self::V, b: Self::V) -> Self::V;
+    /// Of the high half of `a` and the low half of `b`.
+    fn hl(a: Self::V, b: Self::V) -> Self::V;
+    /// Of the low half of `a` and the high half of `b`.
+    fn lh(a: Self::V, b: Self::V) -> Self::V;
+    /// The low half of `v` moved up, zero below: $`v \cdot x^{64}`$ modulo $`x^{128}`$.
+    fn up(v: Self::V) -> Self::V;
+    /// The high half of `v` moved down, zero above: $`v`$ divided by $`x^{64}`$.
+    fn down(v: Self::V) -> Self::V;
+}
+
 /// The portable carry-less multiplication ([`portable`]).
 struct Portable;
 
@@ -829,7 +861,19 @@ fn mul(a: u128, b: u128) -> u128 {
     if let Some(t) = x86::token() {
         return x86::mul(t, a, b);
     }
-    mul_k::<Portable>(a, b)
+    portable_fallback(|| mul_k::<Portable>(a, b))
+}
+
+/// `f`, the portable product that a product falls back to without the instructions, out of line.
+/// Inlined, it made every product in the code a copy of it, beside the call of the instructions
+/// where they are detected at run time: on four cores of an AMD EPYC, CI's build of the tests took
+/// 1,044 s against 349 s out of line, and without default features, where it is the only product,
+/// 979 s against 249 s. Out of line, proofs with the portable products took 0.99 to 1.01
+/// times as long (x86-64, `--cfg voleith_portable`, three rounds alternated). The passes over the
+/// constraints inline the portable products of their backend as before.
+#[inline(never)]
+pub(crate) fn portable_fallback<T>(f: impl FnOnce() -> T) -> T {
+    f()
 }
 
 /// Whether the target has the instructions of the products, so that a product inlines where it
@@ -867,7 +911,7 @@ pub fn mul4_batched(a: &[Gf128; 4], b: &[Gf128; 4]) -> [Gf128; 4] {
         Backend::Pclmul(t) => x86::mul4(t, &a, &b),
         #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
         Backend::Vpclmul(t, w) => x86::mul4_wide(t, w, &a, &b),
-        Backend::Portable => mul4_k::<Portable>(&a, &b),
+        Backend::Portable => portable_fallback(|| mul4_k::<Portable>(&a, &b)),
     };
     p.map(Gf128)
 }
@@ -944,9 +988,10 @@ fn absorb_plain<F: Field, P: Products<F>>(p: P, h: F, xs: &[F], pw: &[F]) -> F {
 /// The products of the larger fields with the backends of `Gf128`: the same tokens, the products
 /// of the kernels of `field::large` on the backend's instructions, and the passes of `prove` and
 /// `verify` compiled with them (`run_kernel`), so that the products inline there as those of
-/// $`\mathrm{GF}(2^{128})`$ do. One product at a time: no batched kernel of four.
+/// $`\mathrm{GF}(2^{128})`$ do. Four products in one call of a kernel that makes them in step
+/// (`field::large::mul4_v`), where the portable products make them one after another.
 macro_rules! large_products {
-    ($field:ident, $portable:expr $(, $backend:ident => $mul:expr)* $(,)?) => {
+    ($field:ident, $portable:expr $(, $backend:ident => $mul:expr, $mul4:expr, $absorb:expr)* $(,)?) => {
         impl Products<$field> for PortableProducts {
             #[inline(always)]
             fn run_kernel<E: Eval, K: Kernel<E::L>>(self, k: K, e: &mut E) -> K::Output {
@@ -977,7 +1022,7 @@ macro_rules! large_products {
                 }
                 #[inline(always)]
                 fn mul4(self, a: &[$field; 4], b: &[$field; 4]) -> [$field; 4] {
-                    core::array::from_fn(|i| self.mul(a[i], b[i]))
+                    $mul4(self, &a.map(|x| x.0), &b.map(|x| x.0)).map($field)
                 }
                 #[inline(always)]
                 fn zk_absorb(
@@ -986,7 +1031,7 @@ macro_rules! large_products {
                     xs: &[$field],
                     pows: [&[$field]; 2],
                 ) -> [$field; 2] {
-                    zk_absorb_plain(self, h, xs, pows)
+                    $absorb(self, h, xs, pows)
                 }
             }
         )*
@@ -998,26 +1043,38 @@ large_products!(
     Gf192,
     |a: Gf192, b: Gf192| a.mul_portable(b),
     PmullProducts => |p: PmullProducts, a: Gf192, b: Gf192| Gf192(arm::mul192(p.0, &a.0, &b.0)),
+        |p: PmullProducts, a, b| arm::mul4_192(p.0, a, b),
+        |p: PmullProducts, h, xs, pows| arm::zk_absorb192(p.0, h, xs, pows),
 );
 #[cfg(target_arch = "aarch64")]
 large_products!(
     Gf256,
     |a: Gf256, b: Gf256| a.mul_portable(b),
     PmullProducts => |p: PmullProducts, a: Gf256, b: Gf256| Gf256(arm::mul256(p.0, &a.0, &b.0)),
+        |p: PmullProducts, a, b| arm::mul4_256(p.0, a, b),
+        |p: PmullProducts, h, xs, pows| arm::zk_absorb256(p.0, h, xs, pows),
 );
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 large_products!(
     Gf192,
     |a: Gf192, b: Gf192| a.mul_portable(b),
     PclmulProducts => |p: PclmulProducts, a: Gf192, b: Gf192| Gf192(x86::mul192(p.0, &a.0, &b.0)),
+        |p: PclmulProducts, a, b| x86::mul4_192(p.0, a, b),
+        |p: PclmulProducts, h, xs, pows| x86::zk_absorb192(p.0, h, xs, pows),
     VpclmulProducts => |p: VpclmulProducts, a: Gf192, b: Gf192| Gf192(x86::mul192(p.0, &a.0, &b.0)),
+        |p: VpclmulProducts, a, b| x86::mul4_192(p.0, a, b),
+        |p: VpclmulProducts, h, xs, pows| x86::zk_absorb192(p.0, h, xs, pows),
 );
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 large_products!(
     Gf256,
     |a: Gf256, b: Gf256| a.mul_portable(b),
     PclmulProducts => |p: PclmulProducts, a: Gf256, b: Gf256| Gf256(x86::mul256(p.0, &a.0, &b.0)),
+        |p: PclmulProducts, a, b| x86::mul4_256(p.0, a, b),
+        |p: PclmulProducts, h, xs, pows| x86::zk_absorb256(p.0, h, xs, pows),
     VpclmulProducts => |p: VpclmulProducts, a: Gf256, b: Gf256| Gf256(x86::mul256(p.0, &a.0, &b.0)),
+        |p: VpclmulProducts, a, b| x86::mul4_256(p.0, a, b),
+        |p: VpclmulProducts, h, xs, pows| x86::zk_absorb256(p.0, h, xs, pows),
 );
 #[cfg(not(any(
     target_arch = "aarch64",
@@ -1303,11 +1360,11 @@ pub(crate) fn leaf_hashes(u: &[u128; 3], x0s: &[[u8; 16]], coms: &mut [[u8; 48]]
 #[allow(unsafe_code)]
 mod arm {
     use core::arch::aarch64::{
-        uint64x2_t, vdupq_n_u64, veorq_u64, vextq_u64, vgetq_lane_u64, vmull_p64,
-        vreinterpretq_u64_p128,
+        uint64x2_t, vdupq_n_u64, veorq_u64, vextq_u64, vgetq_lane_u64, vmull_high_p64, vmull_p64,
+        vreinterpretq_p64_u64, vreinterpretq_u64_p128,
     };
 
-    use super::Clmul;
+    use super::{Clmul, WideClmul};
 
     /// The proof that the processor has PMULL, which only [`token`] makes.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1395,6 +1452,56 @@ mod arm {
         }
     }
 
+    impl WideClmul for Pmull {
+        const KARATSUBA: bool = false;
+        #[inline(always)]
+        fn splat(x: u64) -> uint64x2_t {
+            // SAFETY: NEON is part of every AArch64 target.
+            unsafe { vdupq_n_u64(x) }
+        }
+        #[inline(always)]
+        fn ll(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+            // SAFETY: as `Pmull::clmul`.
+            unsafe {
+                vreinterpretq_u64_p128(vmull_p64(vgetq_lane_u64::<0>(a), vgetq_lane_u64::<0>(b)))
+            }
+        }
+        #[inline(always)]
+        fn hh(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+            // SAFETY: as `Pmull::clmul`.
+            unsafe {
+                vreinterpretq_u64_p128(vmull_high_p64(
+                    vreinterpretq_p64_u64(a),
+                    vreinterpretq_p64_u64(b),
+                ))
+            }
+        }
+        #[inline(always)]
+        fn hl(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+            // SAFETY: as `Pmull::clmul`.
+            unsafe {
+                vreinterpretq_u64_p128(vmull_p64(vgetq_lane_u64::<1>(a), vgetq_lane_u64::<0>(b)))
+            }
+        }
+        #[inline(always)]
+        fn lh(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+            // SAFETY: as `Pmull::clmul`.
+            unsafe {
+                vreinterpretq_u64_p128(vmull_p64(vgetq_lane_u64::<0>(a), vgetq_lane_u64::<1>(b)))
+            }
+        }
+        #[inline(always)]
+        fn up(v: uint64x2_t) -> uint64x2_t {
+            // SAFETY: NEON is part of every AArch64 target.
+            unsafe { vextq_u64::<1>(vdupq_n_u64(0), v) }
+        }
+        #[inline(always)]
+        fn down(v: uint64x2_t) -> uint64x2_t {
+            // SAFETY: NEON is part of every AArch64 target.
+            unsafe { vextq_u64::<1>(v, vdupq_n_u64(0)) }
+        }
+    }
+
     // The entry points: each a safe function that takes the token, and the function compiled
     // with `aes` that it calls.
     macro_rules! entry {
@@ -1417,13 +1524,37 @@ mod arm {
         mul192,
         mul192_tf,
         (a: &[u64; 3], b: &[u64; 3]) -> [u64; 3],
-        super::large::mul192_k::<Pmull>(a, b)
+        super::large::mul192_v::<Pmull>(a, b)
     );
     entry!(
         mul256,
         mul256_tf,
         (a: &[u64; 4], b: &[u64; 4]) -> [u64; 4],
-        super::large::mul256_k::<Pmull>(a, b)
+        super::large::mul256_v::<Pmull>(a, b)
+    );
+    entry!(
+        mul4_192,
+        mul4_192_tf,
+        (a: &[[u64; 3]; 4], b: &[[u64; 3]; 4]) -> [[u64; 3]; 4],
+        super::large::mul4_v(a, b, super::large::mul192_v::<Pmull>)
+    );
+    entry!(
+        mul4_256,
+        mul4_256_tf,
+        (a: &[[u64; 4]; 4], b: &[[u64; 4]; 4]) -> [[u64; 4]; 4],
+        super::large::mul4_v(a, b, super::large::mul256_v::<Pmull>)
+    );
+    entry!(
+        zk_absorb192,
+        zk_absorb192_tf,
+        (h: [super::Gf192; 2], xs: &[super::Gf192], pows: [&[super::Gf192]; 2]) -> [super::Gf192; 2],
+        super::large::zk_absorb192_v::<Pmull>(h, xs, pows)
+    );
+    entry!(
+        zk_absorb256,
+        zk_absorb256_tf,
+        (h: [super::Gf256; 2], xs: &[super::Gf256], pows: [&[super::Gf256]; 2]) -> [super::Gf256; 2],
+        super::large::zk_absorb256_v::<Pmull>(h, xs, pows)
     );
     entry!(
         leaf_hash192,
@@ -1522,14 +1653,14 @@ mod arm {
 #[allow(unsafe_code)]
 mod x86 {
     use core::arch::x86_64::{
-        __m128i, __m256i, _mm_clmulepi64_si128, _mm_cvtsi64_si128, _mm_set_epi64x,
+        __m128i, __m256i, _mm_clmulepi64_si128, _mm_cvtsi64_si128, _mm_set_epi64x, _mm_set1_epi64x,
         _mm_setzero_si128, _mm_slli_si128, _mm_srli_si128, _mm_xor_si128, _mm256_castsi256_si128,
         _mm256_clmulepi64_epi128, _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_set1_epi64x,
         _mm256_setzero_si256, _mm256_slli_si256, _mm256_srli_si256, _mm256_storeu_si256,
         _mm256_xor_si256,
     };
 
-    use super::Clmul;
+    use super::{Clmul, WideClmul};
 
     /// The proof that the processor has PCLMULQDQ, which only [`token`] makes.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1635,6 +1766,45 @@ mod x86 {
         }
     }
 
+    impl WideClmul for Pclmul {
+        const KARATSUBA: bool = true;
+        #[inline(always)]
+        fn splat(x: u64) -> __m128i {
+            // SAFETY: SSE2 is part of every x86-64 target.
+            unsafe { _mm_set1_epi64x(x as i64) }
+        }
+        #[inline(always)]
+        fn ll(a: __m128i, b: __m128i) -> __m128i {
+            // SAFETY: as `Pclmul::clmul`.
+            unsafe { _mm_clmulepi64_si128::<0x00>(a, b) }
+        }
+        #[inline(always)]
+        fn hh(a: __m128i, b: __m128i) -> __m128i {
+            // SAFETY: as `Pclmul::clmul`.
+            unsafe { _mm_clmulepi64_si128::<0x11>(a, b) }
+        }
+        #[inline(always)]
+        fn hl(a: __m128i, b: __m128i) -> __m128i {
+            // SAFETY: as `Pclmul::clmul`.
+            unsafe { _mm_clmulepi64_si128::<0x01>(a, b) }
+        }
+        #[inline(always)]
+        fn lh(a: __m128i, b: __m128i) -> __m128i {
+            // SAFETY: as `Pclmul::clmul`.
+            unsafe { _mm_clmulepi64_si128::<0x10>(a, b) }
+        }
+        #[inline(always)]
+        fn up(v: __m128i) -> __m128i {
+            // SAFETY: SSE2 is part of every x86-64 target.
+            unsafe { _mm_slli_si128::<8>(v) }
+        }
+        #[inline(always)]
+        fn down(v: __m128i) -> __m128i {
+            // SAFETY: SSE2 is part of every x86-64 target.
+            unsafe { _mm_srli_si128::<8>(v) }
+        }
+    }
+
     // The entry points: each a safe function that takes the token, and the function compiled
     // with `pclmulqdq` that it calls.
     macro_rules! entry {
@@ -1657,13 +1827,37 @@ mod x86 {
         mul192,
         mul192_tf,
         (a: &[u64; 3], b: &[u64; 3]) -> [u64; 3],
-        super::large::mul192_k::<Pclmul>(a, b)
+        super::large::mul192_v::<Pclmul>(a, b)
     );
     entry!(
         mul256,
         mul256_tf,
         (a: &[u64; 4], b: &[u64; 4]) -> [u64; 4],
-        super::large::mul256_k::<Pclmul>(a, b)
+        super::large::mul256_v::<Pclmul>(a, b)
+    );
+    entry!(
+        mul4_192,
+        mul4_192_tf,
+        (a: &[[u64; 3]; 4], b: &[[u64; 3]; 4]) -> [[u64; 3]; 4],
+        super::large::mul4_v(a, b, super::large::mul192_v::<Pclmul>)
+    );
+    entry!(
+        mul4_256,
+        mul4_256_tf,
+        (a: &[[u64; 4]; 4], b: &[[u64; 4]; 4]) -> [[u64; 4]; 4],
+        super::large::mul4_v(a, b, super::large::mul256_v::<Pclmul>)
+    );
+    entry!(
+        zk_absorb192,
+        zk_absorb192_tf,
+        (h: [super::Gf192; 2], xs: &[super::Gf192], pows: [&[super::Gf192]; 2]) -> [super::Gf192; 2],
+        super::large::zk_absorb192_v::<Pclmul>(h, xs, pows)
+    );
+    entry!(
+        zk_absorb256,
+        zk_absorb256_tf,
+        (h: [super::Gf256; 2], xs: &[super::Gf256], pows: [&[super::Gf256]; 2]) -> [super::Gf256; 2],
+        super::large::zk_absorb256_v::<Pclmul>(h, xs, pows)
     );
     entry!(
         leaf_hash192,

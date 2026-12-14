@@ -85,11 +85,12 @@ voleith 0.3.1, the statements of the tables above with the UOV parameters of the
 
 The vector commitments have 1.8 and 2.7 times the leaves of λ = 128 under the small profile and 1.7
 and 2.3 times under the fast one, each leaf's PRG gives 1.5 and 2 times the blocks of AES, of 12
-and 14 rounds, and a product in GF(2¹⁹²) or GF(2²⁵⁶) takes 6 or 9 carry-less products of 64 bits,
-against 3 by Karatsuba in GF(2¹²⁸). Those products run one at a time on the backend that the proof
-chooses, in passes compiled with its instructions as those of GF(2¹²⁸), but without its batched
-kernels of four products, of `ZKHash`'s absorption and of `VOLEHash`: the larger fields' `VOLEHash`
-takes one product at a time, each detecting the instructions. The EPYC takes 2.1 to 2.8 times the
+and 14 rounds, and a product in GF(2¹⁹²) or GF(2²⁵⁶) takes 13 or 21 carry-less products of 64 bits
+with PMULL and 10 or 14 with PCLMULQDQ, the reduction's among them, against 6 in GF(2¹²⁸). The
+products run in vector registers on the backend that the proof chooses, in passes compiled with
+its instructions as those of GF(2¹²⁸), with kernels of their own for four products at once and for
+`ZKHash`'s absorption, but the larger fields' `VOLEHash` over the rows of a proof takes one product
+at a time, each detecting the instructions. The EPYC takes 2.1 to 2.8 times the
 M4's time at 192 and 256, against 1.8 to 2.3 times at 128.
 
 ### Memory and the allocator
