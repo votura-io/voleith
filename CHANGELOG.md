@@ -3,10 +3,18 @@
 All notable changes to this crate are listed here. The crate follows [semantic
 versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
-## [Unreleased]
+## [0.4.1] - 2026-12-15
 
-Milestone 0.4.1, in progress: FAEST v3's profiles for voleith's own proofs, `VOLEHash`, FAEST's
-lifted tags by the method of the four Russians, and a longer timing screen of the transposition.
+FAEST v3's VOLE parameters as profiles of voleith's own proofs, faster `VOLEHash` (batches in vector
+registers at λ = 192 and 256, sixteen blocks a batch with VPCLMULQDQ), and FAEST's lifted tags by
+the method of the four Russians, added to the API of 0.4.0 without a change. The proofs under the
+profiles of 0.4.0 and the signatures of FAEST and FAEST-EM are those of 0.4.0 byte for byte
+(`tests/pinned_proofs.rs`, the known answers of every signature of both). Proofs at λ = 192 and 256
+take 0.89 to 1.00 times the time of 0.4.0 on an Apple M4 and 0.96 to 1.00 on an AMD EPYC, their
+verifications 0.87 to 0.99 and 0.95 to 1.00, and the signatures of FAEST and FAEST-EM 0.95 to 1.01
+and 0.98 to 1.00. A longer timing screen of the transposition found flags on AMD EPYC 7763 runners
+that follow the screen's fixed input of constant bytes, not a fixed input of random ones
+(`docs/side-channels.md`).
 
 ### Added
 
@@ -25,7 +33,10 @@ lifted tags by the method of the four Russians, and a longer timing screen of th
   (`examples/timing_screen.rs`). With a million measurements a test on GitHub's runners
   (`screen.yml`), the screen of the transpositions passed the one of 128 rows in 10 of 10 runs,
   and the clean test of the one of 192 rows failed, flag and repeat in a new process, in 4 of 7
-  runs on an AMD EPYC 7763 and 1 of 6 on a 9V74, its control in none (`docs/side-channels.md`).
+  runs on an AMD EPYC 7763 and 1 of 6 on a 9V74, its control in none. In 20 more runs that timed
+  both fixed inputs, the bytes `0x6d` failed in 5 of 5 runs on a 7763 and in the one on an Intel
+  Xeon Platinum 8370C, the random bytes in none of the 20, so the flags follow the constant bytes
+  of the fixed input (`docs/side-channels.md`).
 
 ### Changed
 

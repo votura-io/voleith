@@ -287,10 +287,24 @@ runs on an AMD EPYC 7763 (first tests 4.28 to 26.63, repeats 3.58 to 7.21) and i
 flagged twice on the 7763 and passed both repeats. In each failure the means of the classes lay
 within 5 ticks of each other, of about 5,300 a call on the 7763, inside their intervals, and the
 statistic came from the fastest 29.3 % to 98.9 % of the measurements. So on the 7763 the repeat
-in a new process does not clear this flag. Whether it follows the fixed input's constant bytes,
-which the 19 passes of a random array on the Zen 3 above do not settle, the same screen with a
-fixed random array on a 7763 would tell. The evidence for the transposition remains Memcheck and
-the assembly checker.
+in a new process does not clear this flag.
+
+To tell whether it follows the fixed input's constant bytes, the screen has a target that only a
+filter selects (`transposition of 192`), the same transposition on a fixed input of random bytes,
+and 20 more runs on 2026-12-15 timed both inputs in each run. On the bytes `0x6d` the clean test
+failed in all 5 runs on a 7763 (first tests 6.52 to 10.52, repeats 5.21 to 7.38) and in the one run
+on an Intel Xeon Platinum 8370C (53.18 and 36.64, the fixed class 12.35 and 6.31 ticks slower a
+call, of 5,762 to 5,880, both intervals above zero), and passed on the 9V74 (3 runs, two after a
+repeat), the 9V45 (6) and the Xeon 6975P-C and 6973P-C (5). On the random bytes it failed in none of
+the 20, two first tests on the 7763 passing their repeat, and the controls of both passed in every
+run. So the flags follow the constant bytes of the fixed input, not the comparison of one fixed
+input with random ones as such: random bytes, as fixed from one call to the next as the bytes
+`0x6d`, showed no difference, and a proof transposes pseudorandom rows. Why the time of a
+transposition of constant bytes differs on these processors is not known. Its code has no branch or
+address that depends on the rows (Memcheck, the assembly checker). That the time follows the values
+computed on, through the processor's power and clock for example, as Hertzbleed showed on Intel and
+AMD processors (Wang et al., USENIX Security 2022), is a hypothesis that these runs do not test.
+CI's screen keeps the fixed input `0x6d`, where such an effect shows.
 
 ### Flags that move with the placement of the code, on AMD processors
 
