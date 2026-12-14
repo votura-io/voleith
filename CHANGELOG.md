@@ -13,9 +13,12 @@ Milestone 0.4.1, in progress: FAEST v3's profiles for voleith's own proofs, and 
   (Table 3.2 of its specification), whose vector commitment keys the leaves of every instance with
   one key of `LeafHash`, the first of `H0(iv)`, where version 2 gives each instance a key of its
   own. Their parameters differ from version 2's at 128f (17 instances, `T_open = 108`), 256s
-  (`T_open = 225`) and 256f (33 instances, `T_open = 229`). The profiles of FAEST v2 and their
-  proofs do not change (`tests/pinned_proofs.rs`), and those of v3 are pinned beside them. The
-  tests, the peak heap, the stack depth and the constant-time check under Memcheck cover them.
+  (`T_open = 225`) and 256f (33 instances, `T_open = 229`), where their proofs are 5.5 to 6.1 %
+  larger, 640 bytes smaller and 1.7 to 2.6 % larger, and at 128f and 256f they take 0.85 to 0.98
+  and 0.92 to 0.99 times the time of version 2's on an Apple M4 and an AMD EPYC, from fewer leaves
+  (`docs/performance.md`). The profiles of FAEST v2 and their proofs do not change
+  (`tests/pinned_proofs.rs`), and those of v3 are pinned beside them. The tests, the peak heap,
+  the stack depth and the constant-time check under Memcheck cover them.
 
 ### Changed
 
@@ -23,13 +26,15 @@ Milestone 0.4.1, in progress: FAEST v3's profiles for voleith's own proofs, and 
   in vector registers with PMULL and PCLMULQDQ, each sum of products reduced once per batch, as at
   λ = 128, where it took one product at a time, each a call that detected the instructions. The
   λ + 1 rows of 1,098 or 4,674 bytes take 0.08 to 0.15 times the time on an Apple M4 and 0.41 to
-  0.47 times on an AMD EPYC (three rounds alternated). The portable products keep one block at a
-  time.
+  0.47 times on an AMD EPYC (three rounds alternated). Proofs at 192 and 256 take 0.89 to 1.00
+  times the time of 0.4.0 on the M4 and 0.96 to 1.00 on the EPYC, and verifications 0.87 to 0.99
+  and 0.95 to 1.00 (6 rounds alternated). The portable products keep one block at a time.
 - `VOLEHash` over GF(2^128) with VPCLMULQDQ takes sixteen blocks a batch rather than eight, and a
   block's product by its power of the key in Karatsuba's three carry-less products of 64 bits
   rather than the schoolbook's four: 129 rows of 1,098 and 4,674 bytes take 0.90 and 0.79 times
   the time on an AMD EPYC, where either change alone gave 0.91 to 1.02 (three rounds, four builds
-  alternated).
+  alternated). Proofs and verifications at 128 take 0.99 to 1.01 times the time of 0.4.0 on both
+  machines (12 rounds alternated).
 
 ## [0.4.0] - 2026-12-14
 

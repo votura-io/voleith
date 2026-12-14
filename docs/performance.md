@@ -1,8 +1,9 @@
 # Performance
 
 All numbers are for voleith 0.3.0 at λ = 128, with one thread but in the section on threads, but
-those of 0.3.1 against 0.3.0, which are for 0.3.1, and those of the levels λ = 192 and 256 and of
-FAEST v3's and FAEST-EM v3's signatures, which are for 0.4.0.
+those of 0.3.1 against 0.3.0, which are for 0.3.1, those of FAEST v3's and FAEST-EM v3's
+signatures, which are for 0.4.0, and those of the levels λ = 192 and 256 and of FAEST v3's
+profiles, which are for 0.4.1.
 Times are given as small / fast, for `Profile::<L>::SMALL` and
 `Profile::<L>::FAST`.
 
@@ -58,12 +59,13 @@ EPYC.
 
 ## The levels λ = 192 and 256
 
-voleith 0.4.0, the statements of the tables above with the UOV parameters of the level (uov-III at
-192, uov-V at 256), one thread, the median of 6 runs alternated with those of 0.3.3, 2026-12-14.
-Against 0.3.3 a proof takes 0.73 to 0.97 times the time at 192 and 0.57 to 0.93 at 256 on the M4,
-0.75 to 0.96 and 0.61 to 0.97 on the EPYC, and a verification 0.93 to 0.98 and 0.83 to 0.96 on the
-M4, 0.92 to 0.99 and 0.87 to 0.99 on the EPYC, from the products of these fields in vector
-registers. The sizes of the proofs:
+voleith 0.4.1, the statements of the tables above with the UOV parameters of the level (uov-III at
+192, uov-V at 256), one thread, the median of 6 runs alternated with those of 0.4.0, 2026-12-14.
+Against 0.4.0 a proof takes 0.89 to 1.00 times the time at 192 and 0.90 to 0.99 at 256 on the M4,
+0.96 to 0.99 and 0.97 to 1.00 on the EPYC, and a verification 0.87 to 0.99 and 0.89 to 0.99 on
+the M4, 0.95 to 0.99 and 0.96 to 1.00 on the EPYC, from `VOLEHash` over the rows in vector
+registers. With 0.4.0, against 0.3.3, a proof took 0.57 to 0.97 times the time and a verification
+0.83 to 0.99, from the products of these fields in vector registers. The sizes of the proofs:
 
 | statement | 192 | 256 |
 |---|---|---|
@@ -71,21 +73,22 @@ registers. The sizes of the proofs:
 | SHAKE256 preimage, degree 16 | 24,700 / 35,108 B | 39,792 / 54,324 B |
 | UOV signature on a secret message, degree 16 | 27,916 / 39,932 B | 45,666 / 62,868 B |
 
-**Apple M4**, the desktop in use (load average 2 to 2.5), rustc 1.100.1:
+**Apple M4**, the desktop in use (load average 2.1 to 2.5), rustc 1.100.1:
 
 | statement | 192: prove | 192: verify | 256: prove | 256: verify |
 |---|---|---|---|---|
-| SHAKE256 preimage, degree 2 | 24.0 / 4.78 ms | 22.7 / 4.03 ms | 40.3 / 7.10 ms | 39.5 / 6.16 ms |
-| SHAKE256 preimage, degree 16 | 14.4 / 4.70 ms | 9.14 / 1.55 ms | 22.3 / 6.90 ms | 18.1 / 2.65 ms |
-| UOV signature on a secret message, degree 16 | 19.2 / 8.88 ms | 12.4 / 3.98 ms | 32.4 / 15.5 ms | 24.8 / 8.05 ms |
+| SHAKE256 preimage, degree 2 | 23.7 / 4.24 ms | 22.2 / 3.50 ms | 39.4 / 6.38 ms | 38.6 / 5.47 ms |
+| SHAKE256 preimage, degree 16 | 14.2 / 4.61 ms | 9.03 / 1.43 ms | 22.0 / 6.71 ms | 17.8 / 2.45 ms |
+| UOV signature on a secret message, degree 16 | 18.9 / 8.70 ms | 12.2 / 3.83 ms | 32.1 / 15.4 ms | 24.5 / 7.80 ms |
 
-**AMD EPYC**, one idle core of the shared machine (load average 118 on the others), rustc 1.100.0:
+**AMD EPYC**, the idlest core of the shared machine at each round (load average 115 to 117 on the
+others), rustc 1.100.0:
 
 | statement | 192: prove | 192: verify | 256: prove | 256: verify |
 |---|---|---|---|---|
-| SHAKE256 preimage, degree 2 | 54.7 / 11.1 ms | 51.7 / 9.50 ms | 94.0 / 18.2 ms | 90.6 / 14.7 ms |
-| SHAKE256 preimage, degree 16 | 34.4 / 13.9 ms | 20.3 / 3.67 ms | 55.2 / 20.6 ms | 40.9 / 6.23 ms |
-| UOV signature on a secret message, degree 16 | 45.4 / 23.4 ms | 28.0 / 9.41 ms | 82.1 / 44.2 ms | 58.4 / 20.4 ms |
+| SHAKE256 preimage, degree 2 | 54.2 / 10.6 ms | 51.2 / 8.99 ms | 93.8 / 17.7 ms | 90.4 / 14.1 ms |
+| SHAKE256 preimage, degree 16 | 34.0 / 13.8 ms | 20.0 / 3.52 ms | 54.9 / 20.5 ms | 40.6 / 6.08 ms |
+| UOV signature on a secret message, degree 16 | 45.1 / 23.1 ms | 27.6 / 9.23 ms | 81.8 / 43.9 ms | 58.1 / 20.0 ms |
 
 The vector commitments have 1.8 and 2.7 times the leaves of λ = 128 under the small profile and 1.7
 and 2.3 times under the fast one, each leaf's PRG gives 1.5 and 2 times the blocks of AES, of 12
@@ -94,8 +97,20 @@ with PMULL and 10 or 14 with PCLMULQDQ, the reduction's among them, against 6 in
 products run in vector registers on the backend that the proof chooses, in passes compiled with
 its instructions as those of GF(2¹²⁸), with kernels of their own for four products at once, for
 `ZKHash`'s absorption and, since 0.4.1, for `VOLEHash` over the rows of a proof, which took one
-product at a time, each detecting the instructions. The EPYC takes 2.2 to 3.0 times the
+product at a time, each detecting the instructions. The EPYC takes 2.2 to 3.1 times the
 M4's time at 192 and 256, against 1.8 to 2.4 times at 128 in the same runs.
+
+### FAEST v3's profiles
+
+`Profile::SMALL_V3` and `Profile::FAST_V3` (voleith 0.4.1), the same statements, three runs of one
+build under the profiles of FAEST v2 and v3 on each machine, 2026-12-14. Their proofs have the
+sizes of FAEST v2's but at 128f, 5.5 to 6.1 % larger (17 instances against 16), at 256s, 640 bytes
+smaller (`T_open = 225` against 245), and at 256f, 1.7 to 2.6 % larger (33 instances against 32).
+They take 0.85 to 0.98 times the time of FAEST v2's at 128f and 0.92 to 0.99 at 256f, on both
+machines, from fewer leaves (2,304 against 3,072, and 6,400 against 7,168), and the same time
+elsewhere within the spread of the runs. At 192s, whose grinding wants 12 zero bits, how many
+counters a proof tries makes its time vary by several percent from one proof to the next, and one
+of its cases took 1.04 times the time under v3 on both machines.
 
 ### Memory and the allocator
 
