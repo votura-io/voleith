@@ -3,21 +3,35 @@
 All notable changes to this crate are listed here. The crate follows [semantic
 versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
-## [Unreleased]
+## [0.4.2] - 2026-12-16
+
+FAEST's and FAEST-EM's gate labels summed in registers, which takes away the two speeds of their
+verifications at 192f on an Apple M4, the table of the four Russians in a kept buffer rather than on
+the stack, so that signing is back at about the stack depth of 0.4.0, a section of
+`docs/side-channels.md` on power and frequency (Hertzbleed), and quadric-uov 0.2.6 in the lockfile,
+without a change of the API. The proofs and the signatures of FAEST and FAEST-EM are those of 0.4.1
+byte for byte (`tests/pinned_proofs.rs`, the known answers of every signature of both). FAEST's and
+FAEST-EM's signing and verification take 0.92 to 1.01 times the time of 0.4.1 on the M4 and 0.95
+to 1.01 on an AMD EPYC by the median of 6 rounds alternated: the least FAEST-192f's verification on
+the M4, whose processes all ran at the slower of its two speeds with 0.4.1, and the most
+FAEST-128s's signing on the EPYC (1.02 by the least). voleith's own proofs, whose code is that of
+0.4.1, take 0.99 to 1.01 times its time on the EPYC and 0.96 to 1.02 on the M4.
 
 ### Changed
 
 - FAEST's and FAEST-EM's lifted tags keep the table of the four Russians, 8 KiB, in a kept buffer
   (`keep::Buf`: kept from one signature to the next with `std`, freed after each with `low-memory`,
   wiped with the feature `zeroize`) rather than on the stack, so that signing is back at about the
-  stack depth of 0.4.0: FAEST signatures use at most 11,896, 16,648 and 19,048 bytes at λ = 128, 192 and
-  256 on an Apple M4, where 0.4.1 used 17,000, 24,760 and 27,160, and 13,544, 15,316 and 19,168 on
-  an AMD EPYC (x86-64 Linux), where 0.4.1 used 17,136, 23,316 and 25,908. In exchange the peaks of
-  `tests/peak_heap.rs` rise by the table's 8,192 bytes in 23 of its 24 cases of FAEST and FAEST-EM,
-  whose pins follow, and with the feature `low-memory`, which frees its buffers as it goes, no peak
-  moves. Signing and verification take the time of 0.4.1: on an AMD EPYC, 14 rounds alternated,
-  FAEST-128s signing 7.25 against 7.23 ms by the median, the other cases within 2 %.
-  `docs/testing.md` gives the peak test's 204 cases, not 180.
+  stack depth of 0.4.0: with the gate labels below, FAEST signatures use at most 11,896, 16,632 and
+  19,032 bytes at λ = 128, 192 and 256 on an Apple M4, where 0.4.1 used 17,000, 24,760 and 27,160,
+  and 13,416, 15,220 and 19,168 on an AMD EPYC (x86-64 Linux), where 0.4.1 used 17,136, 23,316 and
+  25,908. In exchange the peaks of `tests/peak_heap.rs` rise by the table's 8,192 bytes in 23 of
+  its 24 cases of FAEST and FAEST-EM, whose pins follow, and with the feature `low-memory`, which
+  frees its buffers as it goes, no peak moves. The table's place costs no time: on an AMD EPYC, 14
+  rounds alternated, FAEST-128s signing took 7.25 against 7.23 ms by the median and the other cases
+  within 2 %, and on an Apple M4 five verifications built with every function aligned to 64 bytes
+  took 0.99 to 1.01 times the time by the least of 6 rounds. `docs/testing.md` gives the peak
+  test's 204 cases, not 180.
 - FAEST's and FAEST-EM's gate labels, the free-XOR labels of the bits of Δ′ that `H5` hashes in
   signing and verification, are summed in λ/64 words that the compiler keeps in registers, rather
   than in memory, where each of the hundred or so rows of a gate loaded the bytes that the row

@@ -185,6 +185,15 @@ signing with 192s (1.01). With every function of both builds aligned to 64 bytes
 verifications took 0.95 and 0.99 times (5 rounds): there the placement of the code costs more than
 the product saves, as for 0.3.3 below.
 
+In 0.4.1 the verifications of FAEST-192f and FAEST-EM-192f ran on the M4 at one of two speeds by the
+process, about 0.96 or 1.04 ms and 0.72 or 0.80: the same binary at the same clock, as a chain of
+multiplications timed beside each verification showed, following the addresses at which the code was
+loaded, and always the slower with ASLR disabled. The labels of the gates, each the sum of a hundred
+or so rows into bytes in memory that the row before had just stored, took 122 µs of a FAEST-EM-192f
+verification in the slower processes. 0.4.2 sums them in registers, 39 µs in every process, and its
+FAEST and FAEST-EM sign and verify in 0.92 to 1.01 times the time of 0.4.1 on the M4 and 0.95 to
+1.01 on the EPYC (6 rounds alternated, 2026-12-15).
+
 On the M4, `VOLEITH_TRACE=1` puts 37 % to 39 % of a signature of FAEST-192f and FAEST-256f in the
 passes over the constraints of degree 7 at seven points, about 45 % with 0.3.3, and 35 % to 39 %
 in the tree and its leaves (three rounds, 2026-12-14). With 0.3.2 the tree and its leaves took 63
