@@ -410,29 +410,40 @@ measurements a test unless stated:
   Hertzbleed. dudect draws the class of each measurement at random, each one call of about 2.3 µs
   here, so that a frequency that the processor sets from its power over milliseconds is the same
   for both classes: what differs comes within a call. On this EPYC the screen's own targets failed
-  the bytes `0x6d` in 5 of 6 runs and the random bytes held fixed in none of 6. With seven fixed
-  inputs, in targets added for these runs, 6 runs each (the sign of t, from the last two, positive
-  where the fixed class is slower):
+  the bytes `0x6d` in 5 of 6 runs and the random bytes held fixed in none of 6. In targets added
+  for these runs, one compiled body each, 6 runs each, every fixed input of identical rows failed
+  in some runs (`0x00`, `0x0f`, `0x55` and `0xff` in 6, `0x6d` and one random row repeated in 3)
+  and distinct random rows in none, the fixed class the faster for some bytes and the slower for
+  others.
 
-  | fixed input | runs failed | sign of t |
+  Nor do they come from the clock within a call. A copy of the screen with the right to count
+  (`CAP_PERFMON`) timed the core's cycles (side-channel-toolkit's `Clock::Cycles`, through
+  `perf_event_open`), and the same binary without it the counter's ticks, on the same core, in 4
+  rounds of the targets as the repository has them, where the new ones share one body:
+
+  | fixed input | runs failed, ticks | runs failed, cycles |
   |---|---|---|
-  | `0x00` in every byte | 6 of 6 | − |
-  | `0x0f` | 6 of 6 | − |
-  | `0x6d` | 3 of 6 | − |
-  | `0x55` | 6 of 6 | + |
-  | `0xff` | 6 of 6 | + |
-  | one random row of 32 bytes, repeated | 3 of 6 | + |
-  | random rows | 0 of 6 | |
+  | `0x6d` in every byte (the screen's) | 4 of 4 | 4 of 4 |
+  | `0x00` | 0 of 4 | 3 of 4 |
+  | `0xff` | 2 of 4 | 3 of 4 |
+  | `0x0f` | 1 of 4 | 2 of 4 |
+  | `0x55` | 0 of 4 | 0 of 4 |
+  | one random row of 32 bytes, repeated | 1 of 4 | 1 of 4 |
+  | random rows | 0 of 4 | 0 of 4 |
 
-  Every input of identical rows failed in some runs, distinct random rows in none. The direction
-  follows the bytes, and not their number of set bits alone: `0x0f` and `0x55` have four each. It
-  also differs between processors: on GitHub's Intel Xeon Platinum 8370C the bytes `0x6d` were the
-  slower class. Whether the core's cycles change or its clock does, only a count of the core's
-  cycles beside the counter's ticks can tell. side-channel-toolkit's `Clock::Cycles` reads that
-  count through `perf_event_open` and is the screen's clock wherever it opens, but the EPYC allows
-  it only with privileges that these runs did not use, and the screen on GitHub's runners has timed
-  with the counter in every run. A proof transposes pseudorandom rows, distinct but for a
-  negligible chance: the case of the random rows.
+  A call takes about 7,040 cycles, or 4,500 to 4,700 ticks, and the test detects a difference of
+  the means of 0.8 to 3.2 cycles against 19 to 29 ticks. The bytes `0x6d` fail as often in cycles
+  as in ticks, the fixed class the faster in all 16 of their tests (t −5.5 to −10.4 in ticks, −7.7
+  to −13.2 in cycles), with means within a cycle of each other: the core spends other cycles on
+  them, which a change of its clock alone would not do. These counts rule out the clock rate, not
+  every effect of power, since a limit that stalls the core rather than slowing its clock would
+  show in cycles too. What in the core makes the difference is not known, and the code has no
+  branch or address that depends on the rows. No control failed in cycles (28 tests), one in ticks.
+  Which inputs fail, and in which direction, moved with the build: in the runs with a body each,
+  `0xff` and `0x55` were the slower class, and here most inputs make the fixed class the faster
+  under both clocks, as the placement of the code moved flags before (above). On GitHub's Intel
+  Xeon Platinum 8370C the bytes `0x6d` were the slower class. A proof transposes pseudorandom rows,
+  distinct but for a negligible chance: the case of the random rows.
 
 Where an attacker who can time many signatures is in scope, sign with a fresh ρ (`sign`), not a
 fixed one. The workaround that the authors of Hertzbleed give, independent of the workload, is to

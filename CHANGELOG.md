@@ -15,10 +15,13 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
   predict, and `sign`, `em::sign` and `prove` draw a fresh ρ for every call, so that a repeated
   message does not repeat the work. On an AMD EPYC (Zen 3), 100,000 FAEST-128f signatures under one
   key against signatures under 256 others showed no difference in 3 runs, where the test detects
-  0.16 to 0.18 % of a signature. The flags of the transposition of 192 rows come with every fixed
-  input of identical rows (zeros, `0xff`, `0x55`, `0x0f`, `0x6d`, a random row repeated), faster or
-  slower by the bytes, never with distinct random rows, and within a call, not from the frequency
-  scaling of Hertzbleed, which acts over milliseconds. The docs of `sign_with_randomness` (FAEST and
+  0.16 to 0.18 % of a signature. The flags of the transposition of 192 rows come with fixed inputs
+  of identical rows (zeros, `0xff`, `0x55`, `0x0f`, `0x6d`, a random row repeated), never with
+  distinct random rows, within a call rather than from the frequency scaling of Hertzbleed, which
+  acts over milliseconds, and in the core's cycles: counted beside the counter's ticks, the bytes
+  `0x6d` failed in 4 of 4 runs under either clock, the fixed class the faster in every test, so the
+  core spends other cycles on them, which a change of its clock alone would not do. Which inputs
+  fail, and in which direction, moved with the build. The docs of `sign_with_randomness` (FAEST and
   FAEST-EM) and `docs/faest.md` say that deterministic signatures repeat the computation of a
   repeated message.
 
