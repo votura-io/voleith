@@ -27,15 +27,17 @@
 //! feature `constant-time`, unless `--no-dit`.
 //!
 //! A target of the kind `Named` runs only when a filter names it, so not in CI's screen, which
-//! gives no filter: the transposition of 192 rows on a fixed input of random bytes rather than
-//! `0x6d` in every byte, to tell whether the flags of that transposition on AMD EPYC 7763 runners
-//! follow the fixed input's constant bytes (docs/side-channels.md). The filter
-//! `transposition of 192` runs both.
+//! gives no filter: the transposition of 192 rows on other fixed inputs than `0x6d` in every byte
+//! (random bytes, the bytes `0x00`, `0xff`, `0x55` and `0x0f`, one random row repeated), to tell
+//! which inputs make that transposition flag on AMD EPYC processors (docs/side-channels.md), whose
+//! filter `transposition of 192` runs them all, and FAEST-128f signing under one secret key against
+//! signing under others, a whole signature a measurement (filter `FAEST-128f signing`).
 //!
 //! `--batch N` sets the calls of a measurement of the product in GF(2^128) of the build's backend,
 //! rather than the toolkit's choice ([`BATCH`]), to compare the two on one machine
-//! (`.github/workflows/screen.yml`). `--detail` adds a line to each test: the calls of a
-//! measurement and the largest first-order and second-order statistics with their crops.
+//! (`.github/workflows/screen.yml`). `--detail` adds lines to each test: the calls of a
+//! measurement, the largest first-order and second-order statistics with their crops, and every
+//! statistic with its sign, positive where the fixed class is the slower.
 
 #[path = "../tests/common/mod.rs"]
 mod common;
@@ -53,9 +55,9 @@ use side_channel_toolkit::{
     timing::{Clock, Order, Report, Rng, Test},
 };
 use voleith::{
-    Field, Gf128, Gf192, Gf256, L192, L256, Level, Statement,
+    Field, Gf128, Gf192, Gf256, L128, L192, L256, Level, Statement,
     cs::{L4, byte_term, fold_failure, x_if_bit},
-    field, oracle, prg,
+    faest, field, oracle, prg,
     uhash::{
         self, VoleHasher, ZkHashKey, leaf_hash,
         wide::{VoleHasher as WideVoleHasher, leaf_hash256},
@@ -146,6 +148,58 @@ fn fixed_random<const N: usize>() -> [u8; N] {
         chunk.copy_from_slice(&z.to_le_bytes()[..chunk.len()]);
     }
     x
+}
+
+/// The transposition of 192 rows of 32 bytes on the fixed rows of `fixed` against random rows: the
+/// `Named` targets of other fixed inputs than `0x6d`, one compiled body for all of them.
+fn transposition_192(test: Test, control: bool, fixed: fn(&mut Rng) -> [u8; 192 * 32]) -> Report {
+    expect(
+        test.run(fixed, draw(control, fixed, bytes::<{ 192 * 32 }>), |rows| {
+            let (mut m, mut out) = ([[0u64; 4]; 64], [[0u64; 3]; 256]);
+            vole::transpose_group_wide::<3>(&rows[..], 32, 0, &mut m, &mut out);
+            let _ = black_box(out);
+        }),
+    )
+}
+
+/// 192 copies of the first row of [`fixed_random`]: rows all equal, of random bytes.
+fn repeated_row() -> [u8; 192 * 32] {
+    let row = fixed_random::<32>();
+    let mut x = [0u8; 192 * 32];
+    for r in x.chunks_mut(32) {
+        r.copy_from_slice(&row);
+    }
+    x
+}
+
+/// 257 secret keys of FAEST-128 from key generation with a fixed seed: the first is the fixed
+/// class's, the others the random class's.
+fn signature_keys() -> Vec<[u8; 32]> {
+    let mut rng = common::ShakeRng::new("timing screen, signature keys");
+    (0..257)
+        .map(|_| {
+            let (sk, _) = faest::keygen::<L128, _>(&mut rng);
+            sk.as_bytes().try_into().expect("32 bytes")
+        })
+        .collect()
+}
+
+/// The input of a signature: the secret key, then a random message of 32 bytes and a random rho of
+/// 16 bytes, which make every signature of either class another one.
+fn signature_input(key: &[u8; 32], rng: &mut Rng) -> [u8; 80] {
+    let mut x = [0u8; 80];
+    x[..32].copy_from_slice(key);
+    rng.fill(&mut x[32..]);
+    x
+}
+
+/// One FAEST-128f signature of the input of [`signature_input`]. Its time includes the grinding of
+/// the challenge, whose tries are public and alike in both classes.
+fn sign_input(x: &mut [u8; 80]) {
+    let sk = faest::SecretKey::<L128>::from_bytes(&x[..32]).expect("a key");
+    let set = faest::ParameterSet::<L128>::FAST;
+    let sig = faest::sign_with_randomness(&set, &sk, &x[32..64], &x[64..80]).expect("a signature");
+    let _ = black_box(sig);
 }
 
 fn expect(result: Result<Report, side_channel_toolkit::timing::Error>) -> Report {
@@ -678,6 +732,50 @@ const TARGETS: &[Target] = &[
         },
     },
     Target {
+        name: "the transposition of 192 secret rows of 32 bytes (vole::transpose_group_wide), \
+               fixed rows of 0x00 bytes",
+        kind: Kind::Named,
+        run: |test, control| transposition_192(test, control, |_| [0x00; 192 * 32]),
+    },
+    Target {
+        name: "the transposition of 192 secret rows of 32 bytes (vole::transpose_group_wide), \
+               fixed rows of 0xff bytes",
+        kind: Kind::Named,
+        run: |test, control| transposition_192(test, control, |_| [0xff; 192 * 32]),
+    },
+    Target {
+        name: "the transposition of 192 secret rows of 32 bytes (vole::transpose_group_wide), \
+               fixed rows of 0x55 bytes",
+        kind: Kind::Named,
+        run: |test, control| transposition_192(test, control, |_| [0x55; 192 * 32]),
+    },
+    Target {
+        name: "the transposition of 192 secret rows of 32 bytes (vole::transpose_group_wide), \
+               fixed rows of 0x0f bytes",
+        kind: Kind::Named,
+        run: |test, control| transposition_192(test, control, |_| [0x0f; 192 * 32]),
+    },
+    Target {
+        name: "the transposition of 192 secret rows of 32 bytes (vole::transpose_group_wide), \
+               one fixed row of random bytes, repeated",
+        kind: Kind::Named,
+        run: |test, control| transposition_192(test, control, |_| repeated_row()),
+    },
+    Target {
+        name: "FAEST-128f signing (faest::sign_with_randomness) under a fixed secret key, against \
+               256 other keys, random message and rho",
+        kind: Kind::Named,
+        run: |test, control| {
+            let keys = signature_keys();
+            let fixed = |rng: &mut Rng| signature_input(&keys[0], rng);
+            let random = |rng: &mut Rng| {
+                let i = 1 + (rng.next_u64() % (keys.len() as u64 - 1)) as usize;
+                signature_input(&keys[i], rng)
+            };
+            expect(test.run(fixed, draw(control, fixed, random), sign_input))
+        },
+    },
+    Target {
         name: "H1 at 256 of four secret inputs of 2688 bytes in step (SHAKE256)",
         kind: Kind::Clean,
         run: |test, control| {
@@ -835,6 +933,25 @@ fn print_report(verdict: &str, label: &str, report: &Report) {
         largest(Order::First),
         largest(Order::Second)
     );
+    // every statistic with its sign, positive where the fixed class is the slower (first order) or
+    // the more spread (second), with its crop and the measurements of each class that it covers
+    let signed = |order: Order| {
+        report
+            .analysis
+            .statistics
+            .iter()
+            .filter(|s| s.order == order)
+            .map(|s| {
+                let crop = s
+                    .crop
+                    .map_or(String::from("all"), |c| format!("{:.1}", 100.0 * c));
+                format!("{crop}:{:+.2}[{}/{}]", s.t, s.samples[0], s.samples[1])
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    println!("      signed first {}", signed(Order::First));
+    println!("      signed second {}", signed(Order::Second));
 }
 
 /// Runs test `control` of the target at `index` with the seed of a repeat and prints its line:

@@ -3,6 +3,25 @@
 All notable changes to this crate are listed here. The crate follows [semantic
 versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
+## [Unreleased]
+
+### Changed
+
+- `docs/side-channels.md` has a section on power and frequency (Hertzbleed): constant time does not
+  cover the power that the prover draws, which follows the witness, nor the time of a processor
+  whose clock follows its power. The published attacks of that kind each needed a long stretch of
+  work whose power one secret condition decides and an attacker can bring about, and FAEST's signing
+  and voleith's proving offer none: the work after `H3` follows a root seed that no attacker can
+  predict, and `sign`, `em::sign` and `prove` draw a fresh ρ for every call, so that a repeated
+  message does not repeat the work. On an AMD EPYC (Zen 3), 100,000 FAEST-128f signatures under one
+  key against signatures under 256 others showed no difference in 3 runs, where the test detects
+  0.16 to 0.18 % of a signature. The flags of the transposition of 192 rows come with every fixed
+  input of identical rows (zeros, `0xff`, `0x55`, `0x0f`, `0x6d`, a random row repeated), faster or
+  slower by the bytes, never with distinct random rows, and within a call, not from the frequency
+  scaling of Hertzbleed, which acts over milliseconds. The docs of `sign_with_randomness` (FAEST and
+  FAEST-EM) and `docs/faest.md` say that deterministic signatures repeat the computation of a
+  repeated message.
+
 ## [0.4.1] - 2026-12-15
 
 FAEST v3's VOLE parameters as profiles of voleith's own proofs, faster `VOLEHash` (batches in vector

@@ -303,8 +303,9 @@ input with random ones as such: random bytes, as fixed from one call to the next
 transposition of constant bytes differs on these processors is not known. Its code has no branch or
 address that depends on the rows (Memcheck, the assembly checker). That the time follows the values
 computed on, through the processor's power and clock for example, as Hertzbleed showed on Intel and
-AMD processors (Wang et al., USENIX Security 2022), is a hypothesis that these runs do not test.
-CI's screen keeps the fixed input `0x6d`, where such an effect shows.
+AMD processors (Wang et al., USENIX Security 2022), was a hypothesis that these runs do not test:
+what we found since is under Power and frequency, below. CI's screen keeps the fixed input `0x6d`,
+where such an effect shows.
 
 ### Flags that move with the placement of the code, on AMD processors
 
@@ -347,6 +348,97 @@ GitHub's macOS runner passed five runs in a row, so it fails the run again. In o
 the product's clean test flagged on its first attempt (|t| 12.77) and passed its repeat (2.05), so
 the runner still gives a false alarm now and then, which the repeat absorbs. side-channel-toolkit's
 `docs/timing.md` lists the false alarms seen on that runner.
+
+## Power and frequency
+
+Constant time, as Memcheck, the assembly checker and the timing screen check it, concerns the
+instructions and the addresses that secrets choose. The power that a processor draws also depends
+on the values it computes on, and where its clock follows its power, so does its time. Hertzbleed
+(Wang, Paccagnella, He, Shacham, Fletcher and Kohlbrenner, USENIX Security 2022) showed on Intel
+and AMD processors that "DVFS-induced variations in CPU frequency depend on the current power
+consumption (and hence, data) at the granularity of milliseconds", once a sustained load holds the
+processor at its power or thermal limits, and that a remote attacker observes them as time. The
+frequency follows "the aggregate power consumption over millions of CPU cycles", so a secret leaks
+this way only where it changes the power of a long stretch of work. Each attack published so far
+had a way to make one:
+
+* SIKE (the same paper): chosen ciphertexts that make the decapsulation under a server's key get
+  stuck on zeros or not, by the next bit of the key. The keys came out in 36 and 89 hours.
+* ECDSA in BearSSL (Wang et al., IEEE S&P 2023): nonces derived from the message (RFC 6979), so
+  that a message signed again and again repeats its nonce, and nonces with leading zero bits make
+  the scalar multiplication work on zeros. The authors call the attack "on the edge of
+  practicality".
+* Classic McEliece (the same paper): ciphertexts whose errors exceed the correction bound or not,
+  a whole plaintext in 17.5 days over a LAN.
+
+FAEST's signing and voleith's proving offer no such stretch:
+
+* The work after `H3` combines the witness with values from the root seed `r = H3(k ‖ µ ‖ ρ)`,
+  which no attacker can predict before the signature exists, so that no input that an attacker
+  chooses sets the values of that work, to zeros or to any other pattern. In voleith's own proofs
+  the statement's code also works on its public inputs: where an attacker chooses those, whether
+  that code could turn them into such a stretch is a question for each statement, as constant
+  time is.
+* The work on the key alone, the AES or Rijndael of the witness and of the public key, is the same
+  in every signature of the key, whatever the message.
+* `faest::sign`, `faest::em::sign` and `prove` draw a fresh ρ from the caller's generator for
+  every call, so that signing a message again does not repeat the work, as the attack on ECDSA
+  needed. `sign_with_randomness` with a fixed or empty ρ (FAEST's deterministic signatures)
+  repeats it.
+
+What remains is the leakage that power analysis works with, which voleith does not mask. Once a
+signature is out, the values of its computation are known up to the witness bits: `d = w ⊕ u`
+gives each bit of `u` up to its witness bit, and with it the bit's tag and its bits in the rows of
+the VOLE. With a probe on the device that is a first-order target, and published work attacks a
+masked FAEST on an Arm Cortex-M4 through its side channels and faults, up to its key (Jendral and
+Dubrova, ePrint 2025/378). Through the frequency an attacker sees only the sum of it all over a
+millisecond or more, of which each witness bit is a small part. We know of no attack that
+recovers a key from that sum without a stretch as above. We have not measured the frequency
+channel itself: that needs a machine held at its power limit by signatures on every core, and the
+machines we test on are shared.
+
+What we measured on 2026-12-15, on one core of the AMD EPYC (Zen 3) of `docs/performance.md` at a
+load average of 115 to 122 from other work, the screen built as CI builds it, with a million
+measurements a test unless stated:
+
+* The time of whole signatures does not show the key. FAEST-128f signatures under one key against
+  signatures under 256 others, with random messages and ρ, 100,000 signatures a test (a target
+  added for these runs only): in 3 runs no test flagged (largest |t| 1.69 to 1.95, the controls
+  1.72 to 1.99), and the means of the classes lay within 1,003 ticks of each other, of 2,964,000 to
+  3,003,000 a signature (1.5 ms), where the test's detectable difference was 4,772 to 5,344 ticks.
+* The flags of the transposition of 192 rows (above) do not come from the frequency scaling of
+  Hertzbleed. dudect draws the class of each measurement at random, each one call of about 2.3 µs
+  here, so that a frequency that the processor sets from its power over milliseconds is the same
+  for both classes: what differs comes within a call. On this EPYC the screen's own targets failed
+  the bytes `0x6d` in 5 of 6 runs and the random bytes held fixed in none of 6. With seven fixed
+  inputs, in targets added for these runs, 6 runs each (the sign of t, from the last two, positive
+  where the fixed class is slower):
+
+  | fixed input | runs failed | sign of t |
+  |---|---|---|
+  | `0x00` in every byte | 6 of 6 | − |
+  | `0x0f` | 6 of 6 | − |
+  | `0x6d` | 3 of 6 | − |
+  | `0x55` | 6 of 6 | + |
+  | `0xff` | 6 of 6 | + |
+  | one random row of 32 bytes, repeated | 3 of 6 | + |
+  | random rows | 0 of 6 | |
+
+  Every input of identical rows failed in some runs, distinct random rows in none. The direction
+  follows the bytes, and not their number of set bits alone: `0x0f` and `0x55` have four each. It
+  also differs between processors: on GitHub's Intel Xeon Platinum 8370C the bytes `0x6d` were the
+  slower class. Whether the core's cycles change or its clock does, only a count of the core's
+  cycles beside the counter's ticks can tell. side-channel-toolkit's `Clock::Cycles` reads that
+  count through `perf_event_open` and is the screen's clock wherever it opens, but the EPYC allows
+  it only with privileges that these runs did not use, and the screen on GitHub's runners has timed
+  with the counter in every run. A proof transposes pseudorandom rows, distinct but for a
+  negligible chance: the case of the random rows.
+
+Where an attacker who can time many signatures is in scope, sign with a fresh ρ (`sign`), not a
+fixed one. The workaround that the authors of Hertzbleed give, independent of the workload, is to
+turn off frequency boost (Turbo Boost, Precision Boost), at a cost in speed, and they note that it
+may not be enough where the power limits were changed. Masking, which would remove the leakage
+itself, is not in voleith.
 
 ## Wiping
 
@@ -462,6 +554,8 @@ How the wiping is checked:
 ## Limits
 
 * Not audited.
+* Not masked: the power that the prover draws follows the witness, and where a processor's clock
+  follows its power, its time may too (Power and frequency, above).
 * Timing was screened on an AMD EPYC (Zen 3), an Apple M4 and GitHub's runners, and only for the
   kernels and statements of the screen.
 * Memcheck runs on Linux only. On x86-64 the assembly checker reads the AES stream and the four

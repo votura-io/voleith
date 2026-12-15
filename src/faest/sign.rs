@@ -180,7 +180,10 @@ pub fn sign<L: Level, R: CryptoRng + ?Sized>(
 }
 
 /// [`sign`] with the randomness `rho`, of any length: the same `rho` gives the same signature, and
-/// an empty one FAEST's deterministic signatures.
+/// an empty one FAEST's deterministic signatures. A message signed again with the same `rho`
+/// repeats the whole computation, which an attacker who times many signatures can average through
+/// the power and the clock of the processor (`docs/side-channels.md`, Power and frequency), where
+/// [`sign`] draws a fresh `rho` each time.
 ///
 /// # Errors
 /// As [`sign`].

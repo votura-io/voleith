@@ -35,7 +35,9 @@ and `em::verify`, with `em::ParameterSet::<L>::SMALL` and `FAST` and its own key
   `k` are both set, then 16 bytes for `x` (λ/8 bytes for FAEST-EM). `sign` asks for λ/8 bytes of
   randomness ρ. These are the requests of the reference implementation, so a generator that
   answers them as NIST's DRBG does gives its known answers. `sign_with_randomness` takes ρ instead,
-  of any length, and an empty ρ gives deterministic signatures.
+  of any length, and an empty ρ gives deterministic signatures. A message signed again with the
+  same ρ repeats the whole computation, which a timing attack through the processor's power and
+  clock can average ([Power and frequency](side-channels.md#power-and-frequency)): `sign` does not.
 * **Errors.** `verify` returns `Error::ProofLength`, `Error::ChallengeNotGround`,
   `Error::MalformedOpening` or `Error::Rejected`. `sign` returns `Error::GrindingFailed` if no
   counter of 32 bits gives an admissible challenge, which was never observed.

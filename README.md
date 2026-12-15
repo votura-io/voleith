@@ -174,6 +174,10 @@ proof. voleith runs on the calling thread, or with the feature `parallel` on ray
   x86 Linux. An assembly checker reads the machine code of the kernels that handle secrets, and a
   timing test (dudect) screens them on an AMD EPYC and an Apple M4. Verification handles public
   data only.
+* **Power.** Constant time does not cover the power that the prover draws, which follows the
+  witness, nor the time of a processor whose clock follows its power (Hertzbleed). voleith is not
+  masked. `prove` and `sign` draw fresh randomness for every call, so that proving or signing again
+  does not repeat the computation that such an attack averages.
 * **Wiping.** With `zeroize`, the secrets of a proof are wiped when they are dropped or kept for
   the next proof, and `prove` overwrites 24 KiB of stack when it returns (32 KiB at the 192- and
   256-bit levels). Signing with FAEST or FAEST-EM overwrites 24 KiB too (40 KiB), and their secret
