@@ -18,6 +18,17 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
   moves. Signing and verification take the time of 0.4.1: on an AMD EPYC, 14 rounds alternated,
   FAEST-128s signing 7.25 against 7.23 ms by the median, the other cases within 2 %.
   `docs/testing.md` gives the peak test's 204 cases, not 180.
+- FAEST's and FAEST-EM's gate labels, the free-XOR labels of the bits of Δ′ that `H5` hashes in
+  signing and verification, are summed in λ/64 words that the compiler keeps in registers, rather
+  than in memory, where each of the hundred or so rows of a gate loaded the bytes that the row
+  before had just stored. On an Apple M4 that chain made the verifications of FAEST-192f and
+  FAEST-EM-192f run at one of two speeds by the process, following the addresses at which the code
+  was loaded: about 0.96 or 1.04 ms for FAEST-192f and 0.72 or 0.80 for FAEST-EM-192f, the same
+  binary at the same clock (by a chain of multiplications timed beside them), always the slower
+  with ASLR disabled. The labels took 122 µs of a FAEST-EM-192f verification in the slower
+  processes and take 39 now, in every process: in 20 processes each, those whose clock was normal
+  (17 and 18) verified FAEST-192f in 0.945 to 0.956 ms and FAEST-EM-192f in 0.703 to 0.709. The
+  signatures do not change (the known answers of every set).
 - `docs/side-channels.md` has a section on power and frequency (Hertzbleed): constant time does not
   cover the power that the prover draws, which follows the witness, nor the time of a processor
   whose clock follows its power. The published attacks of that kind each needed a long stretch of

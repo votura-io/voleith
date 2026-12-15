@@ -125,21 +125,47 @@ fn residues<L: Level>(set: &ParameterSet<L>, rows: &Rows<L::Field>, m: usize) ->
 }
 
 /// The label of gate `e`: the sum of the first $`\lambda`$ positions of the rows `j` with
-/// `G[e][j] = 1`, the free-XOR wire labels of the bits of $`\Delta'`$.
+/// `G[e][j] = 1`, the free-XOR wire labels of the bits of $`\Delta'`$. The set bits of `G[e]`, a
+/// public row of a table, are found a word at a time, and the sum stays in $`\lambda / 64`$ words,
+/// which the compiler keeps in registers, until it goes to `out`. Summed in `out` itself, each of
+/// the hundred or so rows of a gate loaded the bytes that the row before had just stored, and on an
+/// Apple M4 the gates of a FAEST-EM-192f verification took about 120 or 193 µs by the process,
+/// following the addresses at which the code was loaded (the verification 0.72 or 0.80 ms), the
+/// labels 122 µs of the 193, where they take 39 in every process now.
 fn gate_label<L: Level>(set: &ParameterSet<L>, rows: &Rows<L::Field>, e: usize, out: &mut [u8]) {
     let tables = set.set().tables;
     let g = &tables.g[e * tables.g_words..(e + 1) * tables.g_words];
-    out.fill(0);
-    // the rows that G selects, public
-    xor_selected::<L>(g, set.profile().delta_bits(), rows, out);
+    let n = set.profile().delta_bits();
+    let words = L::LAMBDA / 64;
+    let mut acc = [0u64; 4];
+    for (k, &word) in g.iter().enumerate() {
+        let base = 64 * k;
+        if base >= n {
+            break;
+        }
+        let mut w = if n - base < 64 {
+            word & ((1u64 << (n - base)) - 1)
+        } else {
+            word
+        };
+        while w != 0 {
+            let j = base + w.trailing_zeros() as usize;
+            w &= w - 1;
+            let row = &rows.row(j)[..8 * words];
+            for (a, x) in acc[..words].iter_mut().zip(row.as_chunks::<8>().0) {
+                *a ^= u64::from_le_bytes(*x);
+            }
+        }
+    }
+    for (o, a) in out.as_chunks_mut::<8>().0.iter_mut().zip(&acc[..words]) {
+        *o = a.to_le_bytes();
+    }
 }
 
 /// Adds to `out` the first `out.len()` bytes of each row `j` of `rows` whose bit `j` of `sel`, a
 /// public row of a table, is set, for `j` below `n`: its product over $`\mathrm{GF}(2)`$ with the
-/// rows. The set bits are found a word at a time, where a branch on each bit, which the processor
-/// mispredicted about half the time, made most of the time of the CRT masks' gates and of the
-/// lifted tags, which [`mul_rows`] makes now.
-#[inline]
+/// rows, a row per set bit, the tests' reference for [`mul_rows`].
+#[cfg(test)]
 fn xor_selected<L: Level>(sel: &[u64], n: usize, rows: &Rows<L::Field>, out: &mut [u8]) {
     for (k, &word) in sel.iter().enumerate() {
         let base = 64 * k;
