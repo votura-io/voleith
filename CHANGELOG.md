@@ -35,6 +35,15 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
   fail, and in which direction, moved with the build. The docs of `sign_with_randomness` (FAEST and
   FAEST-EM) and `docs/faest.md` say that deterministic signatures repeat the computation of a
   repeated message.
+- Dependencies: the lockfiles of the crate and of `fuzz/` have quadric-uov 0.2.6, whose changes
+  (the products of its key generation and of the expansion of a secret key with SSSE3 and AVX2 in
+  `asm!`, the pieces of the public seed's stream shorter than a block copied by
+  `copy_nonoverlapping`) leave the parts of it that voleith's library uses as they were: the
+  parameters and rows of a public key, which the UOV gadget reads (and the product of GF(256),
+  which a unit test compares with voleith's). The tests make their UOV keys and signatures with its
+  key generation and signing, and the proofs of the UOV statements of `tests/pinned_proofs.rs`,
+  which hold them, do not change. The UOV cases of the end-to-end harness take 0.99 to 1.00 times
+  the time with 0.2.5 on an AMD EPYC (12 rounds alternated).
 
 ## [0.4.1] - 2026-12-15
 
