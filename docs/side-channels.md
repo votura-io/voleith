@@ -557,7 +557,12 @@ How the wiping is checked:
   20,672 bytes and 11,928, 16,408 and 20,168, and a FAEST-EM signature 12,856, 15,568 and 19,920 and
   11,464, 16,408 and 19,944. Without `std`, whose AES and products are then the software ones on
   x86-64 and arm64 Linux, the deepest at λ = 128 were a proof of 12,848 bytes on the EPYC and a
-  FAEST signature of 14,168 on CI's arm64 Linux. It also checks that nothing is left in the bytes
+  FAEST signature of 14,168 on CI's arm64 Linux. In 0.4.1 the table of the four Russians, 8 KiB on
+  the stack, made a FAEST signature use at most 17,136, 23,316 and 25,908 bytes on the EPYC and
+  17,000, 24,760 and 27,160 on the M4. Since it lies in a kept buffer (2026-12-15), a FAEST
+  signature uses at most 13,544, 15,316 and 19,168 bytes and 11,896, 16,648 and 19,048, and a
+  FAEST-EM signature 12,840, 15,880 and 19,408 and 11,432, 16,648 and 19,304. It also checks that
+  nothing is left in the bytes
   that `prove`, `sign` and those functions overwrite. CI runs it on x86-64 and arm64 Linux and on
   macOS. It does not measure the tasks on rayon's threads, each a proof or a part of one that
   overwrites as many bytes.

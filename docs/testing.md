@@ -88,7 +88,7 @@ and with the portable code, so that every backend makes the same proofs.
 
 `tests/peak_heap.rs` counts the bytes that one proof and one verification of each statement of the
 tests allocate at their peak, at each profile and level, and those of signing and verifying with
-FAEST and FAEST-EM at each of their sets, 180 cases, with a global allocator that counts. The
+FAEST and FAEST-EM at each of their sets, 204 cases, with a global allocator that counts. The
 kept buffers are released before each call, so that the call allocates every buffer it uses, and
 after the calls the process must hold what it held before. The peaks are pinned for Linux on
 x86-64 with the default features: one above its pin fails. The other builds print theirs.

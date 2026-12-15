@@ -221,7 +221,8 @@ fn add_strip(dst: &mut [u8], src: &[u8; STRIP], len: usize) {
 /// rows, one sum of two strips each, and for each row of `out` the sum that its bits of `mat` for
 /// the group select, $`\lceil n / 6 \rceil (2^6 + n)`$ sums of strips where a row per set bit of
 /// `mat` takes about $`n^2 / 2`$. What it reads and writes depends on `mat` and the sizes only,
-/// never on the rows. The table lies on the stack, wiped after if `secret`.
+/// never on the rows. The table, 8 KiB, lies in a kept buffer ([`Buf`]) rather than on the stack,
+/// wiped when it goes back if `secret`, with the feature `zeroize` as the buffers of the rows.
 fn mul_rows<L: Level>(
     mat: &[u64],
     words: usize,
@@ -231,7 +232,12 @@ fn mul_rows<L: Level>(
     out: &mut Rows<L::Field>,
     secret: bool,
 ) {
-    let mut table = [[0u8; STRIP]; 1 << GROUP_ROWS];
+    let mut buf = Buf::<u8>::zeroed(STRIP << GROUP_ROWS, secret);
+    let table: &mut [[u8; STRIP]; 1 << GROUP_ROWS] = buf
+        .as_chunks_mut::<STRIP>()
+        .0
+        .try_into()
+        .expect("the table's strips");
     for s0 in (0..len).step_by(STRIP) {
         let width = (len - s0).min(STRIP);
         for g in (0..n).step_by(GROUP_ROWS) {
@@ -248,9 +254,6 @@ fn mul_rows<L: Level>(
                 add_strip(&mut out.row_mut(r)[s0..s0 + width], &table[entry], width);
             }
         }
-    }
-    if secret {
-        zeroize::Zeroize::zeroize(&mut table);
     }
 }
 

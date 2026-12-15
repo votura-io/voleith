@@ -7,6 +7,17 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
 ### Changed
 
+- FAEST's and FAEST-EM's lifted tags keep the table of the four Russians, 8 KiB, in a kept buffer
+  (`keep::Buf`: kept from one signature to the next with `std`, freed after each with `low-memory`,
+  wiped with the feature `zeroize`) rather than on the stack, so that signing is back at about the
+  stack depth of 0.4.0: FAEST signatures use at most 11,896, 16,648 and 19,048 bytes at λ = 128, 192 and
+  256 on an Apple M4, where 0.4.1 used 17,000, 24,760 and 27,160, and 13,544, 15,316 and 19,168 on
+  an AMD EPYC (x86-64 Linux), where 0.4.1 used 17,136, 23,316 and 25,908. In exchange the peaks of
+  `tests/peak_heap.rs` rise by the table's 8,192 bytes in 23 of its 24 cases of FAEST and FAEST-EM,
+  whose pins follow, and with the feature `low-memory`, which frees its buffers as it goes, no peak
+  moves. Signing and verification take the time of 0.4.1: on an AMD EPYC, 14 rounds alternated,
+  FAEST-128s signing 7.25 against 7.23 ms by the median, the other cases within 2 %.
+  `docs/testing.md` gives the peak test's 204 cases, not 180.
 - `docs/side-channels.md` has a section on power and frequency (Hertzbleed): constant time does not
   cover the power that the prover draws, which follows the witness, nor the time of a processor
   whose clock follows its power. The published attacks of that kind each needed a long stretch of
