@@ -3,6 +3,29 @@
 All notable changes to this crate are listed here. The crate follows [semantic
 versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
+## [Unreleased]
+
+### Changed
+
+- `docs/side-channels.md` says what the core's counters show of the flags of the transposition of
+  192 rows on an AMD EPYC (Zen 3). Counted around each call, as side-channel-toolkit measures but
+  with a group of hardware events in place of a clock, both classes retire the same instructions and
+  dispatch the same loads and stores, and what differs, in some processes and with either sign, is
+  in the load and store unit: the cycles in which dispatch waits for a full load queue (19 of 28
+  runs), the loads that a store forwards (11 of 28) and those that wait for a store (5 of 28), and
+  the cycles (6 of 68). The controls flagged nothing in 16 runs. The transposition alone, without
+  the zeroing and the copy of its buffers that the screen's call adds, does the same, and a store of
+  the value that memory already holds is not it (6 runs). Which part of the unit the data reach is
+  not known.
+- Dependencies: the lockfiles of the crate and of `fuzz/` have side-channel-toolkit 0.2.2, whose
+  changes are in its assembly checker and its masking gadgets, which voleith does not use: the
+  modules that voleith compiles (`wipe`, `ct`, `dit`, `ctgrind`, `timing`) are those of 0.2.1 byte
+  for byte. CI's assembly checker is ct-asmcheck 0.2.2 on its three jobs rather than 0.2.0. It
+  follows a stack pointer that a function aligns and the copies of a loop counter on every
+  architecture, and keeps a secret stored through an address loaded from the stack, where 0.2.0
+  could hide a finding. On an AMD EPYC it reports voleith's probes as 0.2.0 does, finding for
+  finding, in CI's two x86-64 builds, and CI passes with it on x86-64 and arm64 Linux and on macOS.
+
 ## [0.4.2] - 2026-12-16
 
 FAEST's and FAEST-EM's gate labels summed in registers, which takes away the two speeds of their

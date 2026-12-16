@@ -445,6 +445,24 @@ measurements a test unless stated:
   Xeon Platinum 8370C the bytes `0x6d` were the slower class. A proof transposes pseudorandom rows,
   distinct but for a negligible chance: the case of the random rows.
 
+  Counted around each call (2026-12-16), the classes run the same instructions and differ in the
+  load and store unit. A program that measures as side-channel-toolkit does, the inputs of both
+  classes made by the same code, but reads a group of the core's counters around each call in
+  place of a clock (`perf_event_open`, the events that `perf` names for Zen 3, some of which read
+  zero in this virtual machine, the data cache's accesses among them), ran the transposition on
+  fixed inputs of identical rows against random rows, 1,000,000 measurements a run. In every run
+  both classes retired the same number of instructions, and their operations and the loads and
+  stores that they dispatched differed by no more than chance (|t| at most 2.6). What differed, in
+  some processes and with either sign, were the cycles in which dispatch waited for a full load
+  queue (19 of 28 runs, at most 0.63 cycles a call), the loads that a store forwarded (11 of 28,
+  about one more or one fewer of 576 to 708 a call), the loads that waited for a store (5 of 28,
+  at most 2.8 a call) and the cycles (6 of 68, at most 2.8 a call). The controls, random rows in
+  both classes, flagged nothing in 16 runs. The transposition alone, without the zeroing and the
+  copy of its buffers that the screen's call adds, did the same: the bytes `0x6d` 1.1 and 1.7
+  cycles a call faster in both of their runs. Stores of the values that memory already holds took
+  the time and the counts of stores of other values (6 runs of 2 KiB, |t| at most 2.8), so that is
+  not it. Which part of the load and store unit the data reach is not known.
+
 Where an attacker who can time many signatures is in scope, sign with a fresh ρ (`sign`), not a
 fixed one. The workaround that the authors of Hertzbleed give, independent of the workload, is to
 turn off frequency boost (Turbo Boost, Precision Boost), at a cost in speed, and they note that it
