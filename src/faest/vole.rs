@@ -131,7 +131,10 @@ fn residues<L: Level>(set: &ParameterSet<L>, rows: &Rows<L::Field>, m: usize) ->
 /// the hundred or so rows of a gate loaded the bytes that the row before had just stored, and on an
 /// Apple M4 the gates of a FAEST-EM-192f verification took about 120 or 193 µs by the process,
 /// following the addresses at which the code was loaded (the verification 0.72 or 0.80 ms), the
-/// labels 122 µs of the 193, where they take 39 in every process now.
+/// labels 122 µs of the 193, where they took 39 in every process in 0.4.2. The labels of a build
+/// with `low-memory`, which keeps no buffer for them, and the tests' reference for
+/// [`gate_labels`].
+#[cfg(any(test, feature = "low-memory"))]
 fn gate_label<L: Level>(set: &ParameterSet<L>, rows: &Rows<L::Field>, e: usize, out: &mut [u8]) {
     let tables = set.set().tables;
     let g = &tables.g[e * tables.g_words..(e + 1) * tables.g_words];
@@ -283,6 +286,62 @@ fn mul_rows<L: Level>(
     }
 }
 
+/// Every gate's label of [`gate_label`], by the method of the four Russians: the rows in groups of
+/// [`GROUP_ROWS`], for each group a table of the $`2^6`$ sums of the first $`\lambda`$ positions of
+/// its rows, and for each gate the sum that its bits of `G` for the group select,
+/// $`\lceil n / 6 \rceil (2^6 + n_{mult})`$ sums of $`\lambda`$ bits where a row per set bit of
+/// `G` takes about $`n_{mult} n / 2`$. What it reads and writes depends on `G` and the sizes only,
+/// never on the rows. The labels, $`\lambda / 8`$ bytes a gate one after the other, and the table
+/// lie in kept buffers ([`Buf`]), wiped when they go back if `secret`: 5, 12 and 22.5 KiB of
+/// labels at the three levels and a table of 1, 1.5 or 2 KiB. A build with `low-memory` makes each
+/// label in turn with [`gate_label`] instead.
+#[cfg(not(feature = "low-memory"))]
+fn gate_labels<L: Level>(set: &ParameterSet<L>, rows: &Rows<L::Field>, secret: bool) -> Buf<u8> {
+    match L::LAMBDA {
+        128 => gate_labels_of::<L, 2>(set, rows, secret),
+        192 => gate_labels_of::<L, 3>(set, rows, secret),
+        _ => gate_labels_of::<L, 4>(set, rows, secret),
+    }
+}
+
+/// [`gate_labels`] with labels of `W` words, $`\lambda / 64`$.
+#[cfg(not(feature = "low-memory"))]
+fn gate_labels_of<L: Level, const W: usize>(
+    set: &ParameterSet<L>,
+    rows: &Rows<L::Field>,
+    secret: bool,
+) -> Buf<u8> {
+    let tables = set.set().tables;
+    let n = set.profile().delta_bits();
+    let mut labels = Buf::<u8>::zeroed(8 * W * tables.n_mult, secret);
+    let mut table = Buf::<u8>::zeroed((8 * W) << GROUP_ROWS, secret);
+    let entries: &mut [[u8; 8]] = table.as_chunks_mut::<8>().0;
+    let gates: &mut [[[u8; 8]; W]] = labels.as_chunks_mut::<8>().0.as_chunks_mut::<W>().0;
+    for g0 in (0..n).step_by(GROUP_ROWS) {
+        let k = (n - g0).min(GROUP_ROWS);
+        // entry `s` sums the rows `g0 + b` of the set bits `b` of `s`: the entry without the
+        // lowest bit plus the row of that bit (entry 0 stays zero)
+        for s in 1..1usize << k {
+            let row = rows.row(g0 + s.trailing_zeros() as usize)[..8 * W]
+                .as_chunks::<8>()
+                .0;
+            let prev = W * (s & (s - 1));
+            for (i, x) in row.iter().enumerate() {
+                let sum = u64::from_le_bytes(entries[prev + i]) ^ u64::from_le_bytes(*x);
+                entries[W * s + i] = sum.to_le_bytes();
+            }
+        }
+        for (e, label) in gates.iter_mut().enumerate() {
+            let g = &tables.g[e * tables.g_words..(e + 1) * tables.g_words];
+            let at = W * row_bits(g, g0, k);
+            for (o, x) in label.iter_mut().zip(&entries[at..at + W]) {
+                *o = (u64::from_le_bytes(*o) ^ u64::from_le_bytes(*x)).to_le_bytes();
+            }
+        }
+    }
+    labels
+}
+
 /// The rows of the first $`\ell`$ positions lifted by `W_crt`, then their columns as field
 /// elements: the tags (or keys) of the witness bits, in the lifted rows' own buffer with the
 /// feature `low-memory` where that takes less memory (`vole::in_place`).
@@ -373,10 +432,16 @@ pub(crate) fn commit<L: Level, K: Leaves<L>>(
     // the labels of two gates, L0 and L1 of each, hashed in one call of four inputs
     let mut labels = [[0u8; 32]; 4];
     let mut hashes = [0u16; 4];
+    #[cfg(not(feature = "low-memory"))]
+    let all = gate_labels(set, &rows, true);
     for first in (0..tables.n_mult).step_by(2) {
         let count = (tables.n_mult - first).min(2);
         for k in 0..count {
             let (zero, one) = labels.split_at_mut(2 * k + 1);
+            #[cfg(not(feature = "low-memory"))]
+            zero[2 * k][..lambda_bytes]
+                .copy_from_slice(&all[(first + k) * lambda_bytes..][..lambda_bytes]);
+            #[cfg(feature = "low-memory")]
             gate_label(set, &rows, first + k, &mut zero[2 * k][..lambda_bytes]);
             for ((o, z), x) in one[0].iter_mut().zip(&zero[2 * k]).zip(u.iter()) {
                 *o = z ^ x;
@@ -480,9 +545,15 @@ pub(crate) fn reconstruct<L: Level, K: Leaves<L>>(
     // the labels of four gates, hashed in one call
     let mut labels = [[0u8; 32]; 4];
     let mut hashes = [0u16; 4];
+    #[cfg(not(feature = "low-memory"))]
+    let all = gate_labels(set, &rows, false);
     for first in (0..tables.n_mult).step_by(4) {
         let count = (tables.n_mult - first).min(4);
         for (k, label) in labels.iter_mut().enumerate().take(count) {
+            #[cfg(not(feature = "low-memory"))]
+            label[..lambda_bytes]
+                .copy_from_slice(&all[(first + k) * lambda_bytes..][..lambda_bytes]);
+            #[cfg(feature = "low-memory")]
             gate_label(set, &rows, first + k, &mut label[..lambda_bytes]);
         }
         let es: [u32; 4] = core::array::from_fn(|k| (first + k) as u32);
@@ -616,6 +687,41 @@ mod tests {
         for r in 0..L::LAMBDA {
             assert_eq!(got.row(r), want.row(r), "{}, row {r}", set.name());
         }
+    }
+
+    /// The four Russians' labels of every gate are the sums of [`gate_label`], at every set.
+    #[cfg(not(feature = "low-memory"))]
+    fn labels_of_the_gates<L: Level>(set: &ParameterSet<L>) {
+        let rows = random_rows(set);
+        let lb = L::LAMBDA / 8;
+        let all = gate_labels(set, &rows, true);
+        let mut want = [0u8; 32];
+        for e in 0..set.set().tables.n_mult {
+            gate_label(set, &rows, e, &mut want[..lb]);
+            assert_eq!(
+                &all[e * lb..(e + 1) * lb],
+                &want[..lb],
+                "{}, gate {e}",
+                set.name()
+            );
+        }
+    }
+
+    #[cfg(not(feature = "low-memory"))]
+    #[test]
+    fn the_four_russians_make_the_labels_of_the_gates() {
+        labels_of_the_gates(&ParameterSet::<L128>::SMALL);
+        labels_of_the_gates(&ParameterSet::<L128>::FAST);
+        labels_of_the_gates(&ParameterSet::<L192>::SMALL);
+        labels_of_the_gates(&ParameterSet::<L192>::FAST);
+        labels_of_the_gates(&ParameterSet::<L256>::SMALL);
+        labels_of_the_gates(&ParameterSet::<L256>::FAST);
+        labels_of_the_gates(&em::ParameterSet::<L128>::SMALL.inner());
+        labels_of_the_gates(&em::ParameterSet::<L128>::FAST.inner());
+        labels_of_the_gates(&em::ParameterSet::<L192>::SMALL.inner());
+        labels_of_the_gates(&em::ParameterSet::<L192>::FAST.inner());
+        labels_of_the_gates(&em::ParameterSet::<L256>::SMALL.inner());
+        labels_of_the_gates(&em::ParameterSet::<L256>::FAST.inner());
     }
 
     #[test]

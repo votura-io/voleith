@@ -7,6 +7,22 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
 ### Changed
 
+- FAEST's and FAEST-EM's gate labels come from the method of the four Russians, as their lifted tags
+  do: the rows of Δ′ in groups of six, a table of the 64 sums of each group, and each gate adds the
+  entry that its bits of `G` pick, every gate's label at once into a kept buffer (`keep::Buf`, wiped
+  with the feature `zeroize` when signing). The labels of a signature or a verification take 0.37 to
+  0.47 times the time of 0.4.2's sums on an Apple M4 and 0.38 to 0.42 on an AMD EPYC. Against the
+  code before, 6 rounds alternated by the median, verifying with an f set takes 0.970 to 0.987 times
+  the time on the M4 and 0.981 to 0.989 on the EPYC, signing with one 0.989 to 0.999 and 0.980 to
+  1.012, and the s sets 0.981 to 1.009 and 0.988 to 1.008. The 1.012, FAEST-EM-128f signing on the
+  EPYC in all 6 rounds, is the placement of the code: with every function of both builds aligned to
+  64 bytes it took 0.978 times the time, and the f sets and the 128s signing 0.976 to 1.004. In
+  exchange the peaks of `tests/peak_heap.rs` rise in 22 of its 24 cases of FAEST and FAEST-EM, by
+  the table's 1,024 bytes at λ = 128, where the labels fit a kept buffer free at that point, and by
+  the labels' 12,096 bytes at 192 and 22,272 or 22,528 at 256 (pins raised). Without `std`, and
+  with `low-memory`, which makes each label as before, no peak moves. Signing uses 64 bytes more
+  stack in half of its cases on the EPYC, with and without `std`, and with `std` as much as before
+  on the M4 (`docs/side-channels.md`). The proofs and signatures are those of 0.4.2 byte for byte.
 - `docs/side-channels.md` says what the core's counters show of the flags of the transposition of
   192 rows on an AMD EPYC (Zen 3). Counted around each call, as side-channel-toolkit measures but
   with a group of hardware events in place of a clock, both classes retire the same instructions and

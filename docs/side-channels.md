@@ -580,9 +580,13 @@ How the wiping is checked:
   17,000, 24,760 and 27,160 on the M4. In 0.4.2, with the table in a kept buffer and the labels of
   the gates summed in registers, a FAEST signature uses at most 13,416, 15,220 and 19,168 bytes and
   11,896, 16,632 and 19,032, and a FAEST-EM signature 12,712, 15,880 and 19,408 and 11,432, 16,632
-  and 19,304. It also checks that nothing is left in the bytes that `prove`, `sign` and those
-  functions overwrite. CI runs it on x86-64 and arm64 Linux and on macOS. It does not measure the
-  tasks on rayon's threads, each a proof or a part of one that overwrites as many bytes.
+  and 19,304. With the labels by the four Russians (2026-12-16), a FAEST signature uses at most
+  13,464, 15,284 and 19,168 bytes on the EPYC, 64 more at 128 and 192 than the code before them
+  built the same day, and a FAEST-EM signature 12,792, 15,880 and 19,408, and on the M4 as many as
+  that code: 11,896, 16,648 and 19,032, and 11,432, 16,648 and 19,304. It also checks that nothing
+  is left in the bytes that `prove`, `sign` and those functions overwrite. CI runs it on x86-64 and
+  arm64 Linux and on macOS. It does not measure the tasks on rayon's threads, each a proof or a part
+  of one that overwrites as many bytes.
 
 ## Limits
 
