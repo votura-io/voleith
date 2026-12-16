@@ -240,8 +240,11 @@ jobs:
   # and AES themselves are read rather than their detection at run time, VAES and VPCLMULQDQ among
   # them on x86-64 (the AES-NI stream and the four products without them are Memcheck's), and on
   # macOS, whose Apple builds Memcheck cannot check, they are part of the target. Then the portable
-  # products. The checker is 0.2.0 on every job: on arm64 Linux 0.1.11 neither read `mov xd, xzr` as
-  # a zero nor narrowed a loop's counter that the code copies after comparing it, and flagged the 3
+  # products. The checker is 0.2.2 on every job: it follows a stack pointer that a function aligns
+  # and the copies of a loop counter on every architecture, and keeps a secret stored through an
+  # address loaded from the stack, where 0.2.0 could hide a finding. On x86-64 Linux it reports
+  # these probes as 0.2.0 did (2026-12-16). On arm64 Linux 0.1.11 neither read `mov xd, xzr` as a
+  # zero nor narrowed a loop's counter that the code copies after comparing it, and flagged the 3
   # probes of FAEST-EM's Rijndael and 2 of LeafHash in the portable build, which 0.2.0 passes, as
   # 0.1.10 did (reported to side-channel-toolkit on 2026-12-13).
   asmcheck:
@@ -252,15 +255,15 @@ jobs:
           - os: ubuntu-latest
             native: -C target-feature=+pclmulqdq,+aes,+ssse3,+avx2,+vaes,+vpclmulqdq
             lib: so
-            checker: 0.2.0
+            checker: 0.2.2
           - os: ubuntu-24.04-arm
             native: -C target-feature=+aes
             lib: so
-            checker: 0.2.0
+            checker: 0.2.2
           - os: macos-latest
             native: ""
             lib: dylib
-            checker: 0.2.0
+            checker: 0.2.2
     runs-on: ${{ matrix.os }}
     env:
       PROBES: target/release/examples/libasmcheck_probes.${{ matrix.lib }}
