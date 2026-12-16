@@ -49,6 +49,9 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
   and once more with keccak's software backend forced, and proofs, verifications and FAEST's and
   FAEST-EM's signing and verification take 0.973 to 1.007 times the time with 0.2.3 by the median
   (6 to 12 rounds alternated).
+- Dependencies: the lockfile of `fuzz/` has jobserver 0.1.36, which the build of its fuzz targets
+  uses (through `cc`), whose changes are in how it hands its descriptors to the processes that it
+  starts. The library does not use it.
 
 ## [0.4.2] - 2026-12-16
 
