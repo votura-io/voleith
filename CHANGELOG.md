@@ -41,6 +41,14 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
   architecture, and keeps a secret stored through an address loaded from the stack, where 0.2.0
   could hide a finding. On an AMD EPYC it reports voleith's probes as 0.2.0 does, finding for
   finding, in CI's two x86-64 builds, and CI passes with it on x86-64 and arm64 Linux and on macOS.
+- Dependencies: the lockfiles of the crate and of `fuzz/` have keccak 0.2.4, whose one change
+  unrolls the round loop of its software backend, the same operations in the same order with no
+  branch or index on data. That code is also the permutation of a single state in its AVX2 backend
+  on x86-64, which voleith's sponge takes, and its backend for AArch64 with SHA3 does not change. On
+  an AMD EPYC the whole suite passes with it, every known answer under CI's six sets of features
+  and once more with keccak's software backend forced, and proofs, verifications and FAEST's and
+  FAEST-EM's signing and verification take 0.973 to 1.007 times the time with 0.2.3 by the median
+  (6 to 12 rounds alternated).
 
 ## [0.4.2] - 2026-12-16
 
