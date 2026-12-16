@@ -3,7 +3,21 @@
 All notable changes to this crate are listed here. The crate follows [semantic
 versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
-## [Unreleased]
+## [0.4.3] - 2026-12-17
+
+FAEST's and FAEST-EM's gate labels by the method of the four Russians, at the cost of a kept buffer
+of 5, 12 or 22.5 KiB, a section of `docs/side-channels.md` on what the core's counters show of the
+flags of the transposition on an AMD EPYC, and side-channel-toolkit 0.2.2 and keccak 0.2.4 in the
+lockfiles, without a change of the API. The proofs and the signatures of FAEST and FAEST-EM are
+those of 0.4.2 byte for byte (`tests/pinned_proofs.rs`, the known answers of every signature of
+both). Against v0.4.2, by the median of rounds alternated: on an Apple M4, FAEST's and FAEST-EM's
+signing and verification take 0.977 to 1.001 times the time (3 rounds), the verifications of the f
+sets 0.977 to 0.984, and voleith's own proofs and verifications 0.992 to 1.006 (12 rounds) and 0.977
+to 1.006 at the three levels (6 rounds). On an AMD EPYC, FAEST's and FAEST-EM's signing and
+verification take 0.981 to 1.007 times the time (6 rounds), the verifications of the f sets 0.981 to
+0.989, and voleith's own proofs and verifications 0.982 to 0.999 (12 rounds) and 0.983 to 1.004 at
+the three levels (6 rounds). The most is FAEST-EM-128f's signing on the EPYC (1.012 by the least),
+which builds with every function aligned to 64 bytes put at 0.978: the placement of the code.
 
 ### Changed
 

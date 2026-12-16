@@ -194,14 +194,14 @@ verification in the slower processes. 0.4.2 sums them in registers, 39 µs in ev
 FAEST and FAEST-EM sign and verify in 0.92 to 1.01 times the time of 0.4.1 on the M4 and 0.95 to
 1.01 on the EPYC (6 rounds alternated, 2026-12-15).
 
-Since 2026-12-16 the labels come from the method of the four Russians, as the lifted tags do: the
+In 0.4.3 the labels come from the method of the four Russians, as the lifted tags do: the
 rows in groups of six, a table of the 64 sums of each group, and each gate adds the entry that its
 bits of `G` pick, every label at once into a kept buffer of 5, 12 or 22.5 KiB. The labels of a
 signature or a verification take 6.1, 14.3 to 14.8 and 25.1 to 29.2 µs at λ = 128, 192 and 256 on
 the M4, against 13.2 to 13.8, 35.8 to 37.8 and 66.5 to 68.6 summed in registers, and 13.0 to 13.9,
 30.3 to 31.4 and 60.3 to 62.3 on the EPYC, against 33.1 to 33.5, 79.0 to 81.6 and 145.6 to 147.9.
-Verifying with an f set takes 0.970 to 0.987 times the time on the M4 and 0.981 to 0.989 on the
-EPYC (6 rounds alternated by the median).
+Verifying with an f set takes 0.970 to 0.987 times the time of 0.4.2's code on the M4 and 0.981 to
+0.989 on the EPYC (6 rounds alternated, by the median).
 
 On the M4, `VOLEITH_TRACE=1` puts 37 % to 39 % of a signature of FAEST-192f and FAEST-256f in the
 passes over the constraints of degree 7 at seven points, about 45 % with 0.3.3, and 35 % to 39 %
