@@ -1,5 +1,11 @@
 # voleith
 
+[![crates.io](https://img.shields.io/crates/v/voleith.svg)](https://crates.io/crates/voleith)
+[![docs.rs](https://docs.rs/voleith/badge.svg)](https://docs.rs/voleith)
+[![CI](https://github.com/votura-io/voleith/actions/workflows/ci.yml/badge.svg)](https://github.com/votura-io/voleith/actions/workflows/ci.yml)
+![MSRV 1.95](https://img.shields.io/badge/rustc-1.95+-blue.svg)
+![Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
+
 **Zero-knowledge proofs that you know secret bits satisfying polynomial constraints, built on the
 VOLE-in-the-head techniques of FAEST.**
 
