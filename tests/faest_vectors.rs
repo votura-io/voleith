@@ -1,7 +1,8 @@
 //! The FAEST anchor: the building blocks reproduce the test vectors of faest-rs (FAEST v2) byte
-//! for byte, at λ = 128 for both profiles, and the fields at λ = 192 and 256 too. See `tests/data/faest/README.md` for the provenance of
-//! the vectors. Large outputs are compared through faest-rs's digest `hash_array`, the first 64
-//! bytes of SHAKE256.
+//! for byte, at λ = 128 for both profiles of FAEST v2 (`Profile::SMALL_V2` and `Profile::FAST_V2`,
+//! the defaults before 0.5.0), and the fields at λ = 192 and 256 too. See
+//! `tests/data/faest/README.md` for the provenance of the vectors. Large outputs are compared
+//! through faest-rs's digest `hash_array`, the first 64 bytes of SHAKE256.
 
 use serde_json::Value;
 use shake::{
@@ -254,8 +255,8 @@ fn vector_commitments_of<L: Level>(lambda: u64) -> usize {
             continue;
         }
         let profile = match entry["mode"].as_str().unwrap() {
-            "s" => Profile::<L>::SMALL,
-            "f" => Profile::<L>::FAST,
+            "s" => Profile::<L>::SMALL_V2,
+            "f" => Profile::<L>::FAST_V2,
             other => panic!("mode {other}"),
         };
         let i_delta: Vec<usize> = entry["iDelta"]
@@ -360,8 +361,8 @@ fn vole_of<L: Level>(lambda: u64, l_bytes: usize) -> usize {
             continue;
         }
         let profile = match entry["mode"].as_str().unwrap() {
-            "s" => Profile::<L>::SMALL,
-            "f" => Profile::<L>::FAST,
+            "s" => Profile::<L>::SMALL_V2,
+            "f" => Profile::<L>::FAST_V2,
             other => panic!("mode {other}"),
         };
         let vc = vole::commit(&profile, &r, &iv, lhat_bytes);

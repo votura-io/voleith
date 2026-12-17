@@ -1157,10 +1157,15 @@ mod tests {
     use crate::level::{L192, L256};
 
     /// The count of [`hidden_path_count`] and [`opening_fits`] against the listed paths of
-    /// [`hidden_paths`], for random hidden leaves under every profile at `L`.
+    /// [`hidden_paths`], for random hidden leaves under every profile at `L`, FAEST v3's and v2's.
     fn opening_fits_counts_the_paths_at<L: Level>() {
         let mut rng = StdRng::seed_from_u64(0x6f70_656e);
-        for profile in Profile::<L>::ALL {
+        for profile in [
+            Profile::<L>::SMALL,
+            Profile::FAST,
+            Profile::SMALL_V2,
+            Profile::FAST_V2,
+        ] {
             for _ in 0..2000 {
                 let i_delta: Vec<usize> = (0..profile.tau())
                     .map(|i| rng.random_range(0..profile.leaves_of(i)))

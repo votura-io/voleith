@@ -1,16 +1,20 @@
 # Specification
 
-This page specifies the proofs of voleith 0.3 at its security levels λ = 128, 192 and 256 (`L128`,
+This page specifies the proofs of voleith 0.5 at its security levels λ = 128, 192 and 256 (`L128`,
 and `L192` and `L256` since 0.3.1): the proof system, the bytes of a proof, and each place where
-they differ from FAEST, version 2 of its specification, and the two changes of its version 3 that
-voleith adopts. The levels run the same steps over their own fields and with their own sizes,
+they differ from FAEST, version 2 of its specification, and the changes of its version 3 that
+voleith adopts: the IV and chall1, and since 0.5.0 the VOLE parameters and the keys of LeafHash of
+its default profiles. The levels run the same steps over their own fields and with their own sizes,
 which each section gives in terms of λ, with the values at λ = 128 where they help. It aims
 to be precise enough to write a verifier that accepts the proofs that voleith accepts and rejects
 the others, or a prover whose proofs voleith accepts. The code is the reference, and each section
 names the functions that it describes. [How voleith works](design.md) gives the overview.
 
-Proofs at λ = 128 are the same byte for byte as those of 0.1.0. `tests/pinned_proofs.rs` pins the
-length and the SHA-256 of 20 of them at each level ([Known answers](#known-answers)).
+Proofs under FAEST v2's profiles (`Profile::SMALL_V2`, `Profile::FAST_V2`) are at λ = 128 the same
+byte for byte as those of 0.1.0 under its profiles, and proofs under FAEST v3's, the defaults since
+0.5.0, the same as those of 0.4.1 under `Profile::SMALL_V3` and `Profile::FAST_V3`.
+`tests/pinned_proofs.rs` pins the length and the SHA-256 of 20 of them at each level under each
+version's profiles ([Known answers](#known-answers)).
 
 ## Conventions
 
@@ -99,34 +103,40 @@ Their bit positions form three parts: the positions below ℓ mask the witness, 
 λ positions from ℓ + kλ, for k = 0, …, d − 2, are the masks of QuickSilver, and the last λ + B
 positions are the part x₁ that VOLEHash adds to its output.
 
-The two profiles of each level have the VOLE parameters of FAEST-λs and FAEST-λf, version 2
-(`profile`, `Profile::SMALL` and `Profile::FAST`):
-
-| | 128s | 128f | 192s | 192f | 256s | 256f |
-|---|---|---|---|---|---|---|
-| name | "faest-v2-128s" | "faest-v2-128f" | "faest-v2-192s" | "faest-v2-192f" | "faest-v2-256s" | "faest-v2-256f" |
-| instances τ | 11 | 16 | 16 | 24 | 22 | 32 |
-| k | 12 | 8 | 12 | 8 | 12 | 8 |
-| τ₁, the instances of k bits | 0 | 8 | 4 | 16 | 8 | 24 |
-| τ − τ₁, the instances of k − 1 bits | 11 | 8 | 12 | 8 | 14 | 8 |
-| leaves L | 22,528 | 3,072 | 40,960 | 5,120 | 61,440 | 7,168 |
-| w_grind | 7 | 8 | 12 | 8 | 6 | 8 |
-| bits of chall3 that the instances cover, λ − w_grind | 121 | 120 | 180 | 184 | 250 | 248 |
-| T_open | 102 | 110 | 162 | 163 | 245 | 246 |
-
-Each level has the profiles of FAEST v3 too (Table 3.2 of its specification, `Profile::SMALL_V3`
-and `Profile::FAST_V3`), whose vector commitment keys the leaves of every instance with the same
-key of LeafHash ([The vector commitment](#the-vector-commitment)). Their parameters are those of
-version 2 but where this table gives others:
+The two profiles of each level have the VOLE parameters of FAEST-λs and FAEST-λf, version 3 (Table
+3.2 of its specification, `profile`, `Profile::SMALL` and `Profile::FAST`, since 0.5.0), whose
+vector commitment keys the leaves of every instance with the same key of LeafHash ([The vector
+commitment](#the-vector-commitment)):
 
 | | 128s | 128f | 192s | 192f | 256s | 256f |
 |---|---|---|---|---|---|---|
 | name | "faest-v3-128s" | "faest-v3-128f" | "faest-v3-192s" | "faest-v3-192f" | "faest-v3-256s" | "faest-v3-256f" |
 | instances τ | 11 | 17 | 16 | 24 | 22 | 33 |
+| k | 12 | 8 | 12 | 8 | 12 | 8 |
 | τ₁, the instances of k bits | 0 | 1 | 4 | 16 | 8 | 17 |
 | τ − τ₁, the instances of k − 1 bits | 11 | 16 | 12 | 8 | 14 | 16 |
 | leaves L | 22,528 | 2,304 | 40,960 | 5,120 | 61,440 | 6,400 |
+| w_grind | 7 | 8 | 12 | 8 | 6 | 8 |
+| bits of chall3 that the instances cover, λ − w_grind | 121 | 120 | 180 | 184 | 250 | 248 |
 | T_open | 102 | 108 | 162 | 163 | 225 | 229 |
+
+Each level keeps the profiles of FAEST v2, the defaults before 0.5.0 (`Profile::SMALL_V2` and
+`Profile::FAST_V2`), so that the proofs made with them still verify. Their vector commitment keys
+the leaves of each instance with a key of their own. Their parameters are those of version 3 but
+where this table gives others:
+
+| | 128s | 128f | 192s | 192f | 256s | 256f |
+|---|---|---|---|---|---|---|
+| name | "faest-v2-128s" | "faest-v2-128f" | "faest-v2-192s" | "faest-v2-192f" | "faest-v2-256s" | "faest-v2-256f" |
+| instances τ | 11 | 16 | 16 | 24 | 22 | 32 |
+| τ₁, the instances of k bits | 0 | 8 | 4 | 16 | 8 | 24 |
+| τ − τ₁, the instances of k − 1 bits | 11 | 8 | 12 | 8 | 14 | 8 |
+| leaves L | 22,528 | 3,072 | 40,960 | 5,120 | 61,440 | 7,168 |
+| T_open | 102 | 110 | 162 | 163 | 245 | 246 |
+
+The profile's name enters the hash of the statement ([The statement hash µ](#the-statement-hash-µ)),
+so that a proof made under one profile does not verify under another, even where their parameters
+agree.
 
 For an instance i < τ and a leaf j of it (`Profile::depth` and the functions after it):
 
@@ -237,8 +247,9 @@ leaves are interleaved over the τ instances. K[α] is the key of node α.
 
 1. K[0] = r, and for α = 0, …, L − 2, K[2α + 1] ‖ K[2α + 2] = PRG(K[α], iv, α), each key λ/8
    bytes.
-2. The keys of LeafHash: uhashᵢ = H0(iv)[(3λ/8)·i..(3λ/8)·(i + 1)) for i < τ. Under FAEST v3's
-   profiles every instance takes the first, uhashᵢ = H0(iv)[0..3λ/8), as FAEST v3 does.
+2. The keys of LeafHash: under FAEST v3's profiles, the defaults, every instance takes the same,
+   uhashᵢ = H0(iv)[0..3λ/8), as FAEST v3 does. Under FAEST v2's, uhashᵢ =
+   H0(iv)[(3λ/8)·i..(3λ/8)·(i + 1)) for i < τ.
 3. Each leaf j of each instance i: x = PRG(K[pos_in_tree(i, j)], iv, i + L − 1), 4λ/8 bytes. The
    seed of the leaf is sdᵢ,ⱼ = x[0..λ/8), and its commitment comᵢ,ⱼ = LeafHash(uhashᵢ, x), 3λ/8
    bytes.
@@ -358,7 +369,7 @@ r₁·∑ⱼ fⱼ(w)·tⁿ⁻¹⁻ʲ, zero for a witness that satisfies every co
 | item | length | bytes |
 |---|---|---|
 | the tag | 10 | "voleith-v1" |
-| the profile | 13 | its name, such as "faest-v2-128s" ([Parameters](#parameters)) |
+| the profile | 13 | its name, such as "faest-v3-128s" ([Parameters](#parameters)) |
 | ℓ | 8 | le64(ℓ) |
 | d | 8 | le64(d) |
 | the statement | any | public, what `write_public` writes |
@@ -445,41 +456,46 @@ the profile, ℓ and d:
 | profile | bytes |
 |---|---|
 | 128s | 11ℓ/8 + 176d + 2,218 |
-| 128f | 2ℓ + 256d + 2,596 |
+| 128f | 17ℓ/8 + 272d + 2,614 |
 | 192s | 2ℓ + 384d + 5,116 |
 | 192f | 3ℓ + 576d + 5,732 |
-| 256s | 11ℓ/4 + 704d + 10,048 |
-| 256f | 4ℓ + 1,024d + 11,060 |
-| 128f v3 | 17ℓ/8 + 272d + 2,614 |
-| 256s v3 | 11ℓ/4 + 704d + 9,408 |
-| 256f v3 | 33ℓ/8 + 1,056d + 10,614 |
+| 256s | 11ℓ/4 + 704d + 9,408 |
+| 256f | 33ℓ/8 + 1,056d + 10,614 |
+| 128f v2 | 2ℓ + 256d + 2,596 |
+| 256s v2 | 11ℓ/4 + 704d + 10,048 |
+| 256f v2 | 4ℓ + 1,024d + 11,060 |
 
-FAEST v3's other profiles, 128s, 192s and 192f, have the lengths of version 2's.
+FAEST v2's other profiles, 128s, 192s and 192f, have the lengths of version 3's.
 
 For ℓ = 32 and d = 2, the statement of products of degree 2 in the tests, at λ = 128:
 
 | field | small: offset | small: bytes | fast: offset | fast: bytes |
 |---|---|---|---|---|
-| c | 0 | 380 | 0 | 570 |
-| ũ | 380 | 18 | 570 | 18 |
-| w̃ | 398 | 4 | 588 | 4 |
-| ã | 402 | 16 | 592 | 16 |
-| coms | 418 | 528 | 608 | 768 |
-| nodes | 946 | 1,632 | 1,376 | 1,760 |
-| chall3 | 2,578 | 16 | 3,136 | 16 |
-| iv_pre | 2,594 | 16 | 3,152 | 16 |
-| ctr | 2,610 | 4 | 3,168 | 4 |
-| total | | 2,614 | | 3,172 |
+| c | 0 | 380 | 0 | 608 |
+| ũ | 380 | 18 | 608 | 18 |
+| w̃ | 398 | 4 | 626 | 4 |
+| ã | 402 | 16 | 630 | 16 |
+| coms | 418 | 528 | 646 | 816 |
+| nodes | 946 | 1,632 | 1,462 | 1,728 |
+| chall3 | 2,578 | 16 | 3,190 | 16 |
+| iv_pre | 2,594 | 16 | 3,206 | 16 |
+| ctr | 2,610 | 4 | 3,222 | 4 |
+| total | | 2,614 | | 3,226 |
 
 Other statements of the tests, whose lengths `tests/pinned_proofs.rs` pins, which the formula
 above gives:
 
 | statement | ℓ | d | 128s | 128f | 192s | 192f | 256s | 256f |
 |---|---|---|---|---|---|---|---|---|
-| products of degree 2 | 32 | 2 | 2,614 | 3,172 | 5,948 | 6,980 | 11,544 | 13,236 |
-| products of degree 16 | 128 | 16 | 5,210 | 6,948 | 11,516 | 15,332 | 21,664 | 27,956 |
-| SHAKE256 preimage, degree 2 | 37,120 | 2 | 53,610 | 77,348 | 80,124 | 118,244 | 113,536 | 161,588 |
-| SHAKE256 preimage, degree 16 | 6,720 | 16 | 14,274 | 20,132 | 24,700 | 35,108 | 39,792 | 54,324 |
+| products of degree 2 | 32 | 2 | 2,614 | 3,226 | 5,948 | 6,980 | 10,904 | 12,858 |
+| products of degree 16 | 128 | 16 | 5,210 | 7,238 | 11,516 | 15,332 | 21,024 | 28,038 |
+| SHAKE256 preimage, degree 2 | 37,120 | 2 | 53,610 | 82,038 | 80,124 | 118,244 | 112,896 | 165,846 |
+| SHAKE256 preimage, degree 16 | 6,720 | 16 | 14,274 | 21,246 | 24,700 | 35,108 | 39,152 | 55,230 |
+
+Under FAEST v2's profiles a proof has the same length at 128s, 192s and 192f, ℓ/8 + 16d + 18
+bytes fewer at 128f (one instance fewer, two more nodes), 640 bytes more at 256s (twenty more
+nodes), and ℓ/8 + 32d − 446 bytes fewer at 256f (one instance fewer, seventeen more nodes): 378
+bytes more for the products of degree 2, and fewer for the other three.
 
 ## Verification
 
@@ -539,16 +555,22 @@ these changes (the documentation of `proof`, and [How voleith works](design.md))
 6. **Coefficients from chall2.** A statement may derive field elements from chall2 with
    `Challenge::coefficients`, the level's XOF with the separator 0x20, which no oracle of FAEST
    uses.
+7. **FAEST v3's VOLE parameters.** Since 0.5.0 the default profiles, `Profile::SMALL` and
+   `Profile::FAST`, have the parameters of FAEST-λs and FAEST-λf version 3 (Table 3.2 of its
+   specification) and key every leaf's LeafHash with the same key, H0(iv)[0..3λ/8), as FAEST v3
+   does ([Parameters](#parameters)). FAEST v2's profiles stay, as `Profile::SMALL_V2` and
+   `Profile::FAST_V2`.
 
 The building blocks are FAEST v2's, and `tests/faest_vectors.rs` reproduces the test vectors of
-faest-rs for them byte for byte at every level under both profiles: the fields and the embedding
-of GF(2⁸), the PRG and the leaf commitments, LeafHash, VOLEHash and ZKHash, the commitment,
-opening and reconstruction of the vector commitment, and VOLECommit and VOLEReconstruct. The
-separators of the oracles, the parameters of the profiles, the decoding of chall3 and its grinding
-check are those of faest-rs (`random_oracles::RandomOracleShake128` and `RandomOracleShake256`,
-`Tau128Small` to `Tau256Fast`, `WGRIND`, `decode_all_chall_3`, `check_challenge_3`). voleith
-finds the coefficients Aₖ by evaluating the constraints at d points and interpolating
-([How voleith works](design.md)), which gives the same coefficients.
+faest-rs for them byte for byte at every level under both profiles of FAEST v2: the fields and the
+embedding of GF(2⁸), the PRG and the leaf commitments, LeafHash, VOLEHash and ZKHash, the
+commitment, opening and reconstruction of the vector commitment, and VOLECommit and VOLEReconstruct.
+The separators of the oracles, the parameters of FAEST v2's profiles, the decoding of chall3 and its
+grinding check are those of faest-rs (`random_oracles::RandomOracleShake128` and
+`RandomOracleShake256`, `Tau128Small` to `Tau256Fast`, `WGRIND`, `decode_all_chall_3`,
+`check_challenge_3`), and the parameters of FAEST v3's profiles those of Table 3.2 of its
+specification. voleith finds the coefficients Aₖ by evaluating the constraints at d points and
+interpolating ([How voleith works](design.md)), which gives the same coefficients.
 
 ## Known answers
 
@@ -556,14 +578,15 @@ finds the coefficients Aₖ by evaluating the constraints at d points and interp
   `0109819d2115e87fd57a34c80dccaa6a7a5a9996`, as `tests/data/faest/README.md` lists them.
 * The unit tests of `oracle`: H0 and H1 against the known answers of faest-rs over SHAKE128, and
   H1 over SHAKE256.
-* `tests/pinned_proofs.rs`: the length and the SHA-256 of 20 proofs at each level, of the
-  statements of `tests/common/mod.rs` under both profiles, with the context "pinned" and the UOV
-  parameters of the level (uov-Ip at λ = 128, uov-III at 192, uov-V at 256). The 32 bytes of ρ
-  are the first 32 bytes of the generator of the tests for the label "prove " followed by the name
-  of the case, such as "prove products, degree 2, faest-v2-128s". That generator is
-  SHAKE128("voleith/tests/rng" ‖ le64(|label|) ‖ label), and it also makes the witnesses. This
-  case has 2,614 bytes and the SHA-256
-  085c5c82ca207f47d776be3a3ef71e3b4be2bde21cff3540669c19d6aa83857e.
+* `tests/pinned_proofs.rs`: the length and the SHA-256 of 20 proofs at each level under the profiles
+  of FAEST v3 and 20 under those of FAEST v2, of the statements of `tests/common/mod.rs`, with the
+  context "pinned" and the UOV parameters of the level (uov-Ip at λ = 128, uov-III at 192, uov-V at
+  256). The 32 bytes of ρ are the first 32 bytes of the generator of the tests for the label
+  "prove " followed by the name of the case, such as "prove products, degree 2, faest-v3-128s". That
+  generator is SHAKE128("voleith/tests/rng" ‖ le64(|label|) ‖ label), and it also makes the
+  witnesses. This case has 2,614 bytes and the SHA-256
+  989ede3ee8c70eb1641c962d133e4e16182edd419c047a4d11c33616915d43e9, and under FAEST v2's profile,
+  "faest-v2-128s", 085c5c82ca207f47d776be3a3ef71e3b4be2bde21cff3540669c19d6aa83857e.
 
 ## What this page leaves open
 

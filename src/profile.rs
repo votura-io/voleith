@@ -1,7 +1,8 @@
-//! The parameter profiles of a level: the VOLE parameters of FAEST-λs and FAEST-λf (FAEST v2,
-//! faest-rs `Tau128Small`, `Tau128Fast` and their counterparts at 192 and 256, with the grinding
-//! parameter `WGRIND`), and those of FAEST v3 (Table 3.2 of its specification), whose vector
-//! commitment keys every leaf's `LeafHash` with one key.
+//! The parameter profiles of a level: the VOLE parameters of FAEST v3 (Table 3.2 of its
+//! specification), whose vector commitment keys every leaf's `LeafHash` with one key, the defaults
+//! since 0.5.0, and those of FAEST-λs and FAEST-λf v2 (faest-rs `Tau128Small`, `Tau128Fast` and
+//! their counterparts at 192 and 256, with the grinding parameter `WGRIND`), the defaults before,
+//! kept so that proofs made with them still verify.
 //!
 //! $`\tau`$ small VOLE instances share one GGM tree: $`\tau_1`$ of them have $`k`$ bits ($`2^k`$
 //! leaves) and $`\tau_0`$ have $`k - 1`$ bits. Their bits make up $`\lambda - w_{\mathrm{grind}}`$
@@ -220,49 +221,66 @@ pub struct Profile<L: Level> {
 }
 
 impl<L: Level> Profile<L> {
-    /// The small profile, the VOLE parameters of FAEST-λs v2: at $`\lambda = 128`$, $`\tau = 11`$
-    /// instances of 11 bits, `w_grind = 7`, `T_open = 102`, 22,528 leaves; at $`192`$, 16
-    /// instances, 4 of 12 bits and 12 of 11, `w_grind = 12`, `T_open = 162`, 40,960 leaves; at
-    /// $`256`$, 22 instances, 8 of 12 bits and 14 of 11, `w_grind = 6`, `T_open = 245`, 61,440
-    /// leaves.
+    /// The small profile, the VOLE parameters of FAEST-λs v3 (Table 3.2 of its specification). At
+    /// $`\lambda = 128`$, $`\tau = 11`$ instances of 11 bits, `w_grind = 7`, `T_open = 102`,
+    /// 22,528 leaves. At $`192`$, 16 instances, 4 of 12 bits and 12 of 11, `w_grind = 12`,
+    /// `T_open = 162`, 40,960 leaves. At $`256`$, 22 instances, 8 of 12 bits and 14 of 11,
+    /// `w_grind = 6`, `T_open = 225`, 61,440 leaves. Its vector commitment keys every leaf's
+    /// `LeafHash` with the same key, drawn from `iv`, and its name (`"faest-v3-128s"`) enters the
+    /// hash of the statement.
+    ///
+    /// Since 0.5.0. Before, the small profile had FAEST v2's parameters, now
+    /// [`Self::SMALL_V2`], and FAEST v3's were [`Self::SMALL_V3`]: a proof made with this profile
+    /// is one that 0.4.1 to 0.4.3 made with [`Self::SMALL_V3`], byte for byte.
     pub const SMALL: Self = Self {
         params: L::PROFILES[0],
         level: PhantomData,
     };
 
-    /// The fast profile, the VOLE parameters of FAEST-λf v2: at $`\lambda = 128`$, $`\tau = 16`$
-    /// instances, 8 of 8 bits and 8 of 7 bits, `w_grind = 8`, `T_open = 110`, 3,072 leaves; at
-    /// $`192`$, 24 instances, 16 of 8 bits and 8 of 7, `w_grind = 8`, `T_open = 163`, 5,120
-    /// leaves; at $`256`$, 32 instances, 24 of 8 bits and 8 of 7, `w_grind = 8`, `T_open = 246`,
-    /// 7,168 leaves.
+    /// The fast profile, the VOLE parameters of FAEST-λf v3, its vector commitment keyed as
+    /// [`Self::SMALL`]'s. At $`\lambda = 128`$, $`\tau = 17`$ instances, 1 of 8 bits and 16 of 7
+    /// bits, `w_grind = 8`, `T_open = 108`, 2,304 leaves. At $`192`$, 24 instances, 16 of 8 bits
+    /// and 8 of 7, `w_grind = 8`, `T_open = 163`, 5,120 leaves. At $`256`$, 33 instances, 17 of 8
+    /// bits and 16 of 7, `w_grind = 8`, `T_open = 229`, 6,400 leaves.
+    ///
+    /// Since 0.5.0. Before, the fast profile had FAEST v2's parameters, now [`Self::FAST_V2`]: a
+    /// proof made with this profile is one that 0.4.1 to 0.4.3 made with [`Self::FAST_V3`], byte
+    /// for byte.
     pub const FAST: Self = Self {
         params: L::PROFILES[1],
         level: PhantomData,
     };
 
-    /// Both profiles.
+    /// Both profiles, [`Self::SMALL`] and [`Self::FAST`].
     pub const ALL: [Self; 2] = [Self::SMALL, Self::FAST];
 
-    /// The small profile of FAEST v3, the VOLE parameters of FAEST-λs v3 (Table 3.2 of its
-    /// specification), whose vector commitment keys every leaf's `LeafHash` with the same key,
-    /// drawn from `iv`, where FAEST v2 keys each instance's leaves with a key of their own: at
-    /// $`\lambda = 128`$ and $`192`$ the parameters of [`Self::SMALL`], at $`256`$ those with
-    /// `T_open = 225`. Its proofs differ from those of [`Self::SMALL`], and the name of the profile
-    /// (`"faest-v3-128s"`) enters the hash of the statement.
-    pub const SMALL_V3: Self = Self {
-        params: L::PROFILES_V3[0],
+    /// The small profile of FAEST v2, the VOLE parameters of FAEST-λs v2, the small profile before
+    /// 0.5.0: a proof made with it is one that 0.4.3 and the versions before it made with
+    /// [`Self::SMALL`], byte for byte, and its name (`"faest-v2-128s"`) enters the hash of the
+    /// statement. Its vector commitment keys the leaves of each instance with a key of their own,
+    /// drawn in order from H0's output (FAEST v2 as faest-rs implements it). At $`\lambda = 128`$
+    /// and $`192`$ the parameters of [`Self::SMALL`], at $`256`$ those with `T_open = 245`.
+    pub const SMALL_V2: Self = Self {
+        params: L::PROFILES_V2[0],
         level: PhantomData,
     };
 
-    /// The fast profile of FAEST v3, the VOLE parameters of FAEST-λf v3, its vector commitment
-    /// keyed as [`Self::SMALL_V3`]'s: at $`\lambda = 128`$, $`\tau = 17`$ instances, 1 of 8 bits
-    /// and 16 of 7 bits, `w_grind = 8`, `T_open = 108`, 2,304 leaves; at $`192`$ the parameters of
-    /// [`Self::FAST`]; at $`256`$, 33 instances, 17 of 8 bits and 16 of 7, `w_grind = 8`,
-    /// `T_open = 229`, 6,400 leaves.
-    pub const FAST_V3: Self = Self {
-        params: L::PROFILES_V3[1],
+    /// The fast profile of FAEST v2, the VOLE parameters of FAEST-λf v2, the fast profile before
+    /// 0.5.0, its vector commitment keyed as [`Self::SMALL_V2`]'s. At $`\lambda = 128`$,
+    /// $`\tau = 16`$ instances, 8 of 8 bits and 8 of 7 bits, `w_grind = 8`, `T_open = 110`, 3,072
+    /// leaves. At $`192`$ the parameters of [`Self::FAST`]. At $`256`$, 32 instances, 24 of 8 bits
+    /// and 8 of 7, `w_grind = 8`, `T_open = 246`, 7,168 leaves.
+    pub const FAST_V2: Self = Self {
+        params: L::PROFILES_V2[1],
         level: PhantomData,
     };
+
+    /// [`Self::SMALL`], under the name that FAEST v3's small profile had in 0.4.1 to 0.4.3, when
+    /// FAEST v2's were the defaults.
+    pub const SMALL_V3: Self = Self::SMALL;
+
+    /// [`Self::FAST`], under the name that FAEST v3's fast profile had in 0.4.1 to 0.4.3.
+    pub const FAST_V3: Self = Self::FAST;
 
     /// The profile of `params`, which must be parameters of this level (FAEST v3's for
     /// [`crate::faest`]).
@@ -273,8 +291,8 @@ impl<L: Level> Profile<L> {
         }
     }
 
-    /// The name of the profile, which enters the hash of the statement (`"faest-v2-128s"`,
-    /// `"faest-v2-128f"`).
+    /// The name of the profile, which enters the hash of the statement: `"faest-v3-128s"` for
+    /// [`Self::SMALL`] at $`\lambda = 128`$, `"faest-v2-128f"` for [`Self::FAST_V2`].
     pub const fn name(&self) -> &'static str {
         self.params.name
     }
@@ -421,7 +439,12 @@ mod tests {
 
     #[test]
     fn the_instances_cover_delta_and_the_leaves() {
-        for p in Profile::<L128>::ALL {
+        for p in [
+            Profile::<L128>::SMALL,
+            Profile::FAST,
+            Profile::SMALL_V2,
+            Profile::FAST_V2,
+        ] {
             let bits: usize = (0..p.tau()).map(|i| p.depth(i)).sum();
             assert_eq!(bits, p.delta_bits(), "{}", p.name());
             let leaves: usize = (0..p.tau()).map(|i| p.leaves_of(i)).sum();
@@ -446,6 +469,32 @@ mod tests {
             assert!(seen.iter().all(|&s| s));
         }
         assert_eq!(Profile::<L128>::SMALL.leaves(), 22_528);
-        assert_eq!(Profile::<L128>::FAST.leaves(), 3_072);
+        assert_eq!(Profile::<L128>::FAST.leaves(), 2_304);
+        assert_eq!(Profile::<L128>::SMALL_V2.leaves(), 22_528);
+        assert_eq!(Profile::<L128>::FAST_V2.leaves(), 3_072);
+    }
+
+    /// The defaults are FAEST v3's profiles, under their names of 0.4, and FAEST v2's keep theirs.
+    #[test]
+    fn the_defaults_are_faest_v3() {
+        assert_eq!(Profile::<L128>::SMALL, Profile::SMALL_V3);
+        assert_eq!(Profile::<L128>::FAST, Profile::FAST_V3);
+        let names = |p: [Profile<L128>; 4]| p.map(|p| p.name());
+        assert_eq!(
+            names([
+                Profile::SMALL,
+                Profile::FAST,
+                Profile::SMALL_V2,
+                Profile::FAST_V2
+            ]),
+            [
+                "faest-v3-128s",
+                "faest-v3-128f",
+                "faest-v2-128s",
+                "faest-v2-128f"
+            ]
+        );
+        assert!(Profile::<L128>::SMALL.one_uhash() && Profile::<L128>::FAST.one_uhash());
+        assert!(!Profile::<L128>::SMALL_V2.one_uhash() && !Profile::<L128>::FAST_V2.one_uhash());
     }
 }

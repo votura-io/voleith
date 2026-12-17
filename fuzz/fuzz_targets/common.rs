@@ -115,9 +115,15 @@ impl TryCryptoRng for Deterministic {}
 /// The context string of every proof here.
 pub const CTX: &[u8] = b"fuzz";
 
-/// The four cases: both profiles, at the degrees 2 and 3.
+/// The eight cases: both profiles (FAEST v3's) and both of FAEST v2 (bit 2 of `selector`), at the
+/// degrees 2 and 3.
 pub fn case(selector: u8) -> (Profile<L128>, Products) {
-    let profile = Profile::<L128>::ALL[usize::from(selector & 1)];
+    let profiles = if selector & 4 == 0 {
+        Profile::<L128>::ALL
+    } else {
+        [Profile::SMALL_V2, Profile::FAST_V2]
+    };
+    let profile = profiles[usize::from(selector & 1)];
     let degree = 2 + usize::from((selector >> 1) & 1);
     (profile, Products { degree, groups: 5 })
 }
@@ -133,7 +139,7 @@ pub fn proof_len(profile: &Profile<L128>, st: &Products) -> usize {
 pub fn valid(selector: u8) -> &'static (Profile<L128>, Products, Vec<u8>) {
     static PROOFS: OnceLock<Vec<(Profile<L128>, Products, Vec<u8>)>> = OnceLock::new();
     let proofs = PROOFS.get_or_init(|| {
-        (0..4u8)
+        (0..8u8)
             .map(|sel| {
                 let (profile, st) = case(sel);
                 let mut rng = Deterministic(0x9e37_79b9_7f4a_7c15 ^ u64::from(sel));
@@ -143,5 +149,5 @@ pub fn valid(selector: u8) -> &'static (Profile<L128>, Products, Vec<u8>) {
             })
             .collect()
     });
-    &proofs[usize::from(selector & 3)]
+    &proofs[usize::from(selector & 7)]
 }

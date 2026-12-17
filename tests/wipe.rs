@@ -408,12 +408,26 @@ fn the_vole_commitment_frees_no_secret() {
     vole_commitment_at::<L256>();
 }
 
-/// [`the_vole_commitment_frees_no_secret`] at the level `L`.
+/// [`the_vole_commitment_frees_no_secret`] at the level `L`, under both profiles, FAEST v3's, and
+/// both of FAEST v2, whose vector commitment keys its leaves otherwise. With the feature
+/// `parallel` under FAEST v3's only: each commitment enters rayon's pool once
+/// (`vole::commit_in_pool`), and this binary must make fewer than 63 entries in all
+/// ([`a_proof_frees_no_secret`]).
 fn vole_commitment_at<L: Level>() {
     let zeroize = cfg!(feature = "zeroize");
     let mut seed = L::Seed::ZERO;
     seed.as_bytes_mut().fill(0x11);
-    for profile in Profile::<L>::ALL {
+    let profiles: &[Profile<L>] = if cfg!(feature = "parallel") {
+        &Profile::ALL
+    } else {
+        &[
+            Profile::SMALL,
+            Profile::FAST,
+            Profile::SMALL_V2,
+            Profile::FAST_V2,
+        ]
+    };
+    for &profile in profiles {
         let lhat_bytes = 1_500;
         let mut commitment = None;
         let during = watch(|| {

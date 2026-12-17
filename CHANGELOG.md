@@ -3,6 +3,54 @@
 All notable changes to this crate are listed here. The crate follows [semantic
 versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
+## [Unreleased]
+
+### Changed (breaking)
+
+- `Profile::SMALL` and `Profile::FAST` have the VOLE parameters of FAEST v3 (Table 3.2 of its
+  specification) at every level, and their vector commitment keys every leaf's LeafHash with the
+  same key, drawn from `iv`: those of `Profile::SMALL_V3` and `Profile::FAST_V3` since 0.4.1. At
+  λ = 128 the fast profile has 17 instances, 1 of 8 bits and 16 of 7, and `T_open = 108`, 2,304
+  leaves against 3,072, and at 256 the small profile has `T_open = 225` and the fast one 33
+  instances, 17 of 8 bits and 16 of 7, and `T_open = 229`, 6,400 leaves against 7,168. Their names,
+  which enter the hash of the statement, are "faest-v3-128s" and the like. So every proof that they
+  make differs from 0.4's, and a proof that 0.4 made with them does not verify under them, while no
+  type or signature of the API changes: a break that cargo-semver-checks cannot see. A proof under
+  `SMALL` or `FAST` is byte for byte one that 0.4.1 to 0.4.3 made under `SMALL_V3` or `FAST_V3`
+  (`tests/pinned_proofs.rs`). The signatures of FAEST and FAEST-EM already follow v3 and do not
+  change (their known answers).
+- Their proofs have the sizes of FAEST v2's at 128s, 192s and 192f, ℓ/8 + 16d + 18 bytes more at
+  128f (5.5 to 6.1 % for the statements of the benchmarks), 640 bytes fewer at 256s, and
+  ℓ/8 + 32d − 446 bytes more at 256f (1.7 to 2.6 % for those statements, 378 bytes fewer for the
+  products of degree 2 of the tests). At 256s the prover tries about 538 counters of its grinding a
+  proof where FAEST v2's tried 64, as fewer openings fit in 225 nodes than in 245 (a Monte Carlo
+  estimate, 200,000 draws), a fraction of a millisecond. The peaks of `tests/peak_heap.rs` are 0.84
+  to 1.00 times those of FAEST v2's profiles at 128f (median 0.97) and 0.92 to 1.00 at 256f (median
+  0.98), with fewer leaves, and within 0.1 % elsewhere.
+
+### Added
+
+- `Profile::SMALL_V2` and `Profile::FAST_V2` at every level: the profiles of FAEST v2, the defaults
+  until 0.4.3, under which a proof is byte for byte one that 0.4.3 and the versions before it made
+  under `SMALL` and `FAST`, so that a verifier can check those proofs and a prover make them for a
+  verifier that has not moved. Their names enter the hash of the statement as before
+  ("faest-v2-128s" and the like). `SMALL_V3` and `FAST_V3` stay, as other names of `SMALL` and
+  `FAST`.
+
+### Changed
+
+- The tests follow the defaults. `tests/pinned_proofs.rs` checks its tables of FAEST v3's profiles
+  under `SMALL` and `FAST` and those of FAEST v2's under `SMALL_V2` and `FAST_V2`, the tables
+  unchanged. `tests/peak_heap.rs` measures every statement under the defaults (132 new pins) and
+  two of them under FAEST v2's profiles, as it did FAEST v3's. The test vectors of faest-rs run
+  under FAEST v2's profiles. The tests of completeness and tampering, the stack depth, the fuzz
+  targets (eight cases) and the wiping of the VOLE commitment cover the profiles of both versions,
+  the last with the feature `parallel` only the defaults, so that the binary keeps below 63 entries
+  into rayon's pool. Memcheck's check takes FAEST v2's profiles where it took FAEST v3's.
+- The specification, `docs/design.md`, `docs/testing.md` and the README give FAEST v3's parameters
+  as the defaults, and the README's table the times of 0.5.0's code on an Apple M4. The README has
+  the badges of crates.io, docs.rs, CI, the MSRV and the license.
+
 ## [0.4.3] - 2026-12-17
 
 FAEST's and FAEST-EM's gate labels by the method of the four Russians, at the cost of a kept buffer

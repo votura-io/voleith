@@ -28,13 +28,15 @@ single message. voleith differs from FAEST version 2 in three ways, which
   instead of `H4(iv_pre)`, against a multi-target attack on the leaf commitments. And `iv_pre`
   is hashed into `chall1`, against malleability through collisions of the 128-bit IV.
 
-The security level is a type, a parameter of the profile and of `prove` and `verify`: `L128`,
-`L192` and `L256`, λ = 128, 192 and 256, the last two since 0.3.1. `Profile::<L>::SMALL` and
-`Profile::<L>::FAST` have the VOLE parameters of FAEST-λs and FAEST-λf, version 2. A statement's
-`prepare` and `constraints` take the level as a parameter and work in its field (`L::Field`:
-`Gf128`, `Gf192` or `Gf256`), so that a statement written once proves at every level. The code is
-in the module `proof`, generic over the level, and the levels in `level`: what changes with λ, the
-sizes, the field, AES-λ, the XOF of the oracles and the hashes, is the level's.
+The security level is a type, a parameter of the profile and of `prove` and `verify`: `L128`, `L192`
+and `L256`, λ = 128, 192 and 256, the last two since 0.3.1. `Profile::<L>::SMALL` and
+`Profile::<L>::FAST` have the VOLE parameters of FAEST-λs and FAEST-λf, version 3, since 0.5.0,
+whose vector commitment keys every leaf's LeafHash with one key, and `Profile::<L>::SMALL_V2` and
+`Profile::<L>::FAST_V2` those of version 2, the defaults before, for proofs made with them. A
+statement's `prepare` and `constraints` take the level as a parameter and work in its field
+(`L::Field`: `Gf128`, `Gf192` or `Gf256`), so that a statement written once proves at every level.
+The code is in the module `proof`, generic over the level, and the levels in `level`: what changes
+with λ, the sizes, the field, AES-λ, the XOF of the oracles and the hashes, is the level's.
 
 ## Building blocks from FAEST
 

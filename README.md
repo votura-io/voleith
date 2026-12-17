@@ -13,7 +13,8 @@ voleith proves that you know a secret bit string, the witness, that satisfies a 
 polynomial constraints, and reveals nothing else about it. You write the constraints, of any
 degree. Proofs are non-interactive and rest on symmetric primitives only, AES and SHAKE, as in
 [FAEST](https://faest.info), the post-quantum signature scheme whose building blocks voleith
-reuses (version 2 of its specification), at its three security levels, 128, 192 and 256 bits.
+reuses, with the parameters of version 3 of its specification, at its three security levels, 128,
+192 and 256 bits.
 
 Gadgets come with it: one block of SHAKE256, the verification equation of the UOV signature
 scheme ([quadric-uov](https://crates.io/crates/quadric-uov)), and the one-way functions of FAEST and
@@ -24,7 +25,9 @@ voleith also signs: FAEST version 3 itself, the NIST round 3 submission, and its
 each at its six parameter sets, with the keys and signatures of their known answers reproduced byte
 for byte (`voleith::faest`, `voleith::faest::em`).
 
-Version 0.4, not audited. Proofs at the 128-bit level are the same byte for byte as those of 0.1.0.
+Version 0.4, not audited. Since 0.5.0 the default profiles have the parameters of FAEST v3, and
+proofs under FAEST v2's, `Profile::SMALL_V2` and `Profile::FAST_V2`, are at the 128-bit level the
+same byte for byte as those of 0.1.0.
 
 ## Usage
 
@@ -118,20 +121,23 @@ how it is built.
 ## Proof size and speed
 
 The security level is a parameter of the profile: `L128`, `L192` or `L256`, with the VOLE
-parameters of FAEST-λs and FAEST-λf in its two profiles, `Profile::<L>::SMALL` for shorter proofs
-and `Profile::<L>::FAST` for faster ones, and those of FAEST v3 in `Profile::<L>::SMALL_V3` and
-`Profile::<L>::FAST_V3`. A statement proves at every level as it is. At the
-128-bit level, measured on an Apple M4 with one thread, the median of 24 runs of voleith 0.3.0
-(small / fast):
+parameters of FAEST-λs and FAEST-λf version 3 in its two profiles, `Profile::<L>::SMALL` for
+shorter proofs and `Profile::<L>::FAST` for faster ones. Those of version 2, the defaults before
+0.5.0, stay as `Profile::<L>::SMALL_V2` and `Profile::<L>::FAST_V2`, so that proofs made with them
+still verify. A statement proves at every level as it is. At the 128-bit level, measured on an
+Apple M4 with one thread, the median of 16 rounds of voleith 0.5.0's code (small / fast):
 
 | statement | proof | prove | verify |
 |---|---|---|---|
-| SHAKE256 preimage, degree 16 | 14.3 / 20.1 kB | 5.72 / 2.77 ms | 3.33 / 0.66 ms |
-| UOV signature on a secret message, degree 16 | 15.7 / 22.2 kB | 6.49 / 3.56 ms | 3.99 / 1.15 ms |
-| SHAKE256 preimage, degree 2 | 53.6 / 77.3 kB | 11.0 / 2.46 ms | 10.3 / 1.89 ms |
+| SHAKE256 preimage, degree 16 | 14.3 / 21.2 kB | 5.56 / 2.64 ms | 3.33 / 0.574 ms |
+| UOV signature on a secret message, degree 16 | 15.7 / 23.4 kB | 6.53 / 3.38 ms | 3.98 / 1.03 ms |
+| SHAKE256 preimage, degree 2 | 53.6 / 82.0 kB | 10.9 / 2.14 ms | 10.1 / 1.56 ms |
 
-At the 192- and 256-bit levels, proofs are 1.5 to 1.8 and 2.1 to 2.9 times larger, and on the
-M4 take 2.2 to 3.1 and 3.8 to 6.7 times as long to prove.
+Against FAEST v2's profiles, the defaults before, the fast profile's proofs are 5.5 to 6.1 % larger
+and take 0.89 to 0.98 times the time to prove and 0.85 to 0.93 to verify, with 2,304 leaves
+rather than 3,072, and the small profile has the same parameters and sizes.
+At the 192- and 256-bit levels, proofs are 1.4 to 1.8 and 2.0 to 2.9 times larger, and on the M4
+take 1.8 to 2.7 and 2.5 to 4.8 times as long to prove.
 
 With the feature `parallel` and 4 threads, `prove` proves the first two in 2.59 / 1.29 ms and
 3.11 / 1.76 ms on the desktop in use, whose runs vary by about 10 %. A proof keeps its large

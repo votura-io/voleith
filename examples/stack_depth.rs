@@ -127,7 +127,7 @@ impl Largest {
     }
 }
 
-/// The report for a proof of `st` under each profile of the level `L`, FAEST v2's and v3's,
+/// The report for a proof of `st` under each profile of the level `L`, FAEST v3's and v2's,
 /// printed.
 fn proofs<L: Level, S: Statement>(name: &str, st: &S, w: &[u8], largest: &mut Largest) {
     let wipe = if L::LAMBDA == 128 {
@@ -138,8 +138,8 @@ fn proofs<L: Level, S: Statement>(name: &str, st: &S, w: &[u8], largest: &mut La
     for profile in [
         Profile::<L>::SMALL,
         Profile::<L>::FAST,
-        Profile::<L>::SMALL_V3,
-        Profile::<L>::FAST_V3,
+        Profile::<L>::SMALL_V2,
+        Profile::<L>::FAST_V2,
     ] {
         let mut rng = ShakeRng::new("stack depth");
         let report = deepest(wipe, || {

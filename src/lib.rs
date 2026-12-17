@@ -10,7 +10,8 @@
 //!
 //! * The security level is a parameter of the profile: [`L128`], [`L192`] or [`L256`],
 //!   $`\lambda = 128`$, $`192`$ or $`256`$. [`Profile::SMALL`] gives shorter proofs and
-//!   [`Profile::FAST`] faster ones, with the parameters of FAEST-λs and FAEST-λf.
+//!   [`Profile::FAST`] faster ones, with the parameters of FAEST-λs and FAEST-λf v3 since 0.5.0,
+//!   and [`Profile::SMALL_V2`] and [`Profile::FAST_V2`] those of FAEST v2, the defaults before.
 //!   A statement proves at every level as it is.
 //! * [`gadgets`] constrain one block of SHAKE256, the verification equation of UOV, and the one-way
 //!   functions of FAEST and FAEST-EM, AES and Rijndael.

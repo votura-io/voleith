@@ -57,13 +57,13 @@ expansion!(Expansion256, [u8; 32]);
 /// The level's items over the key `[u8; $n]`, $`B`$ blocks of AES per node and $`2B`$ per leaf.
 macro_rules! wide_level {
     ($level:ident, $lambda:literal, $field:ty, $n:literal, $node_blocks:literal, $leaf_blocks:literal,
-     $s:ident, $f:ident, $s3:ident, $f3:ident, $expansion:ident, $leaf_hash:path) => {
+     $s:ident, $f:ident, $s2:ident, $f2:ident, $expansion:ident, $leaf_hash:path) => {
         impl Level for $level {
             const LAMBDA: usize = $lambda;
             type Field = $field;
             type ChallengeBytes = [u8; 3 * $n + 8];
             const PROFILES: [Params; 2] = [Params::$s, Params::$f];
-            const PROFILES_V3: [Params; 2] = [Params::$s3, Params::$f3];
+            const PROFILES_V2: [Params; 2] = [Params::$s2, Params::$f2];
             type Seed = [u8; $n];
             type LeafCom = [u8; 3 * $n];
             type Com = [u8; 2 * $n];
@@ -181,10 +181,10 @@ wide_level!(
     24,
     3,
     6,
-    FAEST_192S,
-    FAEST_192F,
     FAEST_V3_192S,
     FAEST_V3_192F,
+    FAEST_192S,
+    FAEST_192F,
     Expansion192,
     crate::uhash::wide::leaf_hash192
 );
@@ -195,10 +195,10 @@ wide_level!(
     32,
     4,
     8,
-    FAEST_256S,
-    FAEST_256F,
     FAEST_V3_256S,
     FAEST_V3_256F,
+    FAEST_256S,
+    FAEST_256F,
     Expansion256,
     crate::uhash::wide::leaf_hash256
 );

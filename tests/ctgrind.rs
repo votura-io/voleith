@@ -17,20 +17,20 @@
 //! `VOLEITH_AES` set to `armv8`, `aes-ni`, `vaes` or `aes crate`, unless that is the AES of the
 //! PRG.
 //!
-//! At λ = 128 it proves, under both profiles, products of bits at the degrees 3 and 5 (passes of
-//! four points and of one), the first also under FAEST v3's profiles, products in the embedded
-//! GF(2⁸), a SHAKE256 preimage under both
-//! layouts of the gadget (degree 2 and 16), the UOV equation, and the UOV verification circuit
-//! under both layouts (statements of `tests/common`), makes each proof public as a verifier
-//! receives it and verifies it, and has the prover refuse false witnesses. At 192 and 256, whose
-//! code differs in the field, AES, SHAKE256 and the hashes but runs the same steps, it proves under
-//! the fast profile products at the degree 3 (also under FAEST v3's), the embedded products, the preimage at the degree 16,
-//! and the UOV equation and circuit (degree 16) with the parameters of the level (uov-III,
-//! uov-V). It then makes a FAEST v3 key pair and a signature with each of FAEST's six parameter
-//! sets: the AES key is secret, and key generation makes the block `x`, the public key and
-//! whether it discards a draw public, as FAEST does. The same with FAEST-EM's six sets, whose
-//! secret is the plaintext of Rijndael. Without the feature `ctgrind`, or outside Valgrind, it
-//! runs the same operations and checks nothing, and fails if `CTGRIND_REQUIRED=1`.
+//! At λ = 128 it proves, under both profiles (FAEST v3's), products of bits at the degrees 3 and 5
+//! (passes of four points and of one), the first also under FAEST v2's profiles, products in the
+//! embedded GF(2⁸), a SHAKE256 preimage under both layouts of the gadget (degree 2 and 16), the UOV
+//! equation, and the UOV verification circuit under both layouts (statements of `tests/common`),
+//! makes each proof public as a verifier receives it and verifies it, and has the prover refuse
+//! false witnesses. At 192 and 256, whose code differs in the field, AES, SHAKE256 and the hashes
+//! but runs the same steps, it proves under the fast profile products at the degree 3 (also under
+//! FAEST v2's fast profile), the embedded products, the preimage at the degree 16, and the UOV
+//! equation and circuit (degree 16) with the parameters of the level (uov-III, uov-V). It then
+//! makes a FAEST v3 key pair and a signature with each of FAEST's six parameter sets: the AES key
+//! is secret, and key generation makes the block `x`, the public key and whether it discards a draw
+//! public, as FAEST does. The same with FAEST-EM's six sets, whose secret is the plaintext of
+//! Rijndael. Without the feature `ctgrind`, or outside Valgrind, it runs the same operations and
+//! checks nothing, and fails if `CTGRIND_REQUIRED=1`.
 //!
 //! With `CTGRIND_PROFILES=fast` it checks only the fast profile at λ = 128, as at 192 and 256, and
 //! only FAEST's and FAEST-EM's fast sets: the same code with other parameters (fewer leaves per
@@ -179,18 +179,19 @@ fn main() {
             &mut rng,
         );
     }
-    // FAEST v3's profiles, whose vector commitment keys every leaf's LeafHash with one key
-    let v3: &[Profile<L128>] = if small {
-        &[Profile::<L128>::SMALL_V3, Profile::<L128>::FAST_V3]
+    // FAEST v2's profiles, whose vector commitment keys each instance's leaves with a key of
+    // their own
+    let v2: &[Profile<L128>] = if small {
+        &[Profile::<L128>::SMALL_V2, Profile::<L128>::FAST_V2]
     } else {
-        &[Profile::<L128>::FAST_V3]
+        &[Profile::<L128>::FAST_V2]
     };
     let st = Products {
         degree: 3,
         groups: 7,
     };
     let w = st.witness(&mut ShakeRng::new("ctgrind products"));
-    check("products, degree 3", &st, &w, Some(0), v3, &mut rng);
+    check("products, degree 3", &st, &w, Some(0), v2, &mut rng);
     let st = ByteProducts { n: 20 };
     let w = st.witness(&mut ShakeRng::new("ctgrind byte products"));
     check("byte products", &st, &w, Some(2), all, &mut rng);
@@ -287,7 +288,7 @@ fn wide<L: Level>(uov: &uov::Params, rng: &mut SecretRng) {
         &st,
         &w,
         Some(0),
-        &[Profile::<L>::FAST, Profile::<L>::FAST_V3],
+        &[Profile::<L>::FAST, Profile::<L>::FAST_V2],
         rng,
     );
     let st = ByteProducts { n: 20 };

@@ -13,9 +13,10 @@ and wiping are described in [side-channels.md](side-channels.md).
 
 * products in GF(2¹²⁸), GF(2¹⁹²) and GF(2²⁵⁶), and the embedding of GF(2⁸) into each
 * `LeafHash`, the leaf commitment, `VOLEHash` and `ZKHash`
-* the commitment, opening and reconstruction of the vector commitment under both profiles: every
-  key, seed and leaf commitment
-* `VOLECommit` and `VOLEReconstruct` under both profiles: `u`, `V`, the corrections and `Q`
+* the commitment, opening and reconstruction of the vector commitment under both profiles of
+  FAEST v2 (`Profile::SMALL_V2` and `Profile::FAST_V2`): every key, seed and leaf commitment
+* `VOLECommit` and `VOLEReconstruct` under both profiles of FAEST v2: `u`, `V`, the corrections and
+  `Q`
 
 Unit tests check the random oracles against the known answers of faest-rs, H0 and H1 over
 SHAKE128 and H1 over SHAKE256, and AES-192 and AES-256 against FIPS 197 (its examples, and every
@@ -46,25 +47,25 @@ of both one-way functions alone at every level, and has the prover refuse false 
 ## Proofs
 
 `tests/proofs.rs` checks at every level that honest proofs verify, at degrees 2, 3, 5, 8 and 16
-under both profiles, and for a statement of products in GF(2⁸) that uses coefficients from the
-challenge. It also checks that the verifier rejects:
+under both profiles, FAEST v3's, and both of FAEST v2, and for a statement of products in GF(2⁸)
+that uses coefficients from the challenge. It also checks that the verifier rejects:
 
 * false statements, proved by a prover that skips its own check (`proof::prove_unchecked`)
-* a proof with any of its fields changed: every 97th byte under both profiles at λ = 128, and
-  about forty bytes spread over a proof under the fast profile at 192 and 256, with the last byte
-  of each field
-* a proof with any single bit flipped, under both profiles at λ = 128 (an ignored test that CI
-  runs: the encoding is the same code at every level)
+* a proof with any of its fields changed: every 97th byte under the profiles of FAEST v3 and v2 at
+  λ = 128, and about forty bytes spread over a proof under the fast profiles of both at 192 and
+  256, with the last byte of each field
+* a proof with any single bit flipped, under both profiles and FAEST v2's fast profile at λ = 128
+  (an ignored test that CI runs: the encoding is the same code at every level)
 * a proof checked with another context, another statement, another profile or another level
 * a proof of the wrong length, a challenge that was not ground, and a malformed opening
 
 ## Fuzzing
 
 `fuzz/` has cargo-fuzz targets for `verify`: arbitrary bytes cut or padded to the length of a proof,
-and valid proofs with changes that the fuzzer chooses, and one for `faest::verify` and one for
-`faest::em::verify`, valid signatures of the six sets of each with changes that it chooses. Every
-changed proof or signature must be refused without a panic, and every unchanged one accepted. CI
-runs each target for a minute.
+and valid proofs with changes that the fuzzer chooses, under both profiles and both of FAEST v2, and
+one for `faest::verify` and one for `faest::em::verify`, valid signatures of the six sets of each
+with changes that it chooses. Every changed proof or signature must be refused without a panic, and
+every unchanged one accepted. CI runs each target for a minute.
 
 ## Gadgets
 
@@ -79,19 +80,21 @@ RustCrypto's Keccak-f[1600], χ⁻¹ against χ, and one block against SHAKE256.
 ## Pinned proofs
 
 `tests/pinned_proofs.rs` records the length and SHA-256 of 20 proofs at each level made from a
-deterministic random number generator, covering every kind of statement above under both
-profiles. Those of λ = 128 were recorded with 0.1.0, and those of 192 and 256 with 0.3.1, so a
-release that keeps them makes the same proofs. CI checks them with the instructions of each runner
-and with the portable code, so that every backend makes the same proofs.
+deterministic random number generator, covering every kind of statement above under both profiles,
+FAEST v3's, and again under both of FAEST v2. Those of FAEST v2's profiles were recorded at λ = 128
+with 0.1.0 and at 192 and 256 with 0.3.1, when they were the defaults, and those of FAEST v3's with
+0.4.1, so a release that keeps them makes the same proofs. CI checks them with the instructions of
+each runner and with the portable code, so that every backend makes the same proofs.
 
 ## Peak heap
 
 `tests/peak_heap.rs` counts the bytes that one proof and one verification of each statement of the
-tests allocate at their peak, at each profile and level, and those of signing and verifying with
-FAEST and FAEST-EM at each of their sets, 204 cases, with a global allocator that counts. The
-kept buffers are released before each call, so that the call allocates every buffer it uses, and
-after the calls the process must hold what it held before. The peaks are pinned for Linux on
-x86-64 with the default features: one above its pin fails. The other builds print theirs.
+tests allocate at their peak, at each profile and level (FAEST v2's profiles for two of them), and
+those of signing and verifying with FAEST and FAEST-EM at each of their sets, 204 cases, with a
+global allocator that counts. The kept buffers are released before each call, so that the call
+allocates every buffer it uses, and after the calls the process must hold what it held before. The
+peaks are pinned for Linux on x86-64 with the default features: one above its pin fails. The other
+builds print theirs.
 
 ## Unit tests
 

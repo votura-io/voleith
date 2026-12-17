@@ -145,13 +145,13 @@ fn byte_witness<R: RngExt>(n: usize, rng: &mut R) -> Vec<u8> {
         .collect()
 }
 
-/// The profiles of FAEST v2 and of FAEST v3 at the level `L`.
+/// The profiles of FAEST v3, the defaults, and of FAEST v2 at the level `L`.
 fn profiles<L: Level>() -> [Profile<L>; 4] {
     [
         Profile::SMALL,
         Profile::FAST,
-        Profile::SMALL_V3,
-        Profile::FAST_V3,
+        Profile::SMALL_V2,
+        Profile::FAST_V2,
     ]
 }
 
@@ -246,7 +246,7 @@ fn false_statements_are_rejected() {
 
 /// Every byte position class of the proof, flipped, is rejected: corrections, `ũ`, `d`, the
 /// `ã_k`, the leaf commitments, the nodes, `chall3`, `iv_pre` and the counter. Every 97th byte at
-/// λ = 128 under the profiles of FAEST v2 and v3. At 192 and 256, whose verifications cost several
+/// λ = 128 under the profiles of FAEST v3 and v2. At 192 and 256, whose verifications cost several
 /// times more (ten times more with the portable products and the `aes` crate's AES), under both
 /// fast profiles, about forty positions spread over the proof: the encoding is the same code at
 /// every level.
@@ -256,7 +256,7 @@ fn tampered_proofs_are_rejected_at<L: Level>() {
     let profiles: &[Profile<L>] = if L::LAMBDA == 128 {
         &profiles::<L>()
     } else {
-        &[Profile::<L>::FAST, Profile::<L>::FAST_V3]
+        &[Profile::<L>::FAST, Profile::<L>::FAST_V2]
     };
     for &profile in profiles {
         let st = Products {
@@ -300,8 +300,8 @@ fn tampered_proofs_are_rejected() {
 }
 
 /// Every bit of a proof, flipped alone, is refused: no bit of the encoding is left unbound, under
-/// both profiles of FAEST v2 and the fast one of FAEST v3, whose vector commitment keys its leaves
-/// otherwise. Ignored by default, as it verifies tens of thousands of proofs:
+/// both profiles of FAEST v3, the defaults, and the fast one of FAEST v2, whose vector commitment
+/// keys its leaves otherwise. Ignored by default, as it verifies tens of thousands of proofs:
 /// `cargo test --release --test proofs -- --ignored every_bit`. At $`\lambda = 128`$: the encoding
 /// is the same code at every level, which `tampered_proofs_are_rejected` samples at each.
 #[test]
@@ -311,7 +311,7 @@ fn every_bit_of_a_proof_is_bound() {
     for profile in [
         Profile::<L128>::SMALL,
         Profile::<L128>::FAST,
-        Profile::<L128>::FAST_V3,
+        Profile::<L128>::FAST_V2,
     ] {
         let st = Products {
             degree: 2,
@@ -380,15 +380,15 @@ fn proofs_are_bound_to_context_statement_and_profile_at<L: Level>() {
         verify(&Profile::<L>::SMALL, &st, b"session 1", &proof),
         Err(Error::ProofLength { .. })
     ));
-    // FAEST v3's fast profile: another length at 128 and 256, the same parameters at 192, where
+    // FAEST v2's fast profile: another length at 128 and 256, the same parameters at 192, where
     // its name and its keys of LeafHash differ
-    assert!(verify(&Profile::<L>::FAST_V3, &st, b"session 1", &proof).is_err());
-    let v3 = prove(&Profile::<L>::FAST_V3, &st, &w, b"session 1", &mut rng).unwrap();
+    assert!(verify(&Profile::<L>::FAST_V2, &st, b"session 1", &proof).is_err());
+    let v2 = prove(&Profile::<L>::FAST_V2, &st, &w, b"session 1", &mut rng).unwrap();
     assert_eq!(
-        verify(&Profile::<L>::FAST_V3, &st, b"session 1", &v3),
+        verify(&Profile::<L>::FAST_V2, &st, b"session 1", &v2),
         Ok(())
     );
-    assert!(verify(&Profile::<L>::FAST, &st, b"session 1", &v3).is_err());
+    assert!(verify(&Profile::<L>::FAST, &st, b"session 1", &v2).is_err());
 }
 
 #[test]

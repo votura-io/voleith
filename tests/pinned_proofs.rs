@@ -2,13 +2,15 @@
 //! generator (`common::ShakeRng`), for every kind of statement that the tests use: products of
 //! bits at the degrees 2, 3, 5 and 16, embedded GF(2⁸) products with challenge coefficients, a
 //! SHAKE256 preimage under both layouts, the UOV equation, and the UOV verification circuit under
-//! both layouts, each under both profiles of FAEST v2 and both of FAEST v3, at every level (the
-//! UOV parameters of the level: uov-Ip at λ = 128, uov-III at 192, uov-V at 256).
+//! both layouts, each under both profiles of FAEST v3, the defaults, and both of FAEST v2, at every
+//! level (the UOV parameters of the level: uov-Ip at λ = 128, uov-III at 192, uov-V at 256).
 //!
 //! A change of any output fails here: of a proof, of the transcript, or of how much randomness the
-//! prover draws. A release that keeps its proofs keeps these tables. The table of λ = 128 was
-//! recorded with voleith 0.1.0, those of 192 and 256 with 0.3.1, those of FAEST v3's profiles with
-//! 0.4.1.
+//! prover draws. A release that keeps its proofs keeps these tables. The tables of FAEST v2's
+//! profiles were recorded under `Profile::SMALL` and `Profile::FAST`, the defaults before 0.5.0: at
+//! λ = 128 with voleith 0.1.0, at 192 and 256 with 0.3.1. Those of FAEST v3's were recorded with
+//! 0.4.1 under `Profile::SMALL_V3` and `Profile::FAST_V3`, the names of the defaults since 0.5.0.
+//! The name of the profile enters the hash of the statement, so each case names its profile.
 
 mod common;
 
@@ -24,8 +26,9 @@ use voleith::{
     prove, verify,
 };
 
-/// The case, the bytes of its proof and the SHA-256 of the proof, at $`\lambda = 128`$.
-const PINNED_128: &[(&str, usize, &str)] = &[
+/// The case, the bytes of its proof and the SHA-256 of the proof, at $`\lambda = 128`$, under FAEST
+/// v2's profiles.
+const PINNED_V2_128: &[(&str, usize, &str)] = &[
     (
         "products, degree 2, faest-v2-128s",
         2614,
@@ -129,7 +132,7 @@ const PINNED_128: &[(&str, usize, &str)] = &[
 ];
 
 /// At $`\lambda = 192`$.
-const PINNED_192: &[(&str, usize, &str)] = &[
+const PINNED_V2_192: &[(&str, usize, &str)] = &[
     (
         "products, degree 2, faest-v2-192s",
         5948,
@@ -233,7 +236,7 @@ const PINNED_192: &[(&str, usize, &str)] = &[
 ];
 
 /// At $`\lambda = 256`$.
-const PINNED_256: &[(&str, usize, &str)] = &[
+const PINNED_V2_256: &[(&str, usize, &str)] = &[
     (
         "products, degree 2, faest-v2-256s",
         11544,
@@ -410,40 +413,41 @@ fn proofs_are_pinned_at<L: Level>(
 
 #[test]
 fn proofs_are_pinned() {
-    proofs_are_pinned_at::<L128>(&Profile::ALL, &Params::IP, PINNED_128);
+    proofs_are_pinned_at::<L128>(&Profile::ALL, &Params::IP, PINNED_V3_128);
 }
 
 #[test]
 fn proofs_are_pinned_at_192() {
-    proofs_are_pinned_at::<L192>(&Profile::ALL, &Params::III, PINNED_192);
+    proofs_are_pinned_at::<L192>(&Profile::ALL, &Params::III, PINNED_V3_192);
 }
 
 #[test]
 fn proofs_are_pinned_at_256() {
-    proofs_are_pinned_at::<L256>(&Profile::ALL, &Params::V, PINNED_256);
+    proofs_are_pinned_at::<L256>(&Profile::ALL, &Params::V, PINNED_V3_256);
 }
 
-/// FAEST v3's profiles.
-fn v3<L: Level>() -> [Profile<L>; 2] {
-    [Profile::SMALL_V3, Profile::FAST_V3]
-}
-
-#[test]
-fn v3_proofs_are_pinned() {
-    proofs_are_pinned_at::<L128>(&v3(), &Params::IP, PINNED_V3_128);
+/// FAEST v2's profiles, the defaults before 0.5.0.
+fn v2<L: Level>() -> [Profile<L>; 2] {
+    [Profile::SMALL_V2, Profile::FAST_V2]
 }
 
 #[test]
-fn v3_proofs_are_pinned_at_192() {
-    proofs_are_pinned_at::<L192>(&v3(), &Params::III, PINNED_V3_192);
+fn v2_proofs_are_pinned() {
+    proofs_are_pinned_at::<L128>(&v2(), &Params::IP, PINNED_V2_128);
 }
 
 #[test]
-fn v3_proofs_are_pinned_at_256() {
-    proofs_are_pinned_at::<L256>(&v3(), &Params::V, PINNED_V3_256);
+fn v2_proofs_are_pinned_at_192() {
+    proofs_are_pinned_at::<L192>(&v2(), &Params::III, PINNED_V2_192);
 }
 
-/// The cases under FAEST v3's profiles at $`\lambda = 128`$, recorded with voleith 0.4.1.
+#[test]
+fn v2_proofs_are_pinned_at_256() {
+    proofs_are_pinned_at::<L256>(&v2(), &Params::V, PINNED_V2_256);
+}
+
+/// The cases under FAEST v3's profiles at $`\lambda = 128`$, recorded with voleith 0.4.1, then
+/// `Profile::SMALL_V3` and `Profile::FAST_V3`.
 const PINNED_V3_128: &[(&str, usize, &str)] = &[
     (
         "products, degree 2, faest-v3-128s",
