@@ -50,13 +50,6 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
 - The specification, `docs/design.md`, `docs/testing.md` and the README give FAEST v3's parameters
   as the defaults, and the README's table the times of 0.5.0's code on an Apple M4. The README has
   the badges of crates.io, docs.rs, CI, the MSRV and the license.
-- side-channel-toolkit 0.2.3 in the lockfiles of the crate and of fuzz/. Its `wipe` writes with
-  `memset` and then hands the bytes to an empty block of inline assembly that the compiler must take
-  as reading them, where it made volatile writes of eight bytes, two to five times faster for 4 to
-  164 KB, and every wipe of voleith goes through it: its buffers, its secrets, and the stack after a
-  proof, a signature and a task of `parallel`. Its `timing` starts each measurement at a random
-  point of a step of the clock, which CI's timing screen uses. The sources of its assembly checker
-  are those of 0.2.2, which CI keeps.
 
 ## [0.4.3] - 2026-12-17
 
