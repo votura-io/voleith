@@ -25,7 +25,7 @@ voleith also signs: FAEST version 3 itself, the NIST round 3 submission, and its
 each at its six parameter sets, with the keys and signatures of their known answers reproduced byte
 for byte (`voleith::faest`, `voleith::faest::em`).
 
-Version 0.4, not audited. Since 0.5.0 the default profiles have the parameters of FAEST v3, and
+Version 0.5, not audited. Since 0.5.0 the default profiles have the parameters of FAEST v3, and
 proofs under FAEST v2's, `Profile::SMALL_V2` and `Profile::FAST_V2`, are at the 128-bit level the
 same byte for byte as those of 0.1.0.
 
@@ -33,7 +33,7 @@ same byte for byte as those of 0.1.0.
 
 ```toml
 [dependencies]
-voleith = "0.4"
+voleith = "0.5"
 rand = "0.10" # for the operating system's random generator in the example
 ```
 
@@ -129,12 +129,12 @@ Apple M4 with one thread, the median of 16 rounds of voleith 0.5.0's code (small
 
 | statement | proof | prove | verify |
 |---|---|---|---|
-| SHAKE256 preimage, degree 16 | 14.3 / 21.2 kB | 5.56 / 2.64 ms | 3.33 / 0.574 ms |
-| UOV signature on a secret message, degree 16 | 15.7 / 23.4 kB | 6.53 / 3.38 ms | 3.98 / 1.03 ms |
-| SHAKE256 preimage, degree 2 | 53.6 / 82.0 kB | 10.9 / 2.14 ms | 10.1 / 1.56 ms |
+| SHAKE256 preimage, degree 16 | 14.3 / 21.2 kB | 5.68 / 2.69 ms | 3.38 / 0.581 ms |
+| UOV signature on a secret message, degree 16 | 15.7 / 23.4 kB | 6.70 / 3.43 ms | 4.01 / 1.04 ms |
+| SHAKE256 preimage, degree 2 | 53.6 / 82.0 kB | 11.1 / 2.17 ms | 10.2 / 1.58 ms |
 
 Against FAEST v2's profiles, the defaults before, the fast profile's proofs are 5.5 to 6.1 % larger
-and take 0.89 to 0.98 times the time to prove and 0.85 to 0.93 to verify, with 2,304 leaves
+and take 0.88 to 0.97 times the time to prove and 0.84 to 0.92 to verify, with 2,304 leaves
 rather than 3,072, and the small profile has the same parameters and sizes.
 At the 192- and 256-bit levels, proofs are 1.4 to 1.8 and 2.0 to 2.9 times larger, and on the M4
 take 1.8 to 2.7 and 2.5 to 4.8 times as long to prove.

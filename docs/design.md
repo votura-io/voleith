@@ -1,7 +1,8 @@
 # How voleith works
 
-voleith is the VOLE-in-the-head proof system of FAEST, version 2 of its specification, with the
-AES statement of FAEST replaced by constraints that you write. This page outlines the parts. The
+voleith is the VOLE-in-the-head proof system of FAEST, version 2 of its specification with the
+parameters and changes of version 3 below, with the AES statement of FAEST replaced by constraints
+that you write. This page outlines the parts. The
 [API documentation](https://docs.rs/voleith) describes each module in full.
 
 ## The proof system
@@ -16,7 +17,7 @@ A proof has three steps:
    the verifier its side of the VOLE, with which it checks the combination.
 
 The Fiat–Shamir transform derives the challenges from hashes of what came before, so a proof is a
-single message. voleith differs from FAEST version 2 in three ways, which
+single message. voleith differs from FAEST version 2 in four ways, which
 [the specification](specification.md) lists byte for byte:
 
 * **Your statement instead of AES.** Constraints may have any degree d ≥ 2, and are masked with
@@ -27,6 +28,9 @@ single message. voleith differs from FAEST version 2 in three ways, which
 * **Two hardening changes of FAEST version 3** (§1.1 of its specification). `iv = H4(iv_pre ‖ µ)`
   instead of `H4(iv_pre)`, against a multi-target attack on the leaf commitments. And `iv_pre`
   is hashed into `chall1`, against malleability through collisions of the 128-bit IV.
+* **The VOLE parameters of FAEST version 3** (Table 3.2 of its specification), since 0.5.0 in the
+  default profiles, whose vector commitment keys every leaf's LeafHash with one key. FAEST v2's
+  parameters stay in `Profile::SMALL_V2` and `Profile::FAST_V2`.
 
 The security level is a type, a parameter of the profile and of `prove` and `verify`: `L128`, `L192`
 and `L256`, λ = 128, 192 and 256, the last two since 0.3.1. `Profile::<L>::SMALL` and

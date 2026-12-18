@@ -88,9 +88,10 @@ its proofs:
 FAEST v3 differs from the version 2 building blocks of voleith's proofs in four places, which
 `voleith::faest` adds:
 
-* **One key of LeafHash for every leaf**, H0(iv), where voleith's proofs take one per instance
-  from the output of H0 as faest-rs does for FAEST version 2. The profiles of FAEST v3 select it,
-  so voleith's proofs are unchanged.
+* **One key of LeafHash for every leaf**, H0(iv), which voleith's proofs take too under FAEST v3's
+  profiles, the defaults since 0.5.0. Under FAEST v2's, `Profile::SMALL_V2` and
+  `Profile::FAST_V2`, they take one key per instance from the output of H0, as faest-rs does for
+  FAEST version 2.
 * **Masks committed through the Chinese remainder theorem** (§6 of the specification,
   `src/faest/vole.rs`). The ten masks of λ bits that hide the VOLE check and the QuickSilver
   proof are no longer built bit by bit, at a cost of (τ − 1)λ bits each, but from their residues

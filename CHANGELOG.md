@@ -3,7 +3,26 @@
 All notable changes to this crate are listed here. The crate follows [semantic
 versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
-## [Unreleased]
+## [0.5.0] - 2026-12-18
+
+`Profile::SMALL` and `Profile::FAST` have the VOLE parameters of FAEST v3, which changes every proof
+made under them while no type or signature of the API changes, and FAEST v2's stay as
+`Profile::SMALL_V2` and `Profile::FAST_V2`, under which the proofs of 0.4 still verify. A proof
+under `SMALL_V2` or `FAST_V2` is byte for byte one that 0.4.3 made under `SMALL` or `FAST`, and one
+under `SMALL` or `FAST` one that 0.4.3 made under `SMALL_V3` or `FAST_V3` (`tests/pinned_proofs.rs`).
+The signatures of FAEST and FAEST-EM are those of 0.4.3 (their known answers). Against v0.4.3,
+rounds alternated, by the median: under the defaults, the fast profile's proofs at λ = 128 take 0.88
+to 0.97 times the time on an Apple M4 and 0.92 to 0.98 on an AMD EPYC, and its verifications 0.84 to
+0.92 and 0.87 to 0.94, and at 256 0.94 to 1.00 and 0.94 to 0.98, verifications 0.93 to 0.98 and
+0.93 to 0.96. The other profiles, whose parameters change only in 256s's `T_open`, take 0.93 to 1.07
+times the time on the M4 and 0.94 to 1.03 on the EPYC, as the benchmarks' fixed seeds make other
+proofs, which try other counters in their grinding: under the same parameters both versions take
+0.97 to 1.03 times the time on the M4 (0.98 to 1.01 with every function aligned to 64 bytes) and
+0.99 to 1.02 on the EPYC. FAEST's and FAEST-EM's signing and verification take 0.990 to 1.008 times
+the time on the M4 and 0.969 to 1.006 on the EPYC. side-channel-toolkit 0.2.3 and 0.2.4 and
+quadric-uov 0.2.7, which requires the toolkit's 0.2.3, are not in the lockfiles: with the toolkit's
+new wipe, `wipe_stack` leaves its own spill of registers just below the area that it wipes, and on
+macOS 8 bytes of it fall in the window that `examples/stack_depth.rs` checks, which failed in CI.
 
 ### Changed (breaking)
 
@@ -47,9 +66,11 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
   targets (eight cases) and the wiping of the VOLE commitment cover the profiles of both versions,
   the last with the feature `parallel` only the defaults, so that the binary keeps below 63 entries
   into rayon's pool. Memcheck's check takes FAEST v2's profiles where it took FAEST v3's.
-- The specification, `docs/design.md`, `docs/testing.md` and the README give FAEST v3's parameters
-  as the defaults, and the README's table the times of 0.5.0's code on an Apple M4. The README has
-  the badges of crates.io, docs.rs, CI, the MSRV and the license.
+- The specification, `docs/design.md`, `docs/faest.md`, `docs/testing.md`, `docs/performance.md`
+  and the README give FAEST v3's parameters as the defaults, and the README's table and
+  `docs/performance.md` the times of 0.5.0 on an Apple M4 and an AMD EPYC, the latter under a load
+  that made 0.4.3's own code take 1.19 to 1.28 times its time of 2026-12-16. The README has the
+  badges of crates.io, docs.rs, CI, the MSRV and the license.
 
 ## [0.4.3] - 2026-12-17
 
