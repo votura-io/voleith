@@ -30,9 +30,11 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
   least of 6 rounds (0.97 to 1.01 by the median). On the EPYC a proof at 256 uses 376 more bytes of
   stack, and FAEST's and FAEST-EM's signatures up to 1,692 more at 192, well within the bytes that
   their wipes overwrite (`docs/side-channels.md`, the stack's depth).
-- side-channel-toolkit 0.2.5 in the lockfiles of the crate and of `fuzz/` (voleith requires 0.2, so
-  a build that depends on voleith could take it already), and CI's assembly checker `ct-asmcheck`
-  0.2.5 on its three jobs. Since 0.2.3 its wipe writes with `memset`, then hands the bytes to an
+- side-channel-toolkit 0.2.5 in the lockfiles of the crate and of `fuzz/`, and as the least version
+  that voleith requires, where it required 0.2: a build that depends on voleith resolves the toolkit
+  itself, whatever voleith's lockfile holds, so it could take 0.2.3 or 0.2.4, whose stack wipe fails
+  voleith's stack check on macOS (below). CI's assembly checker `ct-asmcheck` is 0.2.5 on its three
+  jobs. Since 0.2.3 the toolkit's wipe writes with `memset`, then hands the bytes to an
   empty block of inline assembly that the compiler must take as reading them, where 0.2.2 made
   volatile writes of eight bytes, and in 0.2.5 its stack wipe fills the area by a block of assembly
   of its own, without a call. 0.2.3 and 0.2.4 called the fill out of line, whose frame kept the
