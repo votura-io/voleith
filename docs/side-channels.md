@@ -648,13 +648,19 @@ How the wiping is checked:
   17,000, 24,760 and 27,160 on the M4. In 0.4.2, with the table in a kept buffer and the labels of
   the gates summed in registers, a FAEST signature uses at most 13,416, 15,220 and 19,168 bytes and
   11,896, 16,632 and 19,032, and a FAEST-EM signature 12,712, 15,880 and 19,408 and 11,432, 16,632
-  and 19,304. In 0.4.3, with the labels by the four Russians, a FAEST signature uses at most
-  13,464, 15,284 and 19,168 bytes on the EPYC, 64 more at 128 and 192 than the code of 0.4.2
-  built the same day, and a FAEST-EM signature 12,792, 15,880 and 19,408, and on the M4 as many as
-  that code: 11,896, 16,648 and 19,032, and 11,432, 16,648 and 19,304. It also checks that nothing
-  is left in the bytes that `prove`, `sign` and those functions overwrite. CI runs it on x86-64 and
-  arm64 Linux and on macOS. It does not measure the tasks on rayon's threads, each a proof or a part
-  of one that overwrites as many bytes.
+  and 19,304. In 0.4.3, with the labels by the four Russians, a FAEST signature uses at most 13,464,
+  15,284 and 19,168 bytes on the EPYC, 64 more at 128 and 192 than the code of 0.4.2 built the same
+  day, and a FAEST-EM signature 12,792, 15,880 and 19,408, and on the M4 as many as that code:
+  11,896, 16,648 and 19,032, and 11,432, 16,648 and 19,304. With the transposition of 192 and 256
+  rows compiled with AVX2 (2026-12-18), a proof uses at most 14,680, 15,288 and 17,728 bytes on the
+  EPYC, 376 more at 256 than the code before it, a FAEST signature 13,480, 16,976 and 19,536, 1,692
+  and 368 more at 192 and 256, and a FAEST-EM signature 12,776, 16,976 and 19,520, 1,096 and 112
+  more, and on the M4, whose code that change leaves as it was, a proof 10,416, 14,968 and 17,784
+  bytes and the signatures as many as in 0.4.3. side-channel-toolkit 0.2.5 moved none of these by
+  more than 32 bytes against 0.2.2. It also checks that nothing is left in the bytes that `prove`,
+  `sign` and those functions overwrite. CI runs it on x86-64 and arm64 Linux and on macOS. It does
+  not measure the tasks on rayon's threads, each a proof or a part of one that overwrites as many
+  bytes.
 
 ## Limits
 

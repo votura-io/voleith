@@ -27,7 +27,30 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
   192 and 256 0.992 to 1.005 (6 rounds, the 1.005 of FAEST-EM-192s verification 1.002 with every
   function aligned to 64 bytes, the placement of the code). On an Apple M4, whose code changes only
   where the compiler lays it out, proofs at 192 and 256 take 0.99 to 1.01 times the time by the
-  least of 6 rounds (0.97 to 1.01 by the median).
+  least of 6 rounds (0.97 to 1.01 by the median). On the EPYC a proof at 256 uses 376 more bytes of
+  stack, and FAEST's and FAEST-EM's signatures up to 1,692 more at 192, well within the bytes that
+  their wipes overwrite (`docs/side-channels.md`, the stack's depth).
+- side-channel-toolkit 0.2.5 in the lockfiles of the crate and of `fuzz/` (voleith requires 0.2, so
+  a build that depends on voleith could take it already), and CI's assembly checker `ct-asmcheck`
+  0.2.5 on its three jobs. Since 0.2.3 its wipe writes with `memset`, then hands the bytes to an
+  empty block of inline assembly that the compiler must take as reading them, where 0.2.2 made
+  volatile writes of eight bytes, and in 0.2.5 its stack wipe fills the area by a block of assembly
+  of its own, without a call. 0.2.3 and 0.2.4 called the fill out of line, whose frame kept the
+  caller's registers below the area that the wipe overwrites: voleith's stack check found 8 of those
+  bytes in its window on macOS, so 0.5.0's code kept 0.2.2 until the toolkit fixed it, which it did
+  in 0.2.5 on voleith's report. With 0.2.5 the check finds no data in its window on an Apple M4 and
+  on an AMD EPYC, where the deepest byte left with data lies 288 bytes deep, from the code after the
+  wipe, while 0.2.2 left data 16 to 256 bytes beyond the size of every wipe (16 bytes in 131 of its
+  146 reports, 24,592 bytes deep after a wipe of 24,576 for example). Against 0.2.2, by the median,
+  on the M4: proofs take 0.951 to 1.016 times the time (the levels harness, 6 rounds), the fast
+  profiles 0.951 to 0.970, FAEST and FAEST-EM sign in 0.924 to 1.013 and verify in 0.971 to 1.015 (4
+  rounds), the four verifications above 1.005 at 0.995 to 1.000 with every function of both builds
+  aligned to 64 bytes (6 rounds): the placement of the code. On the EPYC: proofs 0.986 to 1.006 (10
+  rounds), the two verifications at 128s above 1.004 at 1.000 with every function aligned, FAEST and
+  FAEST-EM sign in 0.990 to 1.010 and verify in 0.991 to 1.004 (6 rounds). There the whole suite
+  with every known answer under CI's six sets of features, clippy, the docs, the stack depth's three
+  runs, a check of the fuzz targets, `ct-asmcheck` 0.2.5 on CI's two x86-64 builds (and on macOS on
+  the M4) and CI's timing screen passed, as before.
 
 ## [0.5.0] - 2026-12-18
 
