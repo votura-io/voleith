@@ -3,6 +3,16 @@
 All notable changes to this crate are listed here. The crate follows [semantic
 versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
+## [Unreleased]
+
+### Changed
+
+- CI runs the tests with Rust 1.95 under the five sets of features on arm64 Linux rather than on
+  macOS, whose runners are the scarcest: on 2026-12-16 every push needed reruns of macOS jobs that
+  never got one. macOS keeps a job on Rust 1.95 with the default features, which also checks the
+  library under the other four sets, since Apple's arm64 target enables AES, SHA-3 and DIT at
+  compile time and arm64 Linux's does not. 7 test jobs on macOS rather than 11, 60 jobs in all.
+
 ## [0.5.0] - 2026-12-18
 
 `Profile::SMALL` and `Profile::FAST` have the VOLE parameters of FAEST v3, which changes every proof

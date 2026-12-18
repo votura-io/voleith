@@ -50,8 +50,12 @@ jobs:
   # Each set of features is a job of its own: every set builds the library and the tests again, and
   # the five in one job took over 6 hours, GitHub's limit for a job, on Windows with Rust 1.95 once
   # the library compiled the signatures of FAEST and FAEST-EM (no test links before it is built).
-  # Rust 1.95, the minimum, on x86-64 Linux and on macOS, which compile the code of both
-  # architectures, and the stable compiler everywhere. Windows, whose code is that of x86-64 Linux
+  # Rust 1.95, the minimum, runs every set on x86-64 and arm64 Linux, which compile the code of both
+  # architectures, and the default features on macOS, whose job also checks the library under the
+  # other sets: Apple's arm64 target enables AES, SHA-3 and DIT at compile time and arm64 Linux's
+  # does not, so the two compile different paths. Until 2026-12-18 macOS ran all five on 1.95, and
+  # every push of 2026-12-16 needed reruns of macOS jobs that never got a runner, so four sets moved
+  # to arm64 Linux. The stable compiler runs everywhere. Windows, whose code is that of x86-64 Linux
   # (voleith has no code of its own for an operating system), runs two sets: its ten jobs took 72 to
   # 97 minutes each and 818 of CI's 1,757 runner minutes on 13a00d3 (run 49199518554).
   test:
@@ -68,11 +72,15 @@ jobs:
           - { name: parallel, args: "--features parallel" }
           - { name: parallel-constant-time, args: "--features parallel,constant-time" }
         exclude:
-          - os: ubuntu-24.04-arm
+          - os: macos-latest
             toolchain: "1.95"
+        # GitHub adds the includes after the excludes: Rust 1.95 on macOS with the default features.
         # low-memory on one x86-64 and one AArch64 runner: the streamed vector commitment and the
         # buffers freed rather than kept, which no other set runs
         include:
+          - os: macos-latest
+            toolchain: "1.95"
+            features: { name: default, args: "" }
           - os: ubuntu-latest
             toolchain: stable
             features: { name: low-memory, args: "--features low-memory" }
@@ -94,6 +102,14 @@ jobs:
       # cargo's times of each unit built, kept with the run: what each test crate costs to compile,
       # which takes most of the job's time
       - run: cargo test --locked --timings ${{ matrix.features.args }}
+      # The library under the other sets with Rust 1.95 on macOS, whose test jobs moved to arm64
+      # Linux (above)
+      - if: matrix.os == 'macos-latest' && matrix.toolchain == '1.95'
+        run: |
+          cargo check --locked --lib --features constant-time
+          cargo check --locked --lib --no-default-features
+          cargo check --locked --lib --features parallel
+          cargo check --locked --lib --features parallel,constant-time
       - uses: actions/upload-artifact@v7
         if: always()
         with:

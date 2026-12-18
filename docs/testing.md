@@ -1,8 +1,11 @@
 # What is tested
 
-CI runs the tests on x86-64 and arm64 Linux, macOS and Windows, with Rust 1.95 and the latest
-stable Rust, with the default features, with `constant-time`, without default features, with
-`parallel`, and with `parallel` and `constant-time`, each a job of its own. It runs them again
+CI runs the tests with the default features, with `constant-time`, without default features, with
+`parallel`, and with `parallel` and `constant-time`, each a job of its own, with the latest stable
+Rust on x86-64 and arm64 Linux and on macOS, and with Rust 1.95 on x86-64 and arm64 Linux. On macOS
+Rust 1.95 runs the default features and checks the library under the other sets. Windows runs the
+default features and `parallel` with `constant-time`, and `low-memory` runs on x86-64 Linux and
+macOS. It runs them again
 with the portable code (`--cfg voleith_portable`) and on 32-bit x86. The checks of constant time
 and wiping are described in [side-channels.md](side-channels.md).
 
