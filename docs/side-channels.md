@@ -329,6 +329,74 @@ screen with every function aligned since, so that its flags do not come and go w
 changes. Where a function lands in a program that uses voleith stays outside what the screen
 tests.
 
+### What the flag of the transposition of 192 rows follows
+
+On 2026-12-18, on the AMD EPYC (Zen 3) of `docs/performance.md`, cores 64 to 127 at a load average
+of 62 to 124, a program of our own ran each test in a process of its own with side-channel-toolkit
+0.2.2's `Test` as the screen runs it: a million measurements in the counter's ticks, the screen's
+fixed input of the bytes `0x6d`, every function aligned to 64 bytes as CI builds the screen. Each
+target ran its clean test and its control in 32 processes, the targets in a fresh random order in
+each round, in two batches of runs whose builds differed in the targets they held:
+
+| what is timed | clean tests flagged | controls flagged |
+|---|---|---|
+| `vole::transpose_group_wide::<3>` as the screen calls it, scalar (below) | 14 and 26 of 32 | 2 and 3 |
+| the same, its scratch and output filled with `0x5a` rather than zeroed | 25 of 32 | 3 |
+| its source copied into a function of the program, which has the stride 32 as a constant | 3 of 32 | 3 |
+| that copy compiled with AVX2 | 2 of 32 | 0 |
+| `vole::transpose_group_wide::<3>` with its AVX2 kernel (below) | 4 of 32 | 2 |
+| the same, filled with `0x5a` | 3 of 32 | 3 |
+| a store of 64 bytes to one place | 5 and 8 of 32 | 0 and 0 |
+| the same store, then the complement of the bytes | 0 of 32 | 0 |
+| a load of 64 bytes, XORed into one word | 0 of 32 | 0 |
+
+Every flag came from a cropped statistic, and in all but 5 of the 134 flagged tests the 95 %
+interval of the difference of the means held zero.
+
+* voleith's own kernel flagged in 14 and 26 of 32 processes, the fixed class the slower in all but
+  one, and the same source in another function in no more than its control (Fisher's exact test
+  against voleith's 14, p = 0.004). Of one source, the two differ in their machine code and their
+  place: voleith's computes the rows' addresses from a stride that it gets at run time, the copy's
+  from the constant. So on
+  this processor the flag follows one compiled form of the kernel, not the transposition, as the
+  flags that moved with the placement of the code did (above).
+* It is not the zero words that the identical rows' columns store over the zeroed output: filled
+  with `0x5a`, so that those stores change memory, the kernel flagged as often (25 against 26).
+* The store's fixed class was the faster in all 13 of its flags, and a store followed by the
+  complement of its bytes, after which no store writes what the place holds and every bit flips,
+  flagged in none of 32 (p = 0.005 against 8 of 32). That fits stores that leave memory unchanged
+  taking less time in some processes, and not the toggling of the bits, which predicted flags with
+  the fixed class the slower. These rates support it without establishing it, and it does not
+  explain the kernel's flags, whose fixed class is the slower.
+
+The kernel of 192 and 256 rows, built for x86-64's baseline, ran on general registers alone, without
+a vector instruction, the 32 words of a round's eight rows going through the stack, where the kernel
+of 128 rows ran with AVX2. Since this finding it runs the same Rust compiled with AVX2 where the
+processor has it, as the kernel of 128 rows does. In the runs above the screen's target then flagged
+in as many processes as its control (4 and 2 of 32, p = 4 · 10⁻⁸ against the scalar kernel's 26 of
+32), and the screen's call took 0.49 times the time of the scalar one's, 2,253 against 4,580 ticks
+(the medians of 64 tests, the zeroing of its 8 KiB of buffers included).
+
+The screen itself, built as CI builds it from the code before and after, ran its target of 192
+rows and the targets of the other fixed inputs (above) in 16 processes of each build, a million
+measurements a test, a test that flags repeated in a new process as in CI (load average 78 to 98):
+
+| fixed input | before: flagged, then failed in the repeat | after: flagged, then failed |
+|---|---|---|
+| `0x6d` in every byte (the screen's) | 15, 13 | 3, 0 |
+| `0x00` | 13, 9 | 5, 1 |
+| `0x0f` | 11, 7 | 4, 0 |
+| `0x55` | 5, 2 | 4, 0 |
+| `0xff` | 4, 1 | 2, 0 |
+| one random row of 32 bytes, repeated | 2, 0 | 4, 0 |
+| random rows | 5, 0 | 0, 0 |
+| the controls of all seven | 1, 1 | 1, 0 |
+
+So the screen's own target failed, flag and repeat, in 13 of 16 processes with the scalar kernel,
+and in none with AVX2, where three first tests flagged and passed their repeat. Since the flag
+follows the compiled form of the code, a later change can bring it back, as the placement of the
+code did for `VOLEHash` over GF(2²⁵⁶). CI's screen keeps the fixed input `0x6d`.
+
 ### A false alarm on Apple silicon, fixed in side-channel-toolkit 0.1.7
 
 Before side-channel-toolkit 0.1.7, the product in GF(2¹²⁸) flagged on Apple silicon with DIT set,

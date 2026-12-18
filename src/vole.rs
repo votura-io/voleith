@@ -730,8 +730,8 @@ pub(crate) fn transpose_as(
 }
 
 /// [`transpose_as`] for rows of $`64 R`$ bits, $`\lambda = 192`$ and $`256`$: the columns as `R`
-/// little-endian 64-bit limbs each, which make the elements of `F` ([`Wide`]). The portable
-/// kernel, group by group, each half of 64 rows as the 128 rows' halves.
+/// little-endian 64-bit limbs each, which make the elements of `F` ([`Wide`]). The kernel of
+/// [`transpose_group_wide`], group by group, each part of 64 rows as the 128 rows' halves.
 ///
 /// # Panics
 /// As [`transpose`], and if the rows are not $`64 R`$.
@@ -788,15 +788,35 @@ impl Wide<4> for crate::field::Gf256 {
 }
 
 /// The 256 bit positions from byte `offset` of $`64 R`$ rows of `stride` bytes into `out`, limb
-/// `h` of each position from the rows $`64 h, \dots, 64 h + 63`$: the portable kernel of
-/// [`transpose_group`], over `R` parts of 64 rows, for $`\lambda = 192`$ and $`256`$. A row that
-/// `data` does not hold reads as zero: the caller checks the length ([`transpose_wide`]), so that
-/// the kernel reaches no panic, which the assembly checker would follow. Public for the assembly
-/// checker, not part of the API.
-// `half` picks both the rows that a half reads and the limb that it writes
-#[allow(clippy::needless_range_loop)]
+/// `h` of each position from the rows $`64 h, \dots, 64 h + 63`$: the kernel of
+/// [`transpose_group`] over `R` parts of 64 rows, for $`\lambda = 192`$ and $`256`$, with AVX2
+/// where the processor has it on x86-64, as [`transpose_group`]. A row that `data` does not hold
+/// reads as zero: the caller checks the length ([`transpose_wide`]), so that the kernel reaches no
+/// panic, which the assembly checker would follow. Public for the assembly checker, not part of
+/// the API.
 #[doc(hidden)]
 pub fn transpose_group_wide<const R: usize>(
+    data: &[u8],
+    stride: usize,
+    offset: usize,
+    m: &mut [[u64; 4]; 64],
+    out: &mut [[u64; R]; GROUP],
+) {
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    if let Some(t) = x86::token() {
+        return x86::transpose_group_wide(t, data, stride, offset, m, out);
+    }
+    transpose_group_wide_k(data, stride, offset, m, out);
+}
+
+/// [`transpose_group_wide`]'s rounds, those of [`transpose_group_k`] on each part of 64 rows.
+/// Compiled for x86-64 without AVX2, they run on general registers alone, without a vector
+/// instruction, the 32 words of a round's eight rows going through the stack, in about twice the
+/// time of the AVX2 build on an AMD EPYC (Zen 3).
+// `half` picks both the rows that a half reads and the limb that it writes
+#[allow(clippy::needless_range_loop)]
+#[inline(always)]
+fn transpose_group_wide_k<const R: usize>(
     data: &[u8],
     stride: usize,
     offset: usize,
@@ -1159,6 +1179,32 @@ mod x86 {
         out: &mut [Gf128; super::GROUP],
     ) {
         super::transpose_group_k(data, stride, offset, m, out);
+    }
+
+    /// [`super::transpose_group_wide_k`] with AVX2.
+    #[inline(always)]
+    pub(super) fn transpose_group_wide<const R: usize>(
+        _: Token,
+        data: &[u8],
+        stride: usize,
+        offset: usize,
+        m: &mut [[u64; 4]; 64],
+        out: &mut [[u64; R]; super::GROUP],
+    ) {
+        // SAFETY: the token shows that the processor has AVX2.
+        unsafe { transpose_group_wide_tf(data, stride, offset, m, out) }
+    }
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    fn transpose_group_wide_tf<const R: usize>(
+        data: &[u8],
+        stride: usize,
+        offset: usize,
+        m: &mut [[u64; 4]; 64],
+        out: &mut [[u64; R]; super::GROUP],
+    ) {
+        super::transpose_group_wide_k(data, stride, offset, m, out);
     }
 }
 

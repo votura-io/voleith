@@ -175,7 +175,9 @@ The rows of the VOLE correlations become one field element per bit position in g
 positions: four blocks of 64 × 64 bits, each transposed by six rounds of exchanges between rows,
 the four blocks side by side in vector registers, with AVX2 on x86-64 where the processor has it.
 At 192 and 256, the same exchanges over three or four parts of 64 rows, each part a limb of 64 bits
-of the elements, in portable code (`vole::transpose_group_wide`).
+of the elements, also with AVX2 on x86-64 where the processor has it (`vole::transpose_group_wide`).
+Built without it for x86-64's baseline, that kernel ran on general registers alone, its rows going
+through the stack, in about twice the time on an AMD EPYC.
 
 SHAKE128 and SHAKE256, the hashes of the random oracles, run several inputs in step where the
 processor allows it, the rate of each a parameter (168 and 136 bytes): four states in the registers

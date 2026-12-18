@@ -89,6 +89,14 @@ take 0.93 to 1.07 times the time on the M4 and 0.94 to 1.01 on the EPYC, the spr
 at 256s 0.99 to 1.03 and 0.99 to 1.00, and at 256f 0.94 to 1.00 and 0.94 to 0.98, and verifications
 at 256f 0.93 to 0.98 and 0.93 to 0.96.
 
+Since these runs, the transposition of 192 and 256 rows runs with AVX2 on x86-64 where the processor
+has it (`docs/design.md`, `docs/side-channels.md`). On the EPYC, against the code before it
+(d7fbc1d) in 10 rounds alternated on its idlest core (load average 64 to 82 on the others,
+2026-12-18), proofs at 192 and 256 take 0.986 to 0.999 times the time and verifications 0.986 to
+1.002, the fast profiles gaining 0.3 to 1.4 %, where λ = 128, whose code did not change, gave 0.985
+to 1.002. On the M4, whose code changes only in its layout, they take 0.99 to 1.01 times the time by
+the least of 6 rounds.
+
 The vector commitments have 1.8 and 2.7 times the leaves of λ = 128 under the small profile and 2.2
 and 2.8 times under the fast one, each leaf's PRG gives 1.5 and 2 times the blocks of AES, of 12
 and 14 rounds, and a product in GF(2¹⁹²) or GF(2²⁵⁶) takes 13 or 21 carry-less products of 64 bits
@@ -221,6 +229,13 @@ alternated, FAEST and FAEST-EM sign and verify in 0.990 to 1.008 times the time 
 to 1.006 on the EPYC, under its load. In a first set of 7 rounds on the M4, three verifications of
 FAEST-EM took 1.011 to 1.020 times the time, and 0.997 to 1.005 with every function of both builds
 aligned to 64 bytes: the placement of the code.
+
+With the transposition of 192 and 256 rows in AVX2 (2026-12-18, the levels above), FAEST and
+FAEST-EM sign at 192 and 256 on the EPYC in 0.996 to 1.002 times the time of the code before it
+and verify in 0.992 to 1.005, by the median of 6 rounds alternated (load average 66 to 70 on the
+other cores): the transposition is a small part of a signature. The verification of FAEST-EM-192s,
+the one at 1.005, every round above 1.00, took 1.002 times with every function of both builds
+aligned to 64 bytes, its rounds 0.988 to 1.006: the placement of the code.
 
 On the M4, `VOLEITH_TRACE=1` puts 37 % to 39 % of a signature of FAEST-192f and FAEST-256f in the
 passes over the constraints of degree 7 at seven points, about 45 % with 0.3.3, and 35 % to 39 %

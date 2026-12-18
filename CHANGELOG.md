@@ -12,6 +12,22 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
   never got one. macOS keeps a job on Rust 1.95 with the default features, which also checks the
   library under the other four sets, since Apple's arm64 target enables AES, SHA-3 and DIT at
   compile time and arm64 Linux's does not. 7 test jobs on macOS rather than 11, 60 jobs in all.
+- The transposition of 192 and 256 rows (`vole::transpose_group_wide`, at λ = 192 and 256 in proofs
+  and in FAEST's and FAEST-EM's signatures) runs with AVX2 on x86-64 where the processor has it, as
+  that of 128 rows has: the same Rust compiled with AVX2. Built for x86-64's baseline, it ran on
+  general registers alone, without a vector instruction, its rows going through the stack. On an AMD
+  EPYC (Zen 3) the timing screen's call of it takes 0.49 times the time (2,253 against 4,580 ticks,
+  the medians of 64 tests), and the screen's target of it, on rows that are all equal, flagged in 4
+  of 32 processes, as its control in 2, where it flagged in 26 of 32 before. The screen itself,
+  built as CI builds it, failed that target, flag and repeat in a new process, in 13 of 16 runs
+  before and in none after (`docs/side-channels.md`, "What the flag of the transposition of 192 rows
+  follows"). The transposition is a small part of a proof: on the EPYC proofs at 192 and 256 take
+  0.986 to 0.999 times the time and verifications 0.986 to 1.002 (10 rounds alternated, 0.985 to
+  1.002 at 128, whose code did not change), and FAEST's and FAEST-EM's signing and verification at
+  192 and 256 0.992 to 1.005 (6 rounds, the 1.005 of FAEST-EM-192s verification 1.002 with every
+  function aligned to 64 bytes, the placement of the code). On an Apple M4, whose code changes only
+  where the compiler lays it out, proofs at 192 and 256 take 0.99 to 1.01 times the time by the
+  least of 6 rounds (0.97 to 1.01 by the median).
 
 ## [0.5.0] - 2026-12-18
 
