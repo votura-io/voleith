@@ -29,6 +29,30 @@ licensed under the Apache License 2.0 or the MIT license, at the user's option. 
 
 The test vectors of faest-rs (tests/data) are used as known answers.
 
+The masked S-box of AES (src/masked/aes.rs, `sbox_circuit`) is the circuit of Boyar, Peralta and
+Calik (http://www.cs.yale.edu/homes/peralta/CircuitStuff/SLP_AES_113.txt) as the `aes` crate of
+RustCrypto writes it (src/backends/fixslice/sbox.rs, `sub_bytes`, version 0.9.4,
+https://github.com/RustCrypto/block-ciphers), its gates translated to masked words, licensed under
+the Apache License 2.0 or the MIT license, at the user's option. Its MIT license:
+
+  Copyright (c) 2018-2024 The RustCrypto Project Developers
+  Copyright (c) 2018 Artyom Pavlov
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+  and associated documentation files (the "Software"), to deal in the Software without
+  restriction, including without limitation the rights to use, copy, modify, merge, publish,
+  distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+  Software is furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all copies or
+  substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+  BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+  NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+  DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
 The segmented constraints of Keccak (forward rounds meeting inverse rounds between committed
 states) follow the technique of PoMFRIT (ePrint 2026/109) and its description in vole-mole
 (https://github.com/cloudflareresearch/vole-mole, src/keccak/segmented.hpp, BSD-3-Clause,

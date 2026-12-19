@@ -84,7 +84,7 @@ impl Layout {
 // ---------------------------------------------------------------------------------------------
 
 /// The words of the largest expanded key, Rijndael-256's $`8 \cdot 15`$.
-const MAX_WORDS: usize = 120;
+pub(crate) const MAX_WORDS: usize = 120;
 
 /// The offset of ShiftRows in row `row` of a state of `nst` columns: 0, 1, 2 and 3, or 0, 1, 3 and
 /// 4 with 8 columns.
@@ -97,7 +97,7 @@ const fn shift(nst: usize, row: usize) -> usize {
 /// caller's stack: $`N_{st}(N_{st} + 7)`$ words of 4 bytes (Fig. 4.2), for the constraints. The
 /// key is public, the input $`x`$ of the one-way function.
 #[inline(always)]
-fn expand_key<const NST: usize>(key: &[u8], w: &mut [[u8; 4]; MAX_WORDS]) {
+pub(crate) fn expand_key<const NST: usize>(key: &[u8], w: &mut [[u8; 4]; MAX_WORDS]) {
     for (word, chunk) in w.iter_mut().zip(key.as_chunks::<4>().0).take(NST) {
         *word = *chunk;
     }

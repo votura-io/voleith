@@ -86,12 +86,12 @@ impl Layout {
     }
 
     /// The 32-bit words of the expanded key, $`4(R + 1)`$.
-    const fn key_words(&self) -> usize {
+    pub(crate) const fn key_words(&self) -> usize {
         NST * (self.rounds() + 1)
     }
 
     /// Whether word `j` of the expanded key comes out of SubWord.
-    const fn is_subword(&self, j: usize) -> bool {
+    pub(crate) const fn is_subword(&self, j: usize) -> bool {
         j.is_multiple_of(self.nk) || (self.nk > 6 && j % self.nk == 4)
     }
 
@@ -159,13 +159,13 @@ fn gf256_mul(a: u8, b: u8) -> u8 {
 
 /// $`2x`$ in $`\mathrm{GF}(2^8)`$.
 #[inline(always)]
-pub(super) fn xtime(a: u8) -> u8 {
+pub(crate) fn xtime(a: u8) -> u8 {
     (a << 1) ^ (0x1b & 0u8.wrapping_sub(a >> 7))
 }
 
 /// The S-box: the affine map of $`x^{254}`$.
 #[inline(always)]
-pub(super) fn sbox(x: u8) -> u8 {
+pub(crate) fn sbox(x: u8) -> u8 {
     // x^254 = x^2 x^4 x^8 x^16 x^32 x^64 x^128
     let mut sq = gf256_mul(x, x);
     let mut inv = sq;

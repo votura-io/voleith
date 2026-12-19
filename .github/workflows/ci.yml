@@ -385,6 +385,17 @@ jobs:
       - run: cargo check --locked --lib --target wasm32-unknown-unknown
       - run: cargo check --locked --lib --target wasm32-unknown-unknown --no-default-features
 
+  # The masked primitives (the feature `masked`, src/masked.rs), whose code no other set compiles
+  # but clippy's with every feature: their tests, the checks of the probing model among them.
+  masked:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - run: cargo test --locked --lib --features masked masked::
+
   # The library without the standard library, for processors without an operating system: built
   # for a Cortex-M4, checked for a 32-bit RISC-V core and for x86-64 without SSE.
   no-std:
@@ -396,6 +407,7 @@ jobs:
           toolchain: stable
           targets: thumbv7em-none-eabihf, riscv32imac-unknown-none-elf, x86_64-unknown-none
       - run: cargo build --locked --lib --no-default-features --target thumbv7em-none-eabihf
+      - run: cargo build --locked --lib --no-default-features --features masked --target thumbv7em-none-eabihf
       - run: cargo check --locked --lib --no-default-features --features low-memory --target riscv32imac-unknown-none-elf
       - run: cargo check --locked --lib --no-default-features --target x86_64-unknown-none
 

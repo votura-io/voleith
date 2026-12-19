@@ -143,6 +143,9 @@ pub mod gadgets;
 #[doc(hidden)]
 pub mod keep;
 pub mod level;
+#[cfg(feature = "masked")]
+#[doc(hidden)]
+pub mod masked;
 #[doc(hidden)]
 pub mod oracle;
 mod par;

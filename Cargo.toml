@@ -87,6 +87,9 @@ zeroize = ["uov/zeroize", "shake/zeroize", "side-channel-toolkit/zeroize", "aes/
 # work, and `prove_parallel` the passes of the constraints. With `constant-time`, on
 # side-channel-toolkit's pool, whose threads keep DIT set.
 parallel = ["std", "dep:rayon", "side-channel-toolkit/rayon"]
+# Masked primitives for a FAEST signing that withstands power analysis, in the making
+# (`src/masked.rs`): hidden, not part of the API until the masked signing.
+masked = []
 
 [dev-dependencies]
 # NIST's AES-256 CTR DRBG of the known answers of FAEST (`tests/faest_kat.rs`).

@@ -3,6 +3,25 @@
 All notable changes to this crate are listed here. The crate follows [semantic
 versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
+## [Unreleased]
+
+### Added
+
+- The feature `masked`, the start of a FAEST signing that withstands power analysis: primitives on
+  secrets in `N` Boolean shares, in a hidden module (`voleith::masked`) that is not part of the API
+  until the masked signing comes. Products in GF(2^λ) by the multiplication of Ishai, Sahai and
+  Wagner, with a refresh. Keccak-f[1600], and SHAKE128 and SHAKE256 over masked and public input.
+  AES-128, AES-192, AES-256 and Rijndael-EM bitsliced on side-channel-toolkit's masked words of 32
+  bits, the S-box the circuit of Boyar, Peralta and Calik as the `aes` crate writes it (32 ANDs, see
+  NOTICE), with the witnesses of FAEST's and FAEST-EM's one-way functions in shares. Unmasked, every
+  result is that of the plain code (tests with 2, 3 and 4 shares). A check of the probing model runs
+  the product on all its randomness in GF(16) with two shares and in GF(4) with three, and the S-box
+  and Keccak's χ on a masking that records every value, a fixed secret against random ones (sampled,
+  524,288 runs a class, z below 6): it finds no value with two shares and no pair of values with three
+  whose distribution depends on the secret, and finds each flaw planted for it. How the compiled code
+  leaks on a Cortex-M4 is not measured yet. CI runs the tests in a job of its own and builds the
+  feature for the Cortex-M4.
+
 ## [0.5.0] - 2026-12-19
 
 `Profile::SMALL` and `Profile::FAST` have the VOLE parameters of FAEST v3, which changes every proof
