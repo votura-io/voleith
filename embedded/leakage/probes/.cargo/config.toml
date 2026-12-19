@@ -1,0 +1,7 @@
+# The probes for a Cortex-M4, linked by link.x with every section kept, so that every exported probe
+# stays in the image for the simulation to call by name.
+[build]
+target = "thumbv7em-none-eabihf"
+
+[target.thumbv7em-none-eabihf]
+rustflags = ["-C", "link-arg=-Tlink.x", "-C", "link-arg=--no-gc-sections"]

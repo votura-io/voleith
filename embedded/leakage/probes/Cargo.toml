@@ -1,0 +1,31 @@
+# voleith's masked primitives (the feature `masked`) built for a Cortex-M4 (thumbv7em-none-eabihf)
+# as probes for the leakage simulation of side-channel-toolkit (`leakage`), which ../harness runs:
+#
+#     cd embedded/leakage/probes && cargo build --release
+#     cd ../harness && cargo run --release -- \
+#         ../probes/target/thumbv7em-none-eabihf/release/voleith-masked-probes check 1000 1 4
+#
+# A workspace of its own, not part of the published crate.
+[package]
+name = "voleith-masked-probes"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "voleith-masked-probes"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+voleith = { path = "../../..", default-features = false, features = ["masked"] }
+side-channel-toolkit = { version = "0.2.5", default-features = false }
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+codegen-units = 1
+debug = false

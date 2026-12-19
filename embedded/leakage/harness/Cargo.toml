@@ -1,0 +1,20 @@
+# Runs the probes of ../probes (voleith's masked primitives for a Cortex-M4) on the Thumb
+# interpreter of side-channel-toolkit's `leakage`: TVLA of a fixed secret against random ones in its
+# value, transition and bus models, fresh shares and random words in every run, and with three
+# shares the test of each pair of shares (src/main.rs). A workspace of its own, not part of the
+# published crate.
+[package]
+name = "voleith-masked-harness"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+side-channel-toolkit = { version = "0.2.5", features = ["leakage"] }
+rustc-demangle = "0.1"
+
+[profile.release]
+opt-level = 3
+debug = false

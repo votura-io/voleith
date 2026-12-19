@@ -9,17 +9,21 @@
 //! that Barthe et al. (CCS 2016) show strongly non-interfering. A product of two maskings computed
 //! from each other, such as $`x \cdot x^2`$, needs a refresh of one of them first.
 //!
-//! The gadgets are written once over `Ops`, the operations on one share, and the tests run the
-//! same code on a type that records every value it takes: a check of the probing model on all the
-//! randomness, in $`\mathrm{GF}(2^4)`$ with two shares (order 1) and $`\mathrm{GF}(2^2)`$ with
-//! three (orders 1 and 2), finds no value or pair of values whose distribution depends on the
-//! secrets. It finds the planted flaw of a product whose cross terms meet before their random
+//! [`Shares`] runs every operation share by share (`per_share`), and each product of a
+//! share of one masking with a share of the other in a call of its own (`isolated`), so
+//! that no call holds two shares of one secret. The tests write the same gadgets over `Ops`, the
+//! operations on one share, check that both compute the same shares from the same random elements,
+//! and run the gadgets over `Ops` on a type that records every value it takes: a check of the
+//! probing model on all the randomness, in $`\mathrm{GF}(2^4)`$ with two shares (order 1) and
+//! $`\mathrm{GF}(2^2)`$ with three (orders 1 and 2), finds no value or pair of values whose
+//! distribution depends on the secrets. It finds the planted flaw of a product whose cross terms meet before their random
 //! element, in one value with two shares and in a pair with three, and with two shares the leak in
 //! one value of a product of a masking with itself. With a refresh of one of the two, that product
 //! keeps order 1 with two shares and order 2 with three.
 
-use super::barrier;
+use super::{barrier, isolated, per_share};
 use crate::field::{Field, Gf128, Gf192, Gf256};
+use alloc::boxed::Box;
 
 /// A field whose elements voleith masks: $`\mathrm{GF}(2^{128})`$, $`\mathrm{GF}(2^{192})`$ and
 /// $`\mathrm{GF}(2^{256})`$.
@@ -73,10 +77,8 @@ impl MaskField for Gf256 {
 }
 
 /// The operations of the gadgets on one share. Every result is a new intermediate value.
+#[cfg(test)]
 pub(crate) trait Ops: Copy {
-    /// Zero, a constant and not an intermediate value.
-    const ZERO: Self;
-
     /// The sum.
     fn add(self, other: Self) -> Self;
 
@@ -87,9 +89,8 @@ pub(crate) trait Ops: Copy {
     fn random(rng: &mut impl FnMut() -> u64) -> Self;
 }
 
+#[cfg(test)]
 impl<F: MaskField> Ops for F {
-    const ZERO: Self = F::ZERO;
-
     #[inline(always)]
     fn add(self, other: Self) -> Self {
         (self + other).opaque()
@@ -106,23 +107,10 @@ impl<F: MaskField> Ops for F {
     }
 }
 
-/// `x` in `N` shares: `N - 1` random elements and the sum of `x` with all of them.
-#[inline(always)]
-pub(crate) fn mask<S: Ops, const N: usize>(x: S, rng: &mut impl FnMut() -> u64) -> [S; N] {
-    let mut s = [S::ZERO; N];
-    let mut first = x;
-    for share in s.iter_mut().skip(1) {
-        *share = S::random(rng);
-        first = first.add(*share);
-    }
-    s[0] = first;
-    s
-}
-
 /// The product of two maskings (Ishai, Sahai and Wagner), with a fresh random element for each
 /// pair of shares: `(r + a_i b_j) + a_j b_i` in that order, since `a_i b_j + a_j b_i` alone
 /// would depend on the secrets.
-#[inline(always)]
+#[cfg(test)]
 pub(crate) fn mul<S: Ops, const N: usize>(
     a: &[S; N],
     b: &[S; N],
@@ -141,7 +129,7 @@ pub(crate) fn mul<S: Ops, const N: usize>(
 }
 
 /// New shares of the same value: a fresh random element added to both shares of each pair.
-#[inline(always)]
+#[cfg(test)]
 pub(crate) fn refresh<S: Ops, const N: usize>(a: &[S; N], rng: &mut impl FnMut() -> u64) -> [S; N] {
     let mut z = *a;
     for i in 0..N {
@@ -154,80 +142,132 @@ pub(crate) fn refresh<S: Ops, const N: usize>(a: &[S; N], rng: &mut impl FnMut()
     z
 }
 
-/// An element of `F` in `N` Boolean shares, wiped when dropped with the feature `zeroize`.
-#[derive(Clone)]
-pub struct Shares<F: MaskField, const N: usize>([F; N]);
+/// An element of `F` in `N` Boolean shares, on the heap, so that a move copies no share (a copy of
+/// the shares side by side puts two shares of the element on the memory bus in a row), wiped when
+/// dropped with the feature `zeroize`.
+pub struct Shares<F: MaskField, const N: usize>(Box<[F; N]>);
 
 impl<F: MaskField, const N: usize> Shares<F, N> {
-    /// `x` in `N` fresh shares.
-    #[inline]
-    pub fn mask(x: F, rng: &mut impl FnMut() -> u64) -> Self {
-        Self(mask(x, rng))
+    /// Zero in shares that are all zero.
+    fn zero() -> Self {
+        Self(Box::new([F::ZERO; N]))
     }
 
-    /// The masking with these shares.
-    #[inline]
+    /// `x` in `N` fresh shares: `N - 1` random elements and the sum of `x` with all of them.
+    pub fn mask(x: F, rng: &mut impl FnMut() -> u64) -> Self {
+        let mut z = Self::zero();
+        let mut first = x;
+        for share in z.0.iter_mut().skip(1) {
+            *share = F::random(rng).opaque();
+            first = (first + *share).opaque();
+        }
+        z.0[0] = first;
+        z
+    }
+
+    /// The masking whose share `s` is `f(s)`, filled share by share.
+    pub fn from_fn(mut f: impl FnMut(usize) -> F) -> Self {
+        let mut z = Self::zero();
+        let zs = &mut *z.0;
+        per_share::<N>(|s| zs[s] = f(s));
+        z
+    }
+
+    /// The masking with these shares. The array comes by value, a copy of the shares side by
+    /// side: [`Self::from_fn`] fills them share by share.
     pub fn from_shares(shares: [F; N]) -> Self {
-        Self(shares)
+        Self(Box::new(shares))
     }
 
     /// The shares.
-    #[inline]
     pub fn shares(&self) -> &[F; N] {
         &self.0
     }
 
+    /// Calls `f` with each share and its index, share by share.
+    pub fn for_each_share(&self, mut f: impl FnMut(usize, &F)) {
+        let a = &*self.0;
+        per_share::<N>(|s| f(s, &a[s]));
+    }
+
     /// The element: the sum of the shares. Only for a value that is about to become public.
-    #[inline]
     pub fn unmask(&self) -> F {
         self.0[1..].iter().fold(self.0[0], |acc, &s| acc + s)
     }
 
+    /// `f` of share `s` of `self` (and of `other`) into share `s` of a new masking, share by share.
+    fn map(&self, other: Option<&Self>, f: impl Fn(usize, F, F) -> F) -> Self {
+        let mut z = Self::zero();
+        let (a, zs) = (&*self.0, &mut *z.0);
+        let b = other.map(|o| &*o.0);
+        per_share::<N>(|s| zs[s] = f(s, a[s], b.map_or(F::ZERO, |b| b[s])).opaque());
+        z
+    }
+
     /// The sum, share by share.
-    #[inline]
     pub fn add(&self, other: &Self) -> Self {
-        Self(core::array::from_fn(|i| Ops::add(self.0[i], other.0[i])))
+        self.map(Some(other), |_, a, b| a + b)
     }
 
     /// The sum with a public element, added to the first share.
-    #[inline]
     pub fn add_public(&self, c: F) -> Self {
-        let mut z = self.0;
-        z[0] = Ops::add(z[0], c);
-        Self(z)
+        self.map(None, |s, a, _| if s == 0 { a + c } else { a })
     }
 
     /// The product with a public element, share by share.
-    #[inline]
     pub fn mul_public(&self, c: F) -> Self {
-        Self(self.0.map(|s| Ops::mul(s, c)))
+        self.map(None, |_, a, _| a * c)
     }
 
     /// The square, share by share.
-    #[inline]
     pub fn square(&self) -> Self {
-        Self(self.0.map(|s| s.square().opaque()))
+        self.map(None, |_, a, _| a.square())
     }
 
-    /// The product of two maskings, `N (N - 1) / 2` random elements. `other` must not be computed
-    /// from `self` without a [`Self::refresh`] between.
-    #[inline]
+    /// The product of two maskings, `N (N - 1) / 2` random elements: for each pair of shares
+    /// `(i, j)` a random element `r`, added to share `i` of the product and to `a_i b_j`, then
+    /// `a_j b_i`, the sum added to share `j`, each step in a call of its own. `other` must not be
+    /// computed from `self` without a [`Self::refresh`] between.
     pub fn mul(&self, other: &Self, rng: &mut impl FnMut() -> u64) -> Self {
-        Self(mul(&self.0, &other.0, rng))
+        let (a, b) = (&*self.0, &*other.0);
+        let mut z = Self::zero();
+        let zs = &mut *z.0;
+        per_share::<N>(|s| zs[s] = (a[s] * b[s]).opaque());
+        for i in 0..N {
+            for j in i + 1..N {
+                let r = F::random(rng).opaque();
+                let mut t = F::ZERO;
+                isolated(|| zs[i] = (zs[i] + r).opaque());
+                isolated(|| t = (r + (a[i] * b[j]).opaque()).opaque());
+                isolated(|| t = (t + (a[j] * b[i]).opaque()).opaque());
+                isolated(|| zs[j] = (zs[j] + t).opaque());
+                zeroize::Zeroize::zeroize(&mut t);
+            }
+        }
+        z
     }
 
-    /// New shares of the same element, `N (N - 1) / 2` random elements.
-    #[inline]
+    /// New shares of the same element, `N (N - 1) / 2` random elements: one added to both shares
+    /// of each pair, each addition in a call of its own.
     pub fn refresh(&self, rng: &mut impl FnMut() -> u64) -> Self {
-        Self(refresh(&self.0, rng))
+        let mut z = self.map(None, |_, a, _| a);
+        let zs = &mut *z.0;
+        for i in 0..N {
+            for j in i + 1..N {
+                let r = F::random(rng).opaque();
+                isolated(|| zs[i] = (zs[i] + r).opaque());
+                isolated(|| zs[j] = (zs[j] + r).opaque());
+            }
+        }
+        z
     }
 }
 
 impl<F: MaskField, const N: usize> Drop for Shares<F, N> {
-    #[inline]
     fn drop(&mut self) {
         if cfg!(feature = "zeroize") {
-            zeroize::Zeroize::zeroize(&mut self.0);
+            let zs = &mut *self.0;
+            per_share::<N>(|s| zeroize::Zeroize::zeroize(&mut zs[s]));
         }
     }
 }
@@ -269,6 +309,37 @@ mod tests {
             let b = Shares::<F, N>::mask(F::ONE, &mut rng);
             assert_eq!(a.mul(&b, &mut rng).unmask(), x);
         }
+    }
+
+    /// The product and the refresh of [`Shares`] compute the shares of the gadgets over `Ops` from
+    /// the same random elements: the probing check of the gadgets is a check of [`Shares`].
+    fn alike<F: MaskField, const N: usize>() {
+        let mut rng = test_rng(100 + N as u64);
+        for _ in 0..20 {
+            let x: [F; N] = core::array::from_fn(|_| F::random(&mut rng));
+            let y: [F; N] = core::array::from_fn(|_| F::random(&mut rng));
+            let seed = rng();
+            let (a, b) = (
+                Shares::<F, N>::from_shares(x),
+                Shares::<F, N>::from_shares(y),
+            );
+            assert_eq!(
+                a.mul(&b, &mut test_rng(seed)).shares(),
+                &mul(&x, &y, &mut test_rng(seed))
+            );
+            assert_eq!(
+                a.refresh(&mut test_rng(seed)).shares(),
+                &refresh(&x, &mut test_rng(seed))
+            );
+        }
+    }
+
+    #[test]
+    fn shares_compute_what_the_checked_gadgets_compute() {
+        alike::<Gf128, 2>();
+        alike::<Gf128, 3>();
+        alike::<Gf192, 3>();
+        alike::<Gf256, 2>();
     }
 
     #[test]
@@ -319,8 +390,6 @@ mod tests {
     }
 
     impl<const B: u32> Ops for Rec<B> {
-        const ZERO: Self = Rec(0);
-
         fn add(self, other: Self) -> Self {
             Self::new(self.0 ^ other.0)
         }

@@ -6,8 +6,10 @@
 //! or one block of Rijndael's 24 or 32 bytes. The S-box is the circuit of Boyar, Peralta and Calik
 //! as the `aes` crate writes it, 32 ANDs and 81 XORs on the eight words, every AND
 //! side-channel-toolkit's AND of Ishai, Sahai and Wagner, so that it is correct at zero, which
-//! FAEST v3's keys may give the S-box. The complements of its constant `0x63` go to the first
-//! share. ShiftRows, MixColumns and the sums act on each share alone, and a public round key on
+//! FAEST v3's keys may give the S-box. Its gates run in 13 phases: the XORs of each AND depth
+//! share by share (`per_share`), then the ANDs of the next depth. The
+//! complements of its constant `0x63` go to the first share. ShiftRows, MixColumns, the round keys
+//! and the conversions between bytes and bitsliced words run share by share, a public round key in
 //! the first share. With AES's key in shares, the key schedule takes each SubWord through the same
 //! circuit, four bytes at a time.
 //!
@@ -15,156 +17,911 @@
 //! unmasked, the bytes of `gadgets::aes::write_witness` and `gadgets::em::write_witness` and of
 //! their `owf`.
 
+#[cfg(test)]
 use super::Gates;
+use super::{and_words, per_share};
 use crate::gadgets::{aes as plain, em as plain_em};
-use alloc::{vec, vec::Vec};
-use side_channel_toolkit::mask::Boolean;
+use alloc::{boxed::Box, vec::Vec};
 
-/// A word of 32 bits in `N` shares.
-type Word<const N: usize> = Boolean<u32, N>;
-
-/// A bitsliced state in shares: word `b` holds bit `b` of each byte.
-type Slices<const N: usize> = [Word<N>; 8];
-
-/// The S-box circuit of Boyar, Peralta and Calik, without the complements of its constant: the
-/// `sub_bytes` of the `aes` crate's fixsliced AES, over [`Gates`]. Word `b` of `state` holds bit
-/// `b` of each byte.
-#[inline(always)]
-pub(crate) fn sbox_circuit<G: Gates>(state: &[G; 8], rng: &mut impl FnMut() -> u64) -> [G; 8] {
-    // the circuit of Boyar, Peralta and Calik, as the `aes` crate writes it
-    let u7 = &state[0];
-    let u6 = &state[1];
-    let u5 = &state[2];
-    let u4 = &state[3];
-    let u3 = &state[4];
-    let u2 = &state[5];
-    let u1 = &state[6];
-    let u0 = &state[7];
-    let y14 = Gates::xor(u3, u5);
-    let y13 = Gates::xor(u0, u6);
-    let y12 = Gates::xor(&y13, &y14);
-    let t1 = Gates::xor(u4, &y12);
-    let y15 = Gates::xor(&t1, u5);
-    let t2 = Gates::and(&y12, &y15, rng);
-    let y6 = Gates::xor(&y15, u7);
-    let y20 = Gates::xor(&t1, u1);
-    let y9 = Gates::xor(u0, u3);
-    let y11 = Gates::xor(&y20, &y9);
-    let t12 = Gates::and(&y9, &y11, rng);
-    let y7 = Gates::xor(u7, &y11);
-    let y8 = Gates::xor(u0, u5);
-    let t0 = Gates::xor(u1, u2);
-    let y10 = Gates::xor(&y15, &t0);
-    let y17 = Gates::xor(&y10, &y11);
-    let t13 = Gates::and(&y14, &y17, rng);
-    let t14 = Gates::xor(&t13, &t12);
-    let y19 = Gates::xor(&y10, &y8);
-    let t15 = Gates::and(&y8, &y10, rng);
-    let t16 = Gates::xor(&t15, &t12);
-    let y16 = Gates::xor(&t0, &y11);
-    let y21 = Gates::xor(&y13, &y16);
-    let t7 = Gates::and(&y13, &y16, rng);
-    let y18 = Gates::xor(u0, &y16);
-    let y1 = Gates::xor(&t0, u7);
-    let y4 = Gates::xor(&y1, u3);
-    let t5 = Gates::and(&y4, u7, rng);
-    let t6 = Gates::xor(&t5, &t2);
-    let t18 = Gates::xor(&t6, &t16);
-    let t22 = Gates::xor(&t18, &y19);
-    let y2 = Gates::xor(&y1, u0);
-    let t10 = Gates::and(&y2, &y7, rng);
-    let t11 = Gates::xor(&t10, &t7);
-    let t20 = Gates::xor(&t11, &t16);
-    let t24 = Gates::xor(&t20, &y18);
-    let y5 = Gates::xor(&y1, u6);
-    let t8 = Gates::and(&y5, &y1, rng);
-    let t9 = Gates::xor(&t8, &t7);
-    let t19 = Gates::xor(&t9, &t14);
-    let t23 = Gates::xor(&t19, &y21);
-    let y3 = Gates::xor(&y5, &y8);
-    let t3 = Gates::and(&y3, &y6, rng);
-    let t4 = Gates::xor(&t3, &t2);
-    let t17 = Gates::xor(&t4, &y20);
-    let t21 = Gates::xor(&t17, &t14);
-    let t26 = Gates::and(&t21, &t23, rng);
-    let t27 = Gates::xor(&t24, &t26);
-    let t31 = Gates::xor(&t22, &t26);
-    let t25 = Gates::xor(&t21, &t22);
-    let t28 = Gates::and(&t25, &t27, rng);
-    let t29 = Gates::xor(&t28, &t22);
-    let z14 = Gates::and(&t29, &y2, rng);
-    let z5 = Gates::and(&t29, &y7, rng);
-    let t30 = Gates::xor(&t23, &t24);
-    let t32 = Gates::and(&t31, &t30, rng);
-    let t33 = Gates::xor(&t32, &t24);
-    let t35 = Gates::xor(&t27, &t33);
-    let t36 = Gates::and(&t24, &t35, rng);
-    let t38 = Gates::xor(&t27, &t36);
-    let t39 = Gates::and(&t29, &t38, rng);
-    let t40 = Gates::xor(&t25, &t39);
-    let t43 = Gates::xor(&t29, &t40);
-    let z3 = Gates::and(&t43, &y16, rng);
-    let tc12 = Gates::xor(&z3, &z5);
-    let z12 = Gates::and(&t43, &y13, rng);
-    let z13 = Gates::and(&t40, &y5, rng);
-    let z4 = Gates::and(&t40, &y1, rng);
-    let tc6 = Gates::xor(&z3, &z4);
-    let t34 = Gates::xor(&t23, &t33);
-    let t37 = Gates::xor(&t36, &t34);
-    let t41 = Gates::xor(&t40, &t37);
-    let z8 = Gates::and(&t41, &y10, rng);
-    let z17 = Gates::and(&t41, &y8, rng);
-    let t44 = Gates::xor(&t33, &t37);
-    let z0 = Gates::and(&t44, &y15, rng);
-    let z9 = Gates::and(&t44, &y12, rng);
-    let z10 = Gates::and(&t37, &y3, rng);
-    let z1 = Gates::and(&t37, &y6, rng);
-    let tc5 = Gates::xor(&z1, &z0);
-    let tc11 = Gates::xor(&tc6, &tc5);
-    let z11 = Gates::and(&t33, &y4, rng);
-    let t42 = Gates::xor(&t29, &t33);
-    let t45 = Gates::xor(&t42, &t41);
-    let z7 = Gates::and(&t45, &y17, rng);
-    let tc8 = Gates::xor(&z7, &tc6);
-    let z16 = Gates::and(&t45, &y14, rng);
-    let z6 = Gates::and(&t42, &y11, rng);
-    let tc16 = Gates::xor(&z6, &tc8);
-    let z15 = Gates::and(&t42, &y9, rng);
-    let tc20 = Gates::xor(&z15, &tc16);
-    let tc1 = Gates::xor(&z15, &z16);
-    let tc2 = Gates::xor(&z10, &tc1);
-    let tc21 = Gates::xor(&tc2, &z11);
-    let tc3 = Gates::xor(&z9, &tc2);
-    let s0 = Gates::xor(&tc3, &tc16);
-    let s3 = Gates::xor(&tc3, &tc11);
-    let s1 = Gates::xor(&s3, &tc16);
-    let tc13 = Gates::xor(&z13, &tc1);
-    let z2 = Gates::and(&t33, u7, rng);
-    let tc4 = Gates::xor(&z0, &z2);
-    let tc7 = Gates::xor(&z12, &tc4);
-    let tc9 = Gates::xor(&z8, &tc7);
-    let tc10 = Gates::xor(&tc8, &tc9);
-    let tc17 = Gates::xor(&z14, &tc10);
-    let s5 = Gates::xor(&tc21, &tc17);
-    let tc26 = Gates::xor(&tc17, &tc20);
-    let s2 = Gates::xor(&tc26, &z17);
-    let tc14 = Gates::xor(&tc4, &tc12);
-    let tc18 = Gates::xor(&tc13, &tc14);
-    let s6 = Gates::xor(&tc10, &tc18);
-    let s7 = Gates::xor(&z12, &tc18);
-    let s4 = Gates::xor(&tc14, &s3);
-    [s7, s6, s5, s4, s3, s2, s1, s0]
+/// A gate of the S-box circuit: the AND or the XOR of values `a` and `b`.
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(crate) struct Gate {
+    a: u8,
+    b: u8,
+    and: bool,
 }
 
-/// The S-box of AES on eight words: the circuit, then the complements of bits 0, 1, 5 and 6, the
-/// constant `0x63`, on the first share.
-#[inline(always)]
-pub(crate) fn sbox<G: Gates>(state: &[G; 8], rng: &mut impl FnMut() -> u64) -> [G; 8] {
-    let mut s = sbox_circuit(state, rng);
-    for b in [0, 1, 5, 6] {
-        s[b] = s[b].not();
+/// The gates of the S-box circuit in the order that runs them: by phases, the XORs of each
+/// AND depth, then the ANDs of the next, 13 phases. Gate `k` computes value `8 + k` from
+/// values `a` and `b`, values 0 to 7 the input words. Generated from the `aes` crate's `sub_bytes`.
+#[cfg(test)]
+pub(crate) const SBOX_GATES: [Gate; 113] = [
+    Gate {
+        a: 4,
+        b: 2,
+        and: false,
+    }, // y14 = u3 ^ u5
+    Gate {
+        a: 7,
+        b: 1,
+        and: false,
+    }, // y13 = u0 ^ u6
+    Gate {
+        a: 9,
+        b: 8,
+        and: false,
+    }, // y12 = y13 ^ y14
+    Gate {
+        a: 3,
+        b: 10,
+        and: false,
+    }, // t1 = u4 ^ y12
+    Gate {
+        a: 11,
+        b: 2,
+        and: false,
+    }, // y15 = t1 ^ u5
+    Gate {
+        a: 12,
+        b: 0,
+        and: false,
+    }, // y6 = y15 ^ u7
+    Gate {
+        a: 11,
+        b: 6,
+        and: false,
+    }, // y20 = t1 ^ u1
+    Gate {
+        a: 7,
+        b: 4,
+        and: false,
+    }, // y9 = u0 ^ u3
+    Gate {
+        a: 14,
+        b: 15,
+        and: false,
+    }, // y11 = y20 ^ y9
+    Gate {
+        a: 0,
+        b: 16,
+        and: false,
+    }, // y7 = u7 ^ y11
+    Gate {
+        a: 7,
+        b: 2,
+        and: false,
+    }, // y8 = u0 ^ u5
+    Gate {
+        a: 6,
+        b: 5,
+        and: false,
+    }, // t0 = u1 ^ u2
+    Gate {
+        a: 12,
+        b: 19,
+        and: false,
+    }, // y10 = y15 ^ t0
+    Gate {
+        a: 20,
+        b: 16,
+        and: false,
+    }, // y17 = y10 ^ y11
+    Gate {
+        a: 20,
+        b: 18,
+        and: false,
+    }, // y19 = y10 ^ y8
+    Gate {
+        a: 19,
+        b: 16,
+        and: false,
+    }, // y16 = t0 ^ y11
+    Gate {
+        a: 9,
+        b: 23,
+        and: false,
+    }, // y21 = y13 ^ y16
+    Gate {
+        a: 7,
+        b: 23,
+        and: false,
+    }, // y18 = u0 ^ y16
+    Gate {
+        a: 19,
+        b: 0,
+        and: false,
+    }, // y1 = t0 ^ u7
+    Gate {
+        a: 26,
+        b: 4,
+        and: false,
+    }, // y4 = y1 ^ u3
+    Gate {
+        a: 26,
+        b: 7,
+        and: false,
+    }, // y2 = y1 ^ u0
+    Gate {
+        a: 26,
+        b: 1,
+        and: false,
+    }, // y5 = y1 ^ u6
+    Gate {
+        a: 29,
+        b: 18,
+        and: false,
+    }, // y3 = y5 ^ y8
+    Gate {
+        a: 10,
+        b: 12,
+        and: true,
+    }, // t2 = y12 & y15
+    Gate {
+        a: 15,
+        b: 16,
+        and: true,
+    }, // t12 = y9 & y11
+    Gate {
+        a: 8,
+        b: 21,
+        and: true,
+    }, // t13 = y14 & y17
+    Gate {
+        a: 18,
+        b: 20,
+        and: true,
+    }, // t15 = y8 & y10
+    Gate {
+        a: 9,
+        b: 23,
+        and: true,
+    }, // t7 = y13 & y16
+    Gate {
+        a: 27,
+        b: 0,
+        and: true,
+    }, // t5 = y4 & u7
+    Gate {
+        a: 28,
+        b: 17,
+        and: true,
+    }, // t10 = y2 & y7
+    Gate {
+        a: 29,
+        b: 26,
+        and: true,
+    }, // t8 = y5 & y1
+    Gate {
+        a: 30,
+        b: 13,
+        and: true,
+    }, // t3 = y3 & y6
+    Gate {
+        a: 33,
+        b: 32,
+        and: false,
+    }, // t14 = t13 ^ t12
+    Gate {
+        a: 34,
+        b: 32,
+        and: false,
+    }, // t16 = t15 ^ t12
+    Gate {
+        a: 36,
+        b: 31,
+        and: false,
+    }, // t6 = t5 ^ t2
+    Gate {
+        a: 42,
+        b: 41,
+        and: false,
+    }, // t18 = t6 ^ t16
+    Gate {
+        a: 43,
+        b: 22,
+        and: false,
+    }, // t22 = t18 ^ y19
+    Gate {
+        a: 37,
+        b: 35,
+        and: false,
+    }, // t11 = t10 ^ t7
+    Gate {
+        a: 45,
+        b: 41,
+        and: false,
+    }, // t20 = t11 ^ t16
+    Gate {
+        a: 46,
+        b: 25,
+        and: false,
+    }, // t24 = t20 ^ y18
+    Gate {
+        a: 38,
+        b: 35,
+        and: false,
+    }, // t9 = t8 ^ t7
+    Gate {
+        a: 48,
+        b: 40,
+        and: false,
+    }, // t19 = t9 ^ t14
+    Gate {
+        a: 49,
+        b: 24,
+        and: false,
+    }, // t23 = t19 ^ y21
+    Gate {
+        a: 39,
+        b: 31,
+        and: false,
+    }, // t4 = t3 ^ t2
+    Gate {
+        a: 51,
+        b: 14,
+        and: false,
+    }, // t17 = t4 ^ y20
+    Gate {
+        a: 52,
+        b: 40,
+        and: false,
+    }, // t21 = t17 ^ t14
+    Gate {
+        a: 53,
+        b: 44,
+        and: false,
+    }, // t25 = t21 ^ t22
+    Gate {
+        a: 50,
+        b: 47,
+        and: false,
+    }, // t30 = t23 ^ t24
+    Gate {
+        a: 53,
+        b: 50,
+        and: true,
+    }, // t26 = t21 & t23
+    Gate {
+        a: 47,
+        b: 56,
+        and: false,
+    }, // t27 = t24 ^ t26
+    Gate {
+        a: 44,
+        b: 56,
+        and: false,
+    }, // t31 = t22 ^ t26
+    Gate {
+        a: 54,
+        b: 57,
+        and: true,
+    }, // t28 = t25 & t27
+    Gate {
+        a: 58,
+        b: 55,
+        and: true,
+    }, // t32 = t31 & t30
+    Gate {
+        a: 59,
+        b: 44,
+        and: false,
+    }, // t29 = t28 ^ t22
+    Gate {
+        a: 60,
+        b: 47,
+        and: false,
+    }, // t33 = t32 ^ t24
+    Gate {
+        a: 57,
+        b: 62,
+        and: false,
+    }, // t35 = t27 ^ t33
+    Gate {
+        a: 50,
+        b: 62,
+        and: false,
+    }, // t34 = t23 ^ t33
+    Gate {
+        a: 61,
+        b: 62,
+        and: false,
+    }, // t42 = t29 ^ t33
+    Gate {
+        a: 61,
+        b: 28,
+        and: true,
+    }, // z14 = t29 & y2
+    Gate {
+        a: 61,
+        b: 17,
+        and: true,
+    }, // z5 = t29 & y7
+    Gate {
+        a: 47,
+        b: 63,
+        and: true,
+    }, // t36 = t24 & t35
+    Gate {
+        a: 62,
+        b: 27,
+        and: true,
+    }, // z11 = t33 & y4
+    Gate {
+        a: 65,
+        b: 16,
+        and: true,
+    }, // z6 = t42 & y11
+    Gate {
+        a: 65,
+        b: 15,
+        and: true,
+    }, // z15 = t42 & y9
+    Gate {
+        a: 62,
+        b: 0,
+        and: true,
+    }, // z2 = t33 & u7
+    Gate {
+        a: 57,
+        b: 68,
+        and: false,
+    }, // t38 = t27 ^ t36
+    Gate {
+        a: 68,
+        b: 64,
+        and: false,
+    }, // t37 = t36 ^ t34
+    Gate {
+        a: 62,
+        b: 74,
+        and: false,
+    }, // t44 = t33 ^ t37
+    Gate {
+        a: 61,
+        b: 73,
+        and: true,
+    }, // t39 = t29 & t38
+    Gate {
+        a: 75,
+        b: 12,
+        and: true,
+    }, // z0 = t44 & y15
+    Gate {
+        a: 75,
+        b: 10,
+        and: true,
+    }, // z9 = t44 & y12
+    Gate {
+        a: 74,
+        b: 30,
+        and: true,
+    }, // z10 = t37 & y3
+    Gate {
+        a: 74,
+        b: 13,
+        and: true,
+    }, // z1 = t37 & y6
+    Gate {
+        a: 54,
+        b: 76,
+        and: false,
+    }, // t40 = t25 ^ t39
+    Gate {
+        a: 61,
+        b: 81,
+        and: false,
+    }, // t43 = t29 ^ t40
+    Gate {
+        a: 81,
+        b: 74,
+        and: false,
+    }, // t41 = t40 ^ t37
+    Gate {
+        a: 80,
+        b: 77,
+        and: false,
+    }, // tc5 = z1 ^ z0
+    Gate {
+        a: 65,
+        b: 83,
+        and: false,
+    }, // t45 = t42 ^ t41
+    Gate {
+        a: 77,
+        b: 72,
+        and: false,
+    }, // tc4 = z0 ^ z2
+    Gate {
+        a: 82,
+        b: 23,
+        and: true,
+    }, // z3 = t43 & y16
+    Gate {
+        a: 82,
+        b: 9,
+        and: true,
+    }, // z12 = t43 & y13
+    Gate {
+        a: 81,
+        b: 29,
+        and: true,
+    }, // z13 = t40 & y5
+    Gate {
+        a: 81,
+        b: 26,
+        and: true,
+    }, // z4 = t40 & y1
+    Gate {
+        a: 83,
+        b: 20,
+        and: true,
+    }, // z8 = t41 & y10
+    Gate {
+        a: 83,
+        b: 18,
+        and: true,
+    }, // z17 = t41 & y8
+    Gate {
+        a: 85,
+        b: 21,
+        and: true,
+    }, // z7 = t45 & y17
+    Gate {
+        a: 85,
+        b: 8,
+        and: true,
+    }, // z16 = t45 & y14
+    Gate {
+        a: 87,
+        b: 67,
+        and: false,
+    }, // tc12 = z3 ^ z5
+    Gate {
+        a: 87,
+        b: 90,
+        and: false,
+    }, // tc6 = z3 ^ z4
+    Gate {
+        a: 96,
+        b: 84,
+        and: false,
+    }, // tc11 = tc6 ^ tc5
+    Gate {
+        a: 93,
+        b: 96,
+        and: false,
+    }, // tc8 = z7 ^ tc6
+    Gate {
+        a: 70,
+        b: 98,
+        and: false,
+    }, // tc16 = z6 ^ tc8
+    Gate {
+        a: 71,
+        b: 99,
+        and: false,
+    }, // tc20 = z15 ^ tc16
+    Gate {
+        a: 71,
+        b: 94,
+        and: false,
+    }, // tc1 = z15 ^ z16
+    Gate {
+        a: 79,
+        b: 101,
+        and: false,
+    }, // tc2 = z10 ^ tc1
+    Gate {
+        a: 102,
+        b: 69,
+        and: false,
+    }, // tc21 = tc2 ^ z11
+    Gate {
+        a: 78,
+        b: 102,
+        and: false,
+    }, // tc3 = z9 ^ tc2
+    Gate {
+        a: 104,
+        b: 99,
+        and: false,
+    }, // s0 = tc3 ^ tc16
+    Gate {
+        a: 104,
+        b: 97,
+        and: false,
+    }, // s3 = tc3 ^ tc11
+    Gate {
+        a: 106,
+        b: 99,
+        and: false,
+    }, // s1 = s3 ^ tc16
+    Gate {
+        a: 89,
+        b: 101,
+        and: false,
+    }, // tc13 = z13 ^ tc1
+    Gate {
+        a: 88,
+        b: 86,
+        and: false,
+    }, // tc7 = z12 ^ tc4
+    Gate {
+        a: 91,
+        b: 109,
+        and: false,
+    }, // tc9 = z8 ^ tc7
+    Gate {
+        a: 98,
+        b: 110,
+        and: false,
+    }, // tc10 = tc8 ^ tc9
+    Gate {
+        a: 66,
+        b: 111,
+        and: false,
+    }, // tc17 = z14 ^ tc10
+    Gate {
+        a: 103,
+        b: 112,
+        and: false,
+    }, // s5 = tc21 ^ tc17
+    Gate {
+        a: 112,
+        b: 100,
+        and: false,
+    }, // tc26 = tc17 ^ tc20
+    Gate {
+        a: 114,
+        b: 92,
+        and: false,
+    }, // s2 = tc26 ^ z17
+    Gate {
+        a: 86,
+        b: 95,
+        and: false,
+    }, // tc14 = tc4 ^ tc12
+    Gate {
+        a: 108,
+        b: 116,
+        and: false,
+    }, // tc18 = tc13 ^ tc14
+    Gate {
+        a: 111,
+        b: 117,
+        and: false,
+    }, // s6 = tc10 ^ tc18
+    Gate {
+        a: 88,
+        b: 117,
+        and: false,
+    }, // s7 = z12 ^ tc18
+    Gate {
+        a: 116,
+        b: 106,
+        and: false,
+    }, // s4 = tc14 ^ s3
+];
+
+/// The value of each output word, bit `b` of the S-box (before the constant).
+#[cfg(test)]
+pub(crate) const SBOX_OUT: [usize; 8] = [119, 118, 113, 120, 106, 115, 107, 105];
+
+/// The S-box of AES on eight words in shares, word `b` holding bit `b` of up to 32 bytes, from
+/// `x` into `out`: the inputs copied in share by share, then the gates of the circuit phase by
+/// phase as straight-line code (generated with the table of the tests, `SBOX_GATES`), the XORs of a phase share by share and
+/// its ANDs by side-channel-toolkit's gadget, the complements of the constant in the first share.
+pub fn sbox_words<const N: usize>(
+    x: &[[u32; N]; 8],
+    rng: &mut impl FnMut() -> u64,
+    out: &mut [[u32; N]; 8],
+) {
+    // value i in v[i]: the inputs, then gate k in v[8 + k]
+    let mut v = [[0u32; N]; 121];
+    per_share::<N>(|s| {
+        for (vi, xi) in v.iter_mut().zip(x) {
+            vi[s] = xi[s];
+        }
+    });
+    per_share::<N>(|s| {
+        v[8][s] = v[4][s] ^ v[2][s]; // y14 = u3 ^ u5
+        v[9][s] = v[7][s] ^ v[1][s]; // y13 = u0 ^ u6
+        v[10][s] = v[9][s] ^ v[8][s]; // y12 = y13 ^ y14
+        v[11][s] = v[3][s] ^ v[10][s]; // t1 = u4 ^ y12
+        v[12][s] = v[11][s] ^ v[2][s]; // y15 = t1 ^ u5
+        v[13][s] = v[12][s] ^ v[0][s]; // y6 = y15 ^ u7
+        v[14][s] = v[11][s] ^ v[6][s]; // y20 = t1 ^ u1
+        v[15][s] = v[7][s] ^ v[4][s]; // y9 = u0 ^ u3
+        v[16][s] = v[14][s] ^ v[15][s]; // y11 = y20 ^ y9
+        v[17][s] = v[0][s] ^ v[16][s]; // y7 = u7 ^ y11
+        v[18][s] = v[7][s] ^ v[2][s]; // y8 = u0 ^ u5
+        v[19][s] = v[6][s] ^ v[5][s]; // t0 = u1 ^ u2
+        v[20][s] = v[12][s] ^ v[19][s]; // y10 = y15 ^ t0
+        v[21][s] = v[20][s] ^ v[16][s]; // y17 = y10 ^ y11
+        v[22][s] = v[20][s] ^ v[18][s]; // y19 = y10 ^ y8
+        v[23][s] = v[19][s] ^ v[16][s]; // y16 = t0 ^ y11
+        v[24][s] = v[9][s] ^ v[23][s]; // y21 = y13 ^ y16
+        v[25][s] = v[7][s] ^ v[23][s]; // y18 = u0 ^ y16
+        v[26][s] = v[19][s] ^ v[0][s]; // y1 = t0 ^ u7
+        v[27][s] = v[26][s] ^ v[4][s]; // y4 = y1 ^ u3
+        v[28][s] = v[26][s] ^ v[7][s]; // y2 = y1 ^ u0
+        v[29][s] = v[26][s] ^ v[1][s]; // y5 = y1 ^ u6
+        v[30][s] = v[29][s] ^ v[18][s]; // y3 = y5 ^ y8
+    });
+    {
+        // t2 = y12 & y15
+        let (done, rest) = v.split_at_mut(31);
+        and_words(&done[10], &done[12], rng, &mut rest[0]);
     }
-    s
+    {
+        // t12 = y9 & y11
+        let (done, rest) = v.split_at_mut(32);
+        and_words(&done[15], &done[16], rng, &mut rest[0]);
+    }
+    {
+        // t13 = y14 & y17
+        let (done, rest) = v.split_at_mut(33);
+        and_words(&done[8], &done[21], rng, &mut rest[0]);
+    }
+    {
+        // t15 = y8 & y10
+        let (done, rest) = v.split_at_mut(34);
+        and_words(&done[18], &done[20], rng, &mut rest[0]);
+    }
+    {
+        // t7 = y13 & y16
+        let (done, rest) = v.split_at_mut(35);
+        and_words(&done[9], &done[23], rng, &mut rest[0]);
+    }
+    {
+        // t5 = y4 & u7
+        let (done, rest) = v.split_at_mut(36);
+        and_words(&done[27], &done[0], rng, &mut rest[0]);
+    }
+    {
+        // t10 = y2 & y7
+        let (done, rest) = v.split_at_mut(37);
+        and_words(&done[28], &done[17], rng, &mut rest[0]);
+    }
+    {
+        // t8 = y5 & y1
+        let (done, rest) = v.split_at_mut(38);
+        and_words(&done[29], &done[26], rng, &mut rest[0]);
+    }
+    {
+        // t3 = y3 & y6
+        let (done, rest) = v.split_at_mut(39);
+        and_words(&done[30], &done[13], rng, &mut rest[0]);
+    }
+    per_share::<N>(|s| {
+        v[40][s] = v[33][s] ^ v[32][s]; // t14 = t13 ^ t12
+        v[41][s] = v[34][s] ^ v[32][s]; // t16 = t15 ^ t12
+        v[42][s] = v[36][s] ^ v[31][s]; // t6 = t5 ^ t2
+        v[43][s] = v[42][s] ^ v[41][s]; // t18 = t6 ^ t16
+        v[44][s] = v[43][s] ^ v[22][s]; // t22 = t18 ^ y19
+        v[45][s] = v[37][s] ^ v[35][s]; // t11 = t10 ^ t7
+        v[46][s] = v[45][s] ^ v[41][s]; // t20 = t11 ^ t16
+        v[47][s] = v[46][s] ^ v[25][s]; // t24 = t20 ^ y18
+        v[48][s] = v[38][s] ^ v[35][s]; // t9 = t8 ^ t7
+        v[49][s] = v[48][s] ^ v[40][s]; // t19 = t9 ^ t14
+        v[50][s] = v[49][s] ^ v[24][s]; // t23 = t19 ^ y21
+        v[51][s] = v[39][s] ^ v[31][s]; // t4 = t3 ^ t2
+        v[52][s] = v[51][s] ^ v[14][s]; // t17 = t4 ^ y20
+        v[53][s] = v[52][s] ^ v[40][s]; // t21 = t17 ^ t14
+        v[54][s] = v[53][s] ^ v[44][s]; // t25 = t21 ^ t22
+        v[55][s] = v[50][s] ^ v[47][s]; // t30 = t23 ^ t24
+    });
+    {
+        // t26 = t21 & t23
+        let (done, rest) = v.split_at_mut(56);
+        and_words(&done[53], &done[50], rng, &mut rest[0]);
+    }
+    per_share::<N>(|s| {
+        v[57][s] = v[47][s] ^ v[56][s]; // t27 = t24 ^ t26
+        v[58][s] = v[44][s] ^ v[56][s]; // t31 = t22 ^ t26
+    });
+    {
+        // t28 = t25 & t27
+        let (done, rest) = v.split_at_mut(59);
+        and_words(&done[54], &done[57], rng, &mut rest[0]);
+    }
+    {
+        // t32 = t31 & t30
+        let (done, rest) = v.split_at_mut(60);
+        and_words(&done[58], &done[55], rng, &mut rest[0]);
+    }
+    per_share::<N>(|s| {
+        v[61][s] = v[59][s] ^ v[44][s]; // t29 = t28 ^ t22
+        v[62][s] = v[60][s] ^ v[47][s]; // t33 = t32 ^ t24
+        v[63][s] = v[57][s] ^ v[62][s]; // t35 = t27 ^ t33
+        v[64][s] = v[50][s] ^ v[62][s]; // t34 = t23 ^ t33
+        v[65][s] = v[61][s] ^ v[62][s]; // t42 = t29 ^ t33
+    });
+    {
+        // z14 = t29 & y2
+        let (done, rest) = v.split_at_mut(66);
+        and_words(&done[61], &done[28], rng, &mut rest[0]);
+    }
+    {
+        // z5 = t29 & y7
+        let (done, rest) = v.split_at_mut(67);
+        and_words(&done[61], &done[17], rng, &mut rest[0]);
+    }
+    {
+        // t36 = t24 & t35
+        let (done, rest) = v.split_at_mut(68);
+        and_words(&done[47], &done[63], rng, &mut rest[0]);
+    }
+    {
+        // z11 = t33 & y4
+        let (done, rest) = v.split_at_mut(69);
+        and_words(&done[62], &done[27], rng, &mut rest[0]);
+    }
+    {
+        // z6 = t42 & y11
+        let (done, rest) = v.split_at_mut(70);
+        and_words(&done[65], &done[16], rng, &mut rest[0]);
+    }
+    {
+        // z15 = t42 & y9
+        let (done, rest) = v.split_at_mut(71);
+        and_words(&done[65], &done[15], rng, &mut rest[0]);
+    }
+    {
+        // z2 = t33 & u7
+        let (done, rest) = v.split_at_mut(72);
+        and_words(&done[62], &done[0], rng, &mut rest[0]);
+    }
+    per_share::<N>(|s| {
+        v[73][s] = v[57][s] ^ v[68][s]; // t38 = t27 ^ t36
+        v[74][s] = v[68][s] ^ v[64][s]; // t37 = t36 ^ t34
+        v[75][s] = v[62][s] ^ v[74][s]; // t44 = t33 ^ t37
+    });
+    {
+        // t39 = t29 & t38
+        let (done, rest) = v.split_at_mut(76);
+        and_words(&done[61], &done[73], rng, &mut rest[0]);
+    }
+    {
+        // z0 = t44 & y15
+        let (done, rest) = v.split_at_mut(77);
+        and_words(&done[75], &done[12], rng, &mut rest[0]);
+    }
+    {
+        // z9 = t44 & y12
+        let (done, rest) = v.split_at_mut(78);
+        and_words(&done[75], &done[10], rng, &mut rest[0]);
+    }
+    {
+        // z10 = t37 & y3
+        let (done, rest) = v.split_at_mut(79);
+        and_words(&done[74], &done[30], rng, &mut rest[0]);
+    }
+    {
+        // z1 = t37 & y6
+        let (done, rest) = v.split_at_mut(80);
+        and_words(&done[74], &done[13], rng, &mut rest[0]);
+    }
+    per_share::<N>(|s| {
+        v[81][s] = v[54][s] ^ v[76][s]; // t40 = t25 ^ t39
+        v[82][s] = v[61][s] ^ v[81][s]; // t43 = t29 ^ t40
+        v[83][s] = v[81][s] ^ v[74][s]; // t41 = t40 ^ t37
+        v[84][s] = v[80][s] ^ v[77][s]; // tc5 = z1 ^ z0
+        v[85][s] = v[65][s] ^ v[83][s]; // t45 = t42 ^ t41
+        v[86][s] = v[77][s] ^ v[72][s]; // tc4 = z0 ^ z2
+    });
+    {
+        // z3 = t43 & y16
+        let (done, rest) = v.split_at_mut(87);
+        and_words(&done[82], &done[23], rng, &mut rest[0]);
+    }
+    {
+        // z12 = t43 & y13
+        let (done, rest) = v.split_at_mut(88);
+        and_words(&done[82], &done[9], rng, &mut rest[0]);
+    }
+    {
+        // z13 = t40 & y5
+        let (done, rest) = v.split_at_mut(89);
+        and_words(&done[81], &done[29], rng, &mut rest[0]);
+    }
+    {
+        // z4 = t40 & y1
+        let (done, rest) = v.split_at_mut(90);
+        and_words(&done[81], &done[26], rng, &mut rest[0]);
+    }
+    {
+        // z8 = t41 & y10
+        let (done, rest) = v.split_at_mut(91);
+        and_words(&done[83], &done[20], rng, &mut rest[0]);
+    }
+    {
+        // z17 = t41 & y8
+        let (done, rest) = v.split_at_mut(92);
+        and_words(&done[83], &done[18], rng, &mut rest[0]);
+    }
+    {
+        // z7 = t45 & y17
+        let (done, rest) = v.split_at_mut(93);
+        and_words(&done[85], &done[21], rng, &mut rest[0]);
+    }
+    {
+        // z16 = t45 & y14
+        let (done, rest) = v.split_at_mut(94);
+        and_words(&done[85], &done[8], rng, &mut rest[0]);
+    }
+    per_share::<N>(|s| {
+        v[95][s] = v[87][s] ^ v[67][s]; // tc12 = z3 ^ z5
+        v[96][s] = v[87][s] ^ v[90][s]; // tc6 = z3 ^ z4
+        v[97][s] = v[96][s] ^ v[84][s]; // tc11 = tc6 ^ tc5
+        v[98][s] = v[93][s] ^ v[96][s]; // tc8 = z7 ^ tc6
+        v[99][s] = v[70][s] ^ v[98][s]; // tc16 = z6 ^ tc8
+        v[100][s] = v[71][s] ^ v[99][s]; // tc20 = z15 ^ tc16
+        v[101][s] = v[71][s] ^ v[94][s]; // tc1 = z15 ^ z16
+        v[102][s] = v[79][s] ^ v[101][s]; // tc2 = z10 ^ tc1
+        v[103][s] = v[102][s] ^ v[69][s]; // tc21 = tc2 ^ z11
+        v[104][s] = v[78][s] ^ v[102][s]; // tc3 = z9 ^ tc2
+        v[105][s] = v[104][s] ^ v[99][s]; // s0 = tc3 ^ tc16
+        v[106][s] = v[104][s] ^ v[97][s]; // s3 = tc3 ^ tc11
+        v[107][s] = v[106][s] ^ v[99][s]; // s1 = s3 ^ tc16
+        v[108][s] = v[89][s] ^ v[101][s]; // tc13 = z13 ^ tc1
+        v[109][s] = v[88][s] ^ v[86][s]; // tc7 = z12 ^ tc4
+        v[110][s] = v[91][s] ^ v[109][s]; // tc9 = z8 ^ tc7
+        v[111][s] = v[98][s] ^ v[110][s]; // tc10 = tc8 ^ tc9
+        v[112][s] = v[66][s] ^ v[111][s]; // tc17 = z14 ^ tc10
+        v[113][s] = v[103][s] ^ v[112][s]; // s5 = tc21 ^ tc17
+        v[114][s] = v[112][s] ^ v[100][s]; // tc26 = tc17 ^ tc20
+        v[115][s] = v[114][s] ^ v[92][s]; // s2 = tc26 ^ z17
+        v[116][s] = v[86][s] ^ v[95][s]; // tc14 = tc4 ^ tc12
+        v[117][s] = v[108][s] ^ v[116][s]; // tc18 = tc13 ^ tc14
+        v[118][s] = v[111][s] ^ v[117][s]; // s6 = tc10 ^ tc18
+        v[119][s] = v[88][s] ^ v[117][s]; // s7 = z12 ^ tc18
+        v[120][s] = v[116][s] ^ v[106][s]; // s4 = tc14 ^ s3
+    });
+    per_share::<N>(|s| {
+        out[0][s] = if s == 0 { !v[119][s] } else { v[119][s] };
+        out[1][s] = if s == 0 { !v[118][s] } else { v[118][s] };
+        out[2][s] = v[113][s];
+        out[3][s] = v[120][s];
+        out[4][s] = v[106][s];
+        out[5][s] = if s == 0 { !v[115][s] } else { v[115][s] };
+        out[6][s] = if s == 0 { !v[107][s] } else { v[107][s] };
+        out[7][s] = v[105][s];
+    });
+    wipe(&mut v);
+}
+
+/// The S-box over [`Gates`], for the check of the probing model: the gates in the order of
+/// [`sbox_words`], which computes the same values from the same random words.
+#[cfg(test)]
+pub(crate) fn sbox<G: Gates + Clone>(state: &[G; 8], rng: &mut impl FnMut() -> u64) -> [G; 8] {
+    let mut v: Vec<G> = state.to_vec();
+    for g in &SBOX_GATES {
+        let (a, b) = (&v[usize::from(g.a)], &v[usize::from(g.b)]);
+        let next = if g.and { a.and(b, rng) } else { a.xor(b) };
+        v.push(next);
+    }
+    core::array::from_fn(|b| {
+        let w = v[SBOX_OUT[b]].clone();
+        if matches!(b, 0 | 1 | 5 | 6) {
+            w.not()
+        } else {
+            w
+        }
+    })
+}
+
+/// Wipes words in shares, share by share, with the feature `zeroize`.
+#[inline(always)]
+fn wipe<const N: usize, const W: usize>(w: &mut [[u32; N]; W]) {
+    if cfg!(feature = "zeroize") {
+        per_share::<N>(|s| {
+            for word in w.iter_mut() {
+                zeroize::Zeroize::zeroize(&mut word[s]);
+            }
+        });
+    }
 }
 
 /// Bit `b` of byte `p` of `bytes` as bit `p` of word `b`, for up to 32 bytes.
@@ -192,37 +949,18 @@ fn unbitslice(w: &[u32; 8], out: &mut [u8]) {
     }
 }
 
-/// The state of bytes in shares: share `s` of byte `p` is `shares[s][p]`.
-fn slices<const N: usize>(shares: &[&[u8]; N]) -> Slices<N> {
-    let w: [[u32; 8]; N] = core::array::from_fn(|s| bitslice(shares[s]));
-    core::array::from_fn(|b| Boolean::from_shares(core::array::from_fn(|s| w[s][b])))
+/// Share `s` of eight words in shares.
+#[inline(always)]
+fn share_of<const N: usize>(x: &[[u32; N]; 8], s: usize) -> [u32; 8] {
+    core::array::from_fn(|b| x[b][s])
 }
 
-/// The first `len` bytes of the state, share by share.
-fn bytes<const N: usize>(x: &Slices<N>, len: usize) -> [Vec<u8>; N] {
-    core::array::from_fn(|s| {
-        let w: [u32; 8] = core::array::from_fn(|b| x[b].shares()[s]);
-        let mut out = vec![0u8; len];
-        unbitslice(&w, &mut out);
-        out
-    })
-}
-
-/// `f`, a map that is linear over $`\mathrm{GF}(2)`$ with no constant, on each share alone.
-fn per_share<const N: usize>(x: &Slices<N>, f: impl Fn([u32; 8]) -> [u32; 8]) -> Slices<N> {
-    let out: [[u32; 8]; N] =
-        core::array::from_fn(|s| f(core::array::from_fn(|b| x[b].shares()[s])));
-    core::array::from_fn(|b| Boolean::from_shares(core::array::from_fn(|s| out[s][b])))
-}
-
-/// The sum of two states, share by share.
-fn add<const N: usize>(a: &Slices<N>, b: &Slices<N>) -> Slices<N> {
-    core::array::from_fn(|i| a[i].xor(&b[i]))
-}
-
-/// The sum with a public state, in the first share.
-fn add_public<const N: usize>(a: &Slices<N>, k: &[u32; 8]) -> Slices<N> {
-    core::array::from_fn(|i| a[i].xor_public(k[i]))
+/// Share `s` of eight words in shares set to `w`.
+#[inline(always)]
+fn set_share<const N: usize>(x: &mut [[u32; N]; 8], s: usize, w: &[u32; 8]) {
+    for (xb, &wb) in x.iter_mut().zip(w) {
+        xb[s] = wb;
+    }
 }
 
 /// The offset of ShiftRows in row `row` of a state of `nst` columns: 0, 1, 2 and 3, or 0, 1, 3
@@ -300,60 +1038,74 @@ fn mix_columns(s: [u32; 8]) -> [u32; 8] {
 /// The bytes of AES-256's expanded key, the largest: 60 words.
 const KEY_SCHEDULE_BYTES: usize = 240;
 
-/// SubWord on a word in shares.
-fn sub_word<const N: usize>(t: &[[u8; 4]; N], rng: &mut impl FnMut() -> u64) -> [[u8; 4]; N] {
-    let refs: [&[u8]; N] = core::array::from_fn(|s| &t[s][..]);
-    let out = bytes(&sbox(&slices(&refs), rng), 4);
-    core::array::from_fn(|s| [out[s][0], out[s][1], out[s][2], out[s][3]])
-}
+/// An expanded key in shares, share `s` in row `s`, word `j` at bytes `4 j` to `4 j + 3`.
+type Schedule<const N: usize> = [[u8; KEY_SCHEDULE_BYTES]; N];
 
-/// The expanded key of an AES key of `nk` words in shares: its `4 (nk + 7)` words, share `s` in
-/// `w[s]`, word `j` at bytes `4 j` to `4 j + 3`.
+/// The expanded key of an AES key of `nk` words in shares into `w`: its `4 (nk + 7)` words. Each
+/// SubWord through the masked S-box, the words between two SubWords in one pass a share.
 fn expand_key<const N: usize>(
     nk: usize,
     key: &[&[u8]; N],
     rng: &mut impl FnMut() -> u64,
-) -> [[u8; KEY_SCHEDULE_BYTES]; N] {
-    let mut w = [[0u8; KEY_SCHEDULE_BYTES]; N];
-    for (ws, k) in w.iter_mut().zip(key) {
-        ws[..4 * nk].copy_from_slice(k);
-    }
+    w: &mut Schedule<N>,
+) {
+    let words = 4 * (nk + 7);
+    per_share::<N>(|s| w[s][..4 * nk].copy_from_slice(key[s]));
     let mut rcon = 1u8;
-    for j in nk..4 * (nk + 7) {
-        let mut t: [[u8; 4]; N] =
-            core::array::from_fn(|s| core::array::from_fn(|i| w[s][4 * (j - 1) + i]));
-        if j % nk == 0 {
-            t = t.map(|t| [t[1], t[2], t[3], t[0]]);
-            t = sub_word(&t, rng);
-            t[0][0] ^= rcon;
-            rcon = plain::xtime(rcon);
-        } else if nk > 6 && j % nk == 4 {
-            t = sub_word(&t, rng);
-        }
-        for (ws, ts) in w.iter_mut().zip(&t) {
-            for i in 0..4 {
-                ws[4 * j + i] = ws[4 * (j - nk) + i] ^ ts[i];
+    let mut j = nk;
+    while j < words {
+        // word j comes out of SubWord: of RotWord of word j - 1 with the round constant, or with
+        // AES-256 every fourth word of word j - 1 alone
+        let rotated = j.is_multiple_of(nk);
+        let mut sin = [[0u32; N]; 8];
+        per_share::<N>(|s| {
+            let p = &w[s][4 * (j - 1)..4 * j];
+            let word = if rotated {
+                [p[1], p[2], p[3], p[0]]
+            } else {
+                [p[0], p[1], p[2], p[3]]
+            };
+            set_share(&mut sin, s, &bitslice(&word));
+        });
+        let mut sout = [[0u32; N]; 8];
+        sbox_words(&sin, rng, &mut sout);
+        // word j, then the plain words after it up to the next SubWord
+        let next = (j + 1..words)
+            .find(|&k| k.is_multiple_of(nk) || (nk > 6 && k % nk == 4))
+            .unwrap_or(words);
+        let c = rcon;
+        per_share::<N>(|s| {
+            let mut t = [0u8; 4];
+            unbitslice(&share_of(&sout, s), &mut t);
+            if rotated && s == 0 {
+                t[0] ^= c;
             }
+            for i in 0..4 {
+                w[s][4 * j + i] = w[s][4 * (j - nk) + i] ^ t[i];
+            }
+            for k in j + 1..next {
+                for i in 0..4 {
+                    w[s][4 * k + i] = w[s][4 * (k - nk) + i] ^ w[s][4 * (k - 1) + i];
+                }
+            }
+        });
+        if rotated {
+            rcon = plain::xtime(rcon);
         }
+        wipe(&mut sin);
+        wipe(&mut sout);
+        j = next;
     }
-    w
 }
 
-/// Round key `r` of an expanded key in shares, for `blocks` blocks side by side.
-fn round_key<const N: usize>(
-    w: &[[u8; KEY_SCHEDULE_BYTES]; N],
-    r: usize,
-    blocks: usize,
-) -> Slices<N> {
-    let rk: [[u8; 32]; N] = core::array::from_fn(|s| {
-        let mut b = [0u8; 32];
-        for k in 0..blocks {
-            b[16 * k..16 * k + 16].copy_from_slice(&w[s][16 * r..16 * r + 16]);
-        }
-        b
-    });
-    let refs: [&[u8]; N] = core::array::from_fn(|s| &rk[s][..16 * blocks]);
-    slices(&refs)
+/// Round key `r` of share `s` of an expanded key, bitsliced, for `blocks` blocks side by side.
+#[inline(always)]
+fn round_key_share<const N: usize>(w: &Schedule<N>, s: usize, r: usize, blocks: usize) -> [u32; 8] {
+    let mut b = [0u8; 32];
+    for k in 0..blocks {
+        b[16 * k..16 * k + 16].copy_from_slice(&w[s][16 * r..16 * r + 16]);
+    }
+    bitslice(&b[..16 * blocks])
 }
 
 /// The witness and the output of FAEST's one-way function under `layout`, for a key in shares
@@ -375,60 +1127,71 @@ pub fn aes<const N: usize>(
     let nk = layout.key_bytes() / 4;
     let blocks = layout.blocks();
     let rounds = layout.rounds();
-    let mut w = expand_key(nk, key, rng);
-    let mut witness: [Vec<u8>; N] = core::array::from_fn(|s| key[s].to_vec());
-    for j in nk..layout.key_words() {
-        if layout.is_subword(j) {
-            for (wit, ws) in witness.iter_mut().zip(&w) {
-                wit.extend_from_slice(&ws[4 * j..4 * j + 4]);
+    let len = 16 * blocks;
+    let mut w: Box<Schedule<N>> = Box::new([[0u8; KEY_SCHEDULE_BYTES]; N]);
+    expand_key(nk, key, rng, &mut w);
+    let mut witness: [Vec<u8>; N] = core::array::from_fn(|_| Vec::new());
+    per_share::<N>(|s| {
+        witness[s].extend_from_slice(key[s]);
+        for j in nk..layout.key_words() {
+            if layout.is_subword(j) {
+                witness[s].extend_from_slice(&w[s][4 * j..4 * j + 4]);
             }
-        }
-    }
-    // the blocks side by side, the second of the input with bit 0 flipped, public in the first
-    // share
-    let mut plaintext = [0u8; 32];
-    for k in 0..blocks {
-        plaintext[16 * k..16 * k + 16].copy_from_slice(input);
-        plaintext[16 * k] ^= u8::from(k == 1);
-    }
-    let zero = [0u8; 32];
-    let refs: [&[u8]; N] = core::array::from_fn(|s| {
-        if s == 0 {
-            &plaintext[..16 * blocks]
-        } else {
-            &zero[..16 * blocks]
         }
     });
-    let mut x = add(&slices(&refs), &round_key(&w, 0, blocks));
-    let perm = shift_rows(4, blocks);
-    let mut states: Vec<[Vec<u8>; N]> = Vec::new();
-    for r in 1..rounds {
-        x = sbox(&x, rng);
-        x = per_share(&x, |s| s.map(|v| permute_bits(v, &perm)));
-        if r % 2 == 0 && r < rounds - 1 {
-            states.push(bytes(&x, 16 * blocks));
-        }
-        x = per_share(&x, mix_columns);
-        x = add(&x, &round_key(&w, r, blocks));
-    }
-    x = sbox(&x, rng);
-    x = per_share(&x, |s| s.map(|v| permute_bits(v, &perm)));
-    x = add(&x, &round_key(&w, rounds, blocks));
-    // the states of the first block, then those of the second
-    for k in 0..blocks {
-        for state in &states {
-            for (wit, st) in witness.iter_mut().zip(state) {
-                wit.extend_from_slice(&st[16 * k..16 * k + 16]);
+    // the blocks side by side, the second of the input with bit 0 flipped, public in the first
+    // share, plus round key 0
+    let mut x = [[0u32; N]; 8];
+    per_share::<N>(|s| {
+        let mut pt = [0u8; 32];
+        if s == 0 {
+            for k in 0..blocks {
+                pt[16 * k..16 * k + 16].copy_from_slice(input);
+                pt[16 * k] ^= u8::from(k == 1);
             }
         }
+        let p = bitslice(&pt[..len]);
+        let k = round_key_share(&w, s, 0, blocks);
+        set_share(&mut x, s, &core::array::from_fn(|b| p[b] ^ k[b]));
+    });
+    let perm = shift_rows(4, blocks);
+    let mut states: [Vec<u8>; N] = core::array::from_fn(|_| Vec::new());
+    let mut y = [[0u32; N]; 8];
+    for r in 1..=rounds {
+        sbox_words(&x, rng, &mut y);
+        let last = r == rounds;
+        let record = r % 2 == 0 && r < rounds - 1;
+        per_share::<N>(|s| {
+            let mut v = share_of(&y, s).map(|v| permute_bits(v, &perm));
+            if record {
+                let mut bytes = [0u8; 32];
+                unbitslice(&v, &mut bytes[..len]);
+                states[s].extend_from_slice(&bytes[..len]);
+            }
+            if !last {
+                v = mix_columns(v);
+            }
+            let k = round_key_share(&w, s, r, blocks);
+            set_share(&mut x, s, &core::array::from_fn(|b| v[b] ^ k[b]));
+        });
     }
-    for state in &mut states {
-        for st in state.iter_mut() {
-            zeroize::Zeroize::zeroize(st);
+    // the states of the first block, then those of the second
+    let mut output: [Vec<u8>; N] = core::array::from_fn(|_| Vec::new());
+    per_share::<N>(|s| {
+        for k in 0..blocks {
+            for st in states[s].chunks(len) {
+                witness[s].extend_from_slice(&st[16 * k..16 * k + 16]);
+            }
         }
-    }
-    zeroize::Zeroize::zeroize(&mut w);
-    (witness, bytes(&x, 16 * blocks))
+        zeroize::Zeroize::zeroize(&mut states[s]);
+        let mut bytes = [0u8; 32];
+        unbitslice(&share_of(&x, s), &mut bytes[..len]);
+        output[s].extend_from_slice(&bytes[..len]);
+        zeroize::Zeroize::zeroize(&mut w[s]);
+    });
+    wipe(&mut x);
+    wipe(&mut y);
+    (witness, output)
 }
 
 /// The witness and the output of FAEST-EM's one-way function under `layout`,
@@ -463,33 +1226,61 @@ pub fn em<const N: usize>(
         }
         bitslice(&b[..len])
     };
-    let mut witness: [Vec<u8>; N] = core::array::from_fn(|s| key[s].to_vec());
-    let mut x = add_public(&slices(key), &round_key(0));
+    let mut witness: [Vec<u8>; N] = core::array::from_fn(|_| Vec::new());
+    // the key bitsliced, kept for the sum of the output, and the state with round key 0
+    let mut k = [[0u32; N]; 8];
+    let mut x = [[0u32; N]; 8];
+    per_share::<N>(|s| {
+        witness[s].extend_from_slice(key[s]);
+        let ks = bitslice(key[s]);
+        set_share(&mut k, s, &ks);
+        let rk = if s == 0 { round_key(0) } else { [0; 8] };
+        set_share(&mut x, s, &core::array::from_fn(|b| ks[b] ^ rk[b]));
+    });
     let perm = shift_rows(nst, 1);
-    for r in 1..rounds {
-        x = sbox(&x, rng);
-        x = per_share(&x, |s| s.map(|v| permute_bits(v, &perm)));
-        if r % 2 == 0 && r < rounds - 1 {
-            let mut state = bytes(&x, len);
-            for (wit, st) in witness.iter_mut().zip(state.iter_mut()) {
-                wit.extend_from_slice(st);
-                zeroize::Zeroize::zeroize(st);
+    let mut y = [[0u32; N]; 8];
+    for r in 1..=rounds {
+        sbox_words(&x, rng, &mut y);
+        let last = r == rounds;
+        let record = r % 2 == 0 && r < rounds - 1;
+        let rk = round_key(r);
+        per_share::<N>(|s| {
+            let mut v = share_of(&y, s).map(|v| permute_bits(v, &perm));
+            if record {
+                let mut bytes = [0u8; 32];
+                unbitslice(&v, &mut bytes[..len]);
+                witness[s].extend_from_slice(&bytes[..len]);
             }
-        }
-        x = per_share(&x, mix_columns);
-        x = add_public(&x, &round_key(r));
+            if !last {
+                v = mix_columns(v);
+            }
+            let ks = share_of(&k, s);
+            let out: [u32; 8] = core::array::from_fn(|b| {
+                let v = if s == 0 { v[b] ^ rk[b] } else { v[b] };
+                // the last round adds the key, for the output
+                if last { v ^ ks[b] } else { v }
+            });
+            set_share(&mut x, s, &out);
+        });
     }
-    x = sbox(&x, rng);
-    x = per_share(&x, |s| s.map(|v| permute_bits(v, &perm)));
-    x = add_public(&x, &round_key(rounds));
-    x = add(&x, &slices(key));
-    (witness, bytes(&x, len))
+    let mut output: [Vec<u8>; N] = core::array::from_fn(|_| Vec::new());
+    per_share::<N>(|s| {
+        let mut bytes = [0u8; 32];
+        unbitslice(&share_of(&x, s), &mut bytes[..len]);
+        output[s].extend_from_slice(&bytes[..len]);
+    });
+    wipe(&mut k);
+    wipe(&mut x);
+    wipe(&mut y);
+    (witness, output)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::masked::test_rng;
+    use alloc::vec;
+    use side_channel_toolkit::mask::Boolean;
 
     /// `secret` in `N` shares, the first `N - 1` random.
     fn share<const N: usize>(secret: &[u8], rng: &mut impl FnMut() -> u64) -> [Vec<u8>; N] {
@@ -512,10 +1303,26 @@ mod tests {
         for chunk in 0..8u8 {
             let input: Vec<u8> = (0..32).map(|p| 32 * chunk + p).collect();
             let shares = share::<N>(&input, &mut rng);
-            let refs: [&[u8]; N] = core::array::from_fn(|s| &shares[s][..]);
-            let out = bytes(&sbox(&slices(&refs), &mut rng), 32);
+            let mut x = [[0u32; N]; 8];
+            for (s, sh) in shares.iter().enumerate() {
+                set_share(&mut x, s, &bitslice(sh));
+            }
+            let seed = rng();
+            let mut out = [[0u32; N]; 8];
+            sbox_words(&x, &mut test_rng(seed), &mut out);
+            let bytes: [Vec<u8>; N] = core::array::from_fn(|s| {
+                let mut b = vec![0u8; 32];
+                unbitslice(&share_of(&out, s), &mut b);
+                b
+            });
             let expect: Vec<u8> = input.iter().map(|&x| plain::sbox(x)).collect();
-            assert_eq!(unmask(&out), expect);
+            assert_eq!(unmask(&bytes), expect);
+            // the gates of the probing check compute the same shares from the same words
+            let masked: [Boolean<u32, N>; 8] = core::array::from_fn(|b| Boolean::from_shares(x[b]));
+            let gates = sbox(&masked, &mut test_rng(seed));
+            for b in 0..8 {
+                assert_eq!(*gates[b].shares(), out[b], "word {b}");
+            }
         }
     }
 

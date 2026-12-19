@@ -11,16 +11,35 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
   secrets in `N` Boolean shares, in a hidden module (`voleith::masked`) that is not part of the API
   until the masked signing comes. Products in GF(2^λ) by the multiplication of Ishai, Sahai and
   Wagner, with a refresh. Keccak-f[1600], and SHAKE128 and SHAKE256 over masked and public input.
-  AES-128, AES-192, AES-256 and Rijndael-EM bitsliced on side-channel-toolkit's masked words of 32
-  bits, the S-box the circuit of Boyar, Peralta and Calik as the `aes` crate writes it (32 ANDs, see
-  NOTICE), with the witnesses of FAEST's and FAEST-EM's one-way functions in shares. Unmasked, every
-  result is that of the plain code (tests with 2, 3 and 4 shares). A check of the probing model runs
-  the product on all its randomness in GF(16) with two shares and in GF(4) with three, and the S-box
-  and Keccak's χ on a masking that records every value, a fixed secret against random ones (sampled,
-  524,288 runs a class, z below 6): it finds no value with two shares and no pair of values with three
-  whose distribution depends on the secret, and finds each flaw planted for it. How the compiled code
-  leaks on a Cortex-M4 is not measured yet. CI runs the tests in a job of its own and builds the
-  feature for the Cortex-M4.
+  AES-128, AES-192, AES-256 and Rijndael-EM bitsliced on words of 32 bits, the S-box the circuit of
+  Boyar, Peralta and Calik as the `aes` crate writes it (32 ANDs, see NOTICE), with the witnesses of
+  FAEST's and FAEST-EM's one-way functions in shares. Every AND is side-channel-toolkit's gadget, in
+  assembly with two and three shares on 32-bit Arm, and everything linear runs one share at a time,
+  a call for each share, with a separation between two calls that on 32-bit Arm clears the
+  registers, overwrites the 528 bytes of stack below the stack pointer and puts zeros on the buses.
+  Unmasked, every result is that of the plain code (tests with 2, 3 and 4 shares). A check of the
+  probing model runs the product on all its randomness in GF(16) with two shares and in GF(4) with
+  three, and the S-box and Keccak's χ on a masking that records every value, a fixed secret against
+  random ones (sampled, 524,288 runs a class, z below 6): it finds no value with two shares and no
+  pair of values with three whose distribution depends on the secret, and it finds each flaw
+  planted for it. CI runs the tests in a job of its own and builds the feature for the Cortex-M4.
+- The simulation of the compiled masked code on a Cortex-M4 (`embedded/leakage`, with
+  side-channel-toolkit 0.2.5's `leakage`): probes of the product in GF(2^128), the S-box, a row of
+  χ, Keccak-f[1600], and the one-way functions of FAEST-128 and FAEST-EM-128 with their witnesses,
+  TVLA of a fixed secret against random ones with fresh shares and random words in every run, in
+  the value, transition and bus models, with two shares at the first order and with three at the
+  first order and for each pair of shares. A first version, which computed one share after the
+  other of each word, leaked in the transition and bus models (|t| 35 to 277 at 5,000 runs a
+  class): the compiler put two shares of a value through one register in a row, and copies of the
+  words moved two shares over the memory bus in a row. Once each share had a call of its own, the
+  next call stored its values over those of the share before, in the same slots of the stack. With
+  the calls, the separations and the shares on the heap, no instruction of any probe reaches |t| 6
+  in any model and test at 5,000 runs a class (the largest 5.16, Keccak-f[1600] with three shares),
+  where the plain calibration reaches 479. These are the simulation's models, not a measurement of
+  a board. The cost against the first version, in the simulation's instructions with two and three
+  shares: the product 1.20 and 1.15 times, the S-box 1.70 and 1.42, Keccak-f[1600] 1.03 and 1.05,
+  AES-128 with its witness 1.29 and 1.18, EM-128 1.15 and 1.13. CI runs the simulation, 1,000 runs a
+  class, |t| 7 the limit.
 
 ## [0.5.0] - 2026-12-19
 

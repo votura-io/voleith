@@ -2,26 +2,22 @@
 //!
 //! Each lane of 64 bits is held as two words of 32 bits, its even bits and its odd bits, so that a
 //! rotation of a lane is a rotation of each word and the words are those of side-channel-toolkit's
-//! masked AND on a Cortex-M4. $`\theta`$, $`\rho`$ and $`\pi`$ act on each share alone, $`\iota`$
-//! adds its constant to the first share, and $`\chi`$ takes five ANDs a row of words, the AND of
-//! the complement of one word with the next: 50 a round, 1,200 a permutation, each with
-//! `N (N - 1) / 2` random words. The two ANDs that take a word, as the second input of one and the
-//! complemented first of the next, take it as it is.
+//! masked AND on a Cortex-M4. $`\theta`$, $`\rho`$ and $`\pi`$ run on each share alone
+//! (`per_share`), and $`\chi`$ takes five ANDs a row of words: word `x` becomes
+//! $`b_x \oplus b_{x+2} \oplus (b_{x+1} \wedge b_{x+2})`$, which is
+//! $`b_x \oplus (\neg b_{x+1} \wedge b_{x+2})`$ with the complement folded into the sum, so that no
+//! share is copied to be complemented. 50 ANDs a round, 1,200 a permutation, each with
+//! `N (N - 1) / 2` random words, then the sums share by share, $`\iota`$ in the first share.
 //!
 //! [`Shake`] absorbs public bytes into the first share and masked bytes share by share, pads in
 //! the first share, and squeezes the output in shares, or unmasked where the output becomes
 //! public.
 
+#[cfg(test)]
 use super::Gates;
+use super::{and_words, per_share};
 use crate::gadgets::keccak::{RC, RHO, ROUNDS};
-use alloc::vec::Vec;
-use side_channel_toolkit::mask::Boolean;
-
-/// A word of 32 bits in `N` shares.
-type Word<const N: usize> = Boolean<u32, N>;
-
-/// A lane in shares: the word of its even bits, then that of its odd bits.
-type Lane<const N: usize> = [Word<N>; 2];
+use alloc::{boxed::Box, vec::Vec};
 
 /// The even bits of `x` packed into a word, then the odd bits: bit `2k` of `x` is bit `k` of the
 /// first word, bit `2k + 1` bit `k` of the second.
@@ -61,10 +57,10 @@ const RC_WORDS: [[u32; 2]; ROUNDS] = {
     out
 };
 
-/// The lane rotated left by `r` bits, `r` below 64: a rotation of each word, and for an odd `r`
-/// the words exchanged.
+/// An interleaved lane rotated left by `r` bits, `r` below 64: a rotation of each word, and for
+/// an odd `r` the words exchanged.
 #[inline(always)]
-fn rotate<const N: usize>(l: &Lane<N>, r: u32) -> Lane<N> {
+fn rotate(l: [u32; 2], r: u32) -> [u32; 2] {
     if r.is_multiple_of(2) {
         [l[0].rotate_left(r / 2), l[1].rotate_left(r / 2)]
     } else {
@@ -72,66 +68,117 @@ fn rotate<const N: usize>(l: &Lane<N>, r: u32) -> Lane<N> {
     }
 }
 
-/// The XOR of two lanes.
+/// The XOR of two interleaved lanes.
 #[inline(always)]
-fn xor<const N: usize>(a: &Lane<N>, b: &Lane<N>) -> Lane<N> {
-    [a[0].xor(&b[0]), a[1].xor(&b[1])]
+fn xor(a: [u32; 2], b: [u32; 2]) -> [u32; 2] {
+    [a[0] ^ b[0], a[1] ^ b[1]]
 }
 
-/// $`\chi`$ on a row of five words: word `x` XORed with the AND of the complement of word
-/// `x + 1` and word `x + 2`, the ANDs in the order of `x`.
-#[inline(always)]
+/// $`\chi`$ on a row of five words, over [`Gates`] for the check of the probing model: the five
+/// ANDs, then the sums, as [`State`] computes them.
+#[cfg(test)]
 pub(crate) fn chi_row<G: Gates>(b: &[&G; 5], rng: &mut impl FnMut() -> u64) -> [G; 5] {
-    core::array::from_fn(|x| b[x].xor(&b[(x + 1) % 5].not().and(b[(x + 2) % 5], rng)))
+    let t: [G; 5] = core::array::from_fn(|x| b[(x + 1) % 5].and(b[(x + 2) % 5], rng));
+    core::array::from_fn(|x| b[x].xor(b[(x + 2) % 5]).xor(&t[x]))
 }
 
-/// A state of Keccak-f\[1600\] in `N` shares, lane `x + 5y` as in the specification. Its words
-/// are wiped when dropped with the feature `zeroize`.
+/// χ on a row of five words in shares, into `out`, as [`State`] computes it: for the simulation of
+/// the compiled code.
+pub fn chi_words<const N: usize>(
+    row: &[[u32; N]; 5],
+    rng: &mut impl FnMut() -> u64,
+    out: &mut [[u32; N]; 5],
+) {
+    let mut t = [[0u32; N]; 5];
+    for (x, tx) in t.iter_mut().enumerate() {
+        and_words(&row[(x + 1) % 5], &row[(x + 2) % 5], rng, tx);
+    }
+    per_share::<N>(|s| {
+        for x in 0..5 {
+            out[x][s] = row[x][s] ^ row[(x + 2) % 5][s] ^ t[x][s];
+        }
+    });
+}
+
+/// The words of a state: word `2 i + h` is half `h` of lane `i`, its even bits for `h` 0 and its
+/// odd bits for `h` 1, each in shares.
+type Words<const N: usize> = [[u32; N]; 50];
+
+/// $`\theta`$, $`\rho`$ and $`\pi`$ on share `s` of `a` into share `s` of `b`.
+#[inline(always)]
+fn linear<const N: usize>(a: &Words<N>, b: &mut Words<N>, s: usize) {
+    let lane = |i: usize| [a[2 * i][s], a[2 * i + 1][s]];
+    // θ: the parity of each column, and what it adds to the columns beside it
+    let c: [[u32; 2]; 5] = core::array::from_fn(|x| {
+        xor(
+            xor(xor(xor(lane(x), lane(x + 5)), lane(x + 10)), lane(x + 15)),
+            lane(x + 20),
+        )
+    });
+    let d: [[u32; 2]; 5] = core::array::from_fn(|x| xor(c[(x + 4) % 5], rotate(c[(x + 1) % 5], 1)));
+    // ρ and π: lane (x, y) rotated to (y, 2x + 3y), so lane (nx, ny) comes from (3 ny + nx, nx)
+    // modulo 5
+    for i in 0..25 {
+        let (nx, ny) = (i % 5, i / 5);
+        let (x, y) = ((3 * ny + nx) % 5, nx);
+        let v = rotate(xor(lane(x + 5 * y), d[x]), RHO[x + 5 * y]);
+        b[2 * i][s] = v[0];
+        b[2 * i + 1][s] = v[1];
+    }
+}
+
+/// A state of Keccak-f\[1600\] in `N` shares, lane `x + 5y` as in the specification, each lane two
+/// words of 32 bits. Its words are on the heap, so that a move of the state copies no share (a copy
+/// of the words, the shares of each side by side, put two shares of a word on the memory bus in a
+/// row), and they are wiped when dropped with the feature `zeroize`.
 pub struct State<const N: usize> {
-    lanes: [Lane<N>; 25],
+    w: Box<Words<N>>,
 }
 
 impl<const N: usize> State<N> {
     /// The state whose `N` shares are `shares`: their XOR is the state.
     pub fn from_shares(shares: &[[u64; 25]; N]) -> Self {
-        Self {
-            lanes: core::array::from_fn(|i| {
-                let w: [[u32; 2]; N] = core::array::from_fn(|s| interleave(shares[s][i]));
-                [
-                    Boolean::from_shares(core::array::from_fn(|s| w[s][0])),
-                    Boolean::from_shares(core::array::from_fn(|s| w[s][1])),
-                ]
-            }),
-        }
+        let mut state = Self::zero();
+        state.xor_shares(shares);
+        state
     }
 
     /// The zero state, its shares all zero.
     pub fn zero() -> Self {
-        Self::from_shares(&[[0; 25]; N])
+        Self {
+            w: Box::new([[0u32; N]; 50]),
+        }
     }
 
     /// The shares of the state, as `N` states.
     pub fn shares(&self) -> [[u64; 25]; N] {
-        core::array::from_fn(|s| {
-            core::array::from_fn(|i| {
-                deinterleave([self.lanes[i][0].shares()[s], self.lanes[i][1].shares()[s]])
-            })
-        })
+        let mut out = [[0u64; 25]; N];
+        per_share::<N>(|s| {
+            for (i, lane) in out[s].iter_mut().enumerate() {
+                *lane = deinterleave([self.w[2 * i][s], self.w[2 * i + 1][s]]);
+            }
+        });
+        out
     }
 
     /// The state: the XOR of its shares. Only for a state that is about to become public.
     pub fn unmask(&self) -> [u64; 25] {
         core::array::from_fn(|i| {
-            deinterleave([self.lanes[i][0].unmask(), self.lanes[i][1].unmask()])
+            let fold = |h: usize| self.w[2 * i + h].iter().fold(0, |acc, v| acc ^ v);
+            deinterleave([fold(0), fold(1)])
         })
     }
 
     /// The XOR of a state in shares into this one, share by share.
     pub fn xor_shares(&mut self, shares: &[[u64; 25]; N]) {
-        let other = Self::from_shares(shares);
-        for (lane, o) in self.lanes.iter_mut().zip(&other.lanes) {
-            *lane = xor(lane, o);
-        }
+        let w = &mut *self.w;
+        per_share::<N>(|s| {
+            for (i, &lane) in shares[s].iter().enumerate() {
+                let [e, o] = interleave(lane);
+                w[2 * i][s] ^= e;
+                w[2 * i + 1][s] ^= o;
+            }
+        });
     }
 
     /// Keccak-f\[1600\]: 24 rounds, 1,200 ANDs.
@@ -143,39 +190,55 @@ impl<const N: usize> State<N> {
 
     /// Round `r`.
     fn round(&mut self, r: usize, rng: &mut impl FnMut() -> u64) {
-        // θ: the parity of each column, and what it adds to the columns beside it
-        let c: [Lane<N>; 5] = core::array::from_fn(|x| {
-            let a = &self.lanes;
-            xor(
-                &xor(&xor(&xor(&a[x], &a[x + 5]), &a[x + 10]), &a[x + 15]),
-                &a[x + 20],
-            )
-        });
-        let d: [Lane<N>; 5] =
-            core::array::from_fn(|x| xor(&c[(x + 4) % 5], &rotate(&c[(x + 1) % 5], 1)));
-        // ρ and π: lane (x, y) rotated to (y, 2x + 3y), so lane (nx, ny) comes from
-        // (3 ny + nx, nx) modulo 5
-        let b: [Lane<N>; 25] = core::array::from_fn(|i| {
-            let (nx, ny) = (i % 5, i / 5);
-            let (x, y) = ((3 * ny + nx) % 5, nx);
-            rotate(&xor(&self.lanes[x + 5 * y], &d[x]), RHO[x + 5 * y])
-        });
-        // χ, row by row, each half of the lanes alone
+        let mut b = [[0u32; N]; 50];
+        let a = &*self.w;
+        per_share::<N>(|s| linear(a, &mut b, s));
+        // χ's ANDs, in place, then its sums with ι, share by share
+        let mut t = [[0u32; N]; 50];
         for y in 0..5 {
             for h in 0..2 {
-                let row: [&Word<N>; 5] = core::array::from_fn(|x| &b[x + 5 * y][h]);
-                let out = chi_row(&row, rng);
-                for (x, w) in out.into_iter().enumerate() {
-                    self.lanes[x + 5 * y][h] = w;
+                for x in 0..5 {
+                    let (i, j) = (2 * ((x + 1) % 5 + 5 * y) + h, 2 * ((x + 2) % 5 + 5 * y) + h);
+                    and_words(&b[i], &b[j], rng, &mut t[2 * (x + 5 * y) + h]);
                 }
             }
         }
-        // ι
         let rc = RC_WORDS[r];
-        self.lanes[0] = [
-            self.lanes[0][0].xor_public(rc[0]),
-            self.lanes[0][1].xor_public(rc[1]),
-        ];
+        let w = &mut *self.w;
+        per_share::<N>(|s| {
+            for y in 0..5 {
+                for h in 0..2 {
+                    for x in 0..5 {
+                        let k = 2 * (x + 5 * y) + h;
+                        w[k][s] = b[k][s] ^ b[2 * ((x + 2) % 5 + 5 * y) + h][s] ^ t[k][s];
+                    }
+                }
+            }
+            if s == 0 {
+                w[0][0] ^= rc[0];
+                w[1][0] ^= rc[1];
+            }
+        });
+        wipe(&mut b);
+        wipe(&mut t);
+    }
+}
+
+/// Wipes words in shares, share by share, with the feature `zeroize`.
+#[inline(always)]
+fn wipe<const N: usize, const W: usize>(w: &mut [[u32; N]; W]) {
+    if cfg!(feature = "zeroize") {
+        per_share::<N>(|s| {
+            for word in w.iter_mut() {
+                zeroize::Zeroize::zeroize(&mut word[s]);
+            }
+        });
+    }
+}
+
+impl<const N: usize> Drop for State<N> {
+    fn drop(&mut self) {
+        wipe(&mut self.w);
     }
 }
 
@@ -241,11 +304,23 @@ impl<const N: usize> Shake<N> {
             shares.iter().all(|s| s.len() == len),
             "shares of one length"
         );
-        for k in 0..len {
-            for (block, share) in self.block.iter_mut().zip(shares) {
-                block[self.pos] ^= share[k];
+        let mut at = 0;
+        while at < len {
+            let n = (len - at).min(self.rate - self.pos);
+            let (pos, block) = (self.pos, &mut self.block);
+            per_share::<N>(|s| {
+                for (b, &x) in block[s][pos..pos + n]
+                    .iter_mut()
+                    .zip(&shares[s][at..at + n])
+                {
+                    *b ^= x;
+                }
+            });
+            at += n;
+            self.pos += n;
+            if self.pos == self.rate {
+                self.absorb_block(rng);
             }
-            self.next_absorbed(rng);
         }
     }
 
@@ -260,17 +335,15 @@ impl<const N: usize> Shake<N> {
 
     /// The block into the state, share by share, and the permutation.
     fn absorb_block(&mut self, rng: &mut impl FnMut() -> u64) {
-        let lanes: [[u64; 25]; N] = core::array::from_fn(|s| {
-            core::array::from_fn(|i| {
-                if i < self.rate / 8 {
-                    let bytes: [u8; 8] = self.block[s][8 * i..8 * i + 8].try_into().expect("8");
-                    u64::from_le_bytes(bytes)
-                } else {
-                    0
-                }
-            })
+        let (rate, block, w) = (self.rate, &self.block, &mut *self.state.w);
+        per_share::<N>(|s| {
+            for i in 0..rate / 8 {
+                let bytes: [u8; 8] = block[s][8 * i..8 * i + 8].try_into().expect("8");
+                let [e, o] = interleave(u64::from_le_bytes(bytes));
+                w[2 * i][s] ^= e;
+                w[2 * i + 1][s] ^= o;
+            }
         });
-        self.state.xor_shares(&lanes);
         self.state.permute(rng);
         self.wipe_block();
         self.pos = 0;
@@ -288,17 +361,19 @@ impl<const N: usize> Shake<N> {
 
     /// The first `rate` bytes of the state's shares into the block.
     fn refill(&mut self) {
-        let shares = self.state.shares();
-        for (block, share) in self.block.iter_mut().zip(&shares) {
-            for (i, lane) in share.iter().enumerate().take(self.rate / 8) {
-                block[8 * i..8 * i + 8].copy_from_slice(&lane.to_le_bytes());
+        let (rate, block, w) = (self.rate, &mut self.block, &*self.state.w);
+        per_share::<N>(|s| {
+            for i in 0..rate / 8 {
+                let lane = deinterleave([w[2 * i][s], w[2 * i + 1][s]]);
+                block[s][8 * i..8 * i + 8].copy_from_slice(&lane.to_le_bytes());
             }
-        }
+        });
         self.pos = 0;
     }
 
-    /// The next byte of output, in shares.
-    fn next_squeezed(&mut self, rng: &mut impl FnMut() -> u64) -> [u8; N] {
+    /// The next `n` bytes of output in shares, into `out` from `at` on, at most to the end of the
+    /// block.
+    fn squeeze_some(&mut self, out: &mut [Vec<u8>; N], n: usize, rng: &mut impl FnMut() -> u64) {
         if !self.squeezing {
             self.finish(rng);
         }
@@ -306,34 +381,35 @@ impl<const N: usize> Shake<N> {
             self.state.permute(rng);
             self.refill();
         }
-        let byte = core::array::from_fn(|s| self.block[s][self.pos]);
-        self.pos += 1;
-        byte
+        let n = n.min(self.rate - self.pos);
+        let (pos, block) = (self.pos, &self.block);
+        per_share::<N>(|s| out[s].extend_from_slice(&block[s][pos..pos + n]));
+        self.pos += n;
     }
 
     /// The next `len` bytes of output in shares: byte `k` is the XOR of byte `k` of each share.
     pub fn squeeze_masked(&mut self, len: usize, rng: &mut impl FnMut() -> u64) -> [Vec<u8>; N] {
         let mut out: [Vec<u8>; N] = core::array::from_fn(|_| Vec::with_capacity(len));
-        for _ in 0..len {
-            let byte = self.next_squeezed(rng);
-            for (o, b) in out.iter_mut().zip(byte) {
-                o.push(b);
-            }
+        while out[0].len() < len {
+            let n = len - out[0].len();
+            self.squeeze_some(&mut out, n, rng);
         }
         out
     }
 
     /// The next `out.len()` bytes of output, unmasked: only for output that becomes public.
     pub fn squeeze_public(&mut self, out: &mut [u8], rng: &mut impl FnMut() -> u64) {
-        for o in out {
-            *o = self.next_squeezed(rng).iter().fold(0, |acc, b| acc ^ b);
+        let shares = self.squeeze_masked(out.len(), rng);
+        for (k, o) in out.iter_mut().enumerate() {
+            *o = shares.iter().fold(0, |acc, s| acc ^ s[k]);
         }
     }
 
     fn wipe_block(&mut self) {
         // the whole block, which may hold shares of secrets, whether or not `zeroize` wipes on
-        // drop: a block absorbed is done with
-        zeroize::Zeroize::zeroize(&mut self.block);
+        // drop: a block absorbed is done with. Share by share.
+        let block = &mut self.block;
+        per_share::<N>(|s| zeroize::Zeroize::zeroize(&mut block[s]));
     }
 }
 
@@ -353,6 +429,7 @@ mod tests {
         Shake128, Shake256,
         digest::{ExtendableOutput, Update, XofReader},
     };
+    use side_channel_toolkit::mask::Boolean;
 
     /// `x` in `N` shares, the first `N - 1` random.
     fn share<const N: usize>(x: &[u64; 25], rng: &mut impl FnMut() -> u64) -> [[u64; 25]; N] {
@@ -374,19 +451,9 @@ mod tests {
         for _ in 0..100 {
             let x = rng();
             assert_eq!(deinterleave(interleave(x)), x);
-            let l: Lane<2> = {
-                let w = interleave(x);
-                let m = rng();
-                let m = interleave(m);
-                [
-                    Boolean::from_shares([w[0] ^ m[0], m[0]]),
-                    Boolean::from_shares([w[1] ^ m[1], m[1]]),
-                ]
-            };
             for r in 0..64 {
-                let rot = rotate(&l, r);
                 assert_eq!(
-                    deinterleave([rot[0].unmask(), rot[1].unmask()]),
+                    deinterleave(rotate(interleave(x), r)),
                     x.rotate_left(r),
                     "rotation by {r}"
                 );
@@ -405,6 +472,10 @@ mod tests {
                 plain = keccak::round(&plain, r);
             }
             assert_eq!(masked.unmask(), plain);
+            let shares = masked.shares();
+            let folded: [u64; 25] =
+                core::array::from_fn(|i| shares.iter().fold(0, |acc, s| acc ^ s[i]));
+            assert_eq!(folded, plain);
         }
         // the zero state
         let mut masked = State::<N>::zero();
@@ -421,6 +492,37 @@ mod tests {
         permutation::<2>();
         permutation::<3>();
         permutation::<4>();
+    }
+
+    /// The words of the state and of the check of the probing model compute the same shares from
+    /// the same random words.
+    fn chi_alike<const N: usize>() {
+        let mut rng = test_rng(7 + N as u64);
+        for _ in 0..50 {
+            let row: [[u32; N]; 5] =
+                core::array::from_fn(|_| core::array::from_fn(|_| rng() as u32));
+            let seed = rng();
+            let mut out = [[0u32; N]; 5];
+            chi_words(&row, &mut test_rng(seed), &mut out);
+            let masked: [Boolean<u32, N>; 5] =
+                core::array::from_fn(|x| Boolean::from_shares(row[x]));
+            let refs: [&Boolean<u32, N>; 5] = core::array::from_fn(|x| &masked[x]);
+            let gates = chi_row(&refs, &mut test_rng(seed));
+            for x in 0..5 {
+                assert_eq!(*gates[x].shares(), out[x]);
+            }
+            let plain: [u32; 5] = core::array::from_fn(|x| row[x].iter().fold(0, |acc, v| acc ^ v));
+            for x in 0..5 {
+                let expect = plain[x] ^ (!plain[(x + 1) % 5] & plain[(x + 2) % 5]);
+                assert_eq!(out[x].iter().fold(0, |acc, v| acc ^ v), expect);
+            }
+        }
+    }
+
+    #[test]
+    fn chi_of_the_state_is_that_of_the_probing_check() {
+        chi_alike::<2>();
+        chi_alike::<3>();
     }
 
     /// SHAKE of a masked prefix then a public suffix, against RustCrypto's.

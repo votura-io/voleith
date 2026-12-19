@@ -396,6 +396,23 @@ jobs:
           toolchain: stable
       - run: "cargo test --locked --lib --features masked masked::"
 
+  # The masked primitives in side-channel-toolkit's simulation of a Cortex-M4 (embedded/leakage):
+  # TVLA of each probe in the value, transition and bus models, with two shares at the first order
+  # and with three at the first order and for each pair of shares, 1,000 runs a class. Code that a
+  # compiler lets put two shares of a value through one register or bus in a row fails it.
+  leakage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          targets: thumbv7em-none-eabihf
+      - run: cargo build --locked --release
+        working-directory: embedded/leakage/probes
+      - run: cargo run --locked --release -- ../probes/target/thumbv7em-none-eabihf/release/voleith-masked-probes check 1000 1 4
+        working-directory: embedded/leakage/harness
+
   # The library without the standard library, for processors without an operating system: built
   # for a Cortex-M4, checked for a 32-bit RISC-V core and for x86-64 without SSE.
   no-std:
