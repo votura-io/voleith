@@ -72,6 +72,16 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
   with every known answer under CI's six sets of features, clippy, the docs, the stack depth's three
   runs, a check of the fuzz targets, `ct-asmcheck` 0.2.5 on CI's two x86-64 builds (and on macOS on
   the M4) and CI's timing screen passed, as before.
+- block-buffer 0.12.3 in the lockfiles of the crate and of `fuzz/`: the buffer of RustCrypto's
+  `digest`, under the SHAKE of `shake` that hashes the transcript of a proof (`src/oracle.rs`),
+  whose change is a bound of its sealed trait. Against 0.12.2, rounds alternated: on an Apple M4
+  (rustc 1.100.1) the proofs and verifications of the levels harness take 0.981 to 1.012 times the
+  time by the median of 12 rounds, and on an AMD EPYC (rustc 1.100.0, cores 64-127) 0.992 to 1.012
+  by the median of the ratios of 10 rounds. On the EPYC the whole suite in release with every known
+  answer under CI's six sets of features (the pinned proofs among them), clippy under CI's five
+  sets, the docs, a check of the fuzz targets and `ct-asmcheck` 0.2.5 on CI's two x86-64 builds
+  passed, and the stack depth's three runs report the same depths, the deepest byte that the code
+  after a wipe leaves with `zeroize` lying 127 bytes deep rather than 128 in 60 of the 146 cases.
 
 ## [0.5.0] - 2026-12-18
 
