@@ -394,7 +394,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
-      - run: cargo test --locked --lib --features masked masked::
+      - run: "cargo test --locked --lib --features masked masked::"
 
   # The library without the standard library, for processors without an operating system: built
   # for a Cortex-M4, checked for a 32-bit RISC-V core and for x86-64 without SSE.
