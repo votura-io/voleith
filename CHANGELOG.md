@@ -3,10 +3,49 @@
 All notable changes to this crate are listed here. The crate follows [semantic
 versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
-## [Unreleased]
+## [0.5.0] - 2026-12-19
+
+`Profile::SMALL` and `Profile::FAST` have the VOLE parameters of FAEST v3, which changes every proof
+made under them while no type or signature of the API changes, and FAEST v2's stay as
+`Profile::SMALL_V2` and `Profile::FAST_V2`, under which the proofs of 0.4 still verify. A proof
+under `SMALL_V2` or `FAST_V2` is byte for byte one that 0.4.3 made under `SMALL` or `FAST`, and one
+under `SMALL` or `FAST` one that 0.4.3 made under `SMALL_V3` or `FAST_V3`
+(`tests/pinned_proofs.rs`). The signatures of FAEST and FAEST-EM are those of 0.4.3 (their known
+answers). voleith requires quadric-uov 0.3, whose `PublicKey` `gadgets::uov::combine` takes, and
+side-channel-toolkit 0.2.5, whose stack wipe calls nothing, so that it leaves no registers of its
+own below the area that it wipes. Against v0.4.3, rounds alternated, by the median: under the
+defaults, the fast profile's proofs at λ = 128 take 0.86 to 0.93 times the time on an Apple M4 and
+0.90 to 0.98 on an AMD EPYC, and its verifications 0.85 to 0.91 and 0.86 to 0.94, and at 256 0.90 to
+0.97 and 0.93 to 0.97, verifications 0.92 to 0.97 and 0.92 to 0.95. The other profiles, whose
+parameters change only in 256s's `T_open`, take 0.91 to 1.02 times the time on the M4 and 0.94 to
+1.02 on the EPYC, as the benchmarks' fixed seeds make other proofs, which try other counters in
+their grinding: under the same parameters 0.5.0's code takes 0.94 to 1.02 times the time of 0.4.3's
+on the M4 (0.94 to 1.00 with every function aligned to 64 bytes), the fast profiles gaining from
+side-channel-toolkit 0.2.5's wipe, and 0.98 to 1.01 on the EPYC. FAEST's and FAEST-EM's signing and
+verification take 0.958 to 1.010 times the time on the M4 and 0.985 to 1.004 on the EPYC.
 
 ### Changed (breaking)
 
+- `Profile::SMALL` and `Profile::FAST` have the VOLE parameters of FAEST v3 (Table 3.2 of its
+  specification) at every level, and their vector commitment keys every leaf's LeafHash with the
+  same key, drawn from `iv`: those of `Profile::SMALL_V3` and `Profile::FAST_V3` since 0.4.1. At
+  λ = 128 the fast profile has 17 instances, 1 of 8 bits and 16 of 7, and `T_open = 108`, 2,304
+  leaves against 3,072, and at 256 the small profile has `T_open = 225` and the fast one 33
+  instances, 17 of 8 bits and 16 of 7, and `T_open = 229`, 6,400 leaves against 7,168. Their names,
+  which enter the hash of the statement, are "faest-v3-128s" and the like. So every proof that they
+  make differs from 0.4's, and a proof that 0.4 made with them does not verify under them, while no
+  type or signature of the API changes: a break that cargo-semver-checks cannot see. A proof under
+  `SMALL` or `FAST` is byte for byte one that 0.4.1 to 0.4.3 made under `SMALL_V3` or `FAST_V3`
+  (`tests/pinned_proofs.rs`). The signatures of FAEST and FAEST-EM already follow v3 and do not
+  change (their known answers).
+- Their proofs have the sizes of FAEST v2's at 128s, 192s and 192f, ℓ/8 + 16d + 18 bytes more at
+  128f (5.5 to 6.1 % for the statements of the benchmarks), 640 bytes fewer at 256s, and
+  ℓ/8 + 32d − 446 bytes more at 256f (1.7 to 2.6 % for those statements, 378 bytes fewer for the
+  products of degree 2 of the tests). At 256s the prover tries about 538 counters of its grinding a
+  proof where FAEST v2's tried 64, as fewer openings fit in 225 nodes than in 245 (a Monte Carlo
+  estimate, 200,000 draws), a fraction of a millisecond. The peaks of `tests/peak_heap.rs` are 0.84
+  to 1.00 times those of FAEST v2's profiles at 128f (median 0.97) and 0.92 to 1.00 at 256f (median
+  0.98), with fewer leaves, and within 0.1 % elsewhere.
 - quadric-uov 0.3, where voleith required 0.2.5, and 0.3.0 in the lockfiles of the crate and of
   `fuzz/`. `gadgets::uov::combine` takes its `PublicKey`, so the keys of a caller come from
   quadric-uov 0.3 as well: code that passes it a key of 0.2 does not compile. 0.3.0 breaks the type
@@ -24,8 +63,33 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
   `ct-asmcheck` 0.2.5 on CI's two x86-64 builds (45 and 29 clean, 2 leaky, as expected) passed, and
   the stack depth's three runs report the same bytes as with 0.2.6.
 
+### Added
+
+- `Profile::SMALL_V2` and `Profile::FAST_V2` at every level: the profiles of FAEST v2, the defaults
+  until 0.4.3, under which a proof is byte for byte one that 0.4.3 and the versions before it made
+  under `SMALL` and `FAST`, so that a verifier can check those proofs and a prover make them for a
+  verifier that has not moved. Their names enter the hash of the statement as before
+  ("faest-v2-128s" and the like). `SMALL_V3` and `FAST_V3` stay, as other names of `SMALL` and
+  `FAST`.
+
 ### Changed
 
+- The tests follow the defaults. `tests/pinned_proofs.rs` checks its tables of FAEST v3's profiles
+  under `SMALL` and `FAST` and those of FAEST v2's under `SMALL_V2` and `FAST_V2`, the tables
+  unchanged. `tests/peak_heap.rs` measures every statement under the defaults (132 new pins) and
+  two of them under FAEST v2's profiles, as it did FAEST v3's. The test vectors of faest-rs run
+  under FAEST v2's profiles. The tests of completeness and tampering, the stack depth, the fuzz
+  targets (eight cases) and the wiping of the VOLE commitment cover the profiles of both versions,
+  the last with the feature `parallel` only the defaults, so that the binary keeps below 63 entries
+  into rayon's pool. Memcheck's check takes FAEST v2's profiles where it took FAEST v3's.
+- The specification, `docs/design.md`, `docs/faest.md`, `docs/testing.md`, `docs/performance.md`
+  and the README give FAEST v3's parameters as the defaults, and the README's table and
+  `docs/performance.md` the times of 0.5.0 on an Apple M4 and an AMD EPYC, the latter under a load
+  that made 0.4.3's own code take 1.21 to 1.29 times its time of 2026-12-16. The README has the
+  badges of crates.io, docs.rs, CI, the MSRV and the license. `docs/side-channels.md` has the flag
+  of the transposition of 128 rows that CI's timing screen found on an AMD EPYC 7763 on 2026-12-19,
+  in its first test and its repeat in a new process, the control passing, and the run again on an
+  AMD EPYC 9V45 passing.
 - CI runs the tests with Rust 1.95 under the five sets of features on arm64 Linux rather than on
   macOS, whose runners are the scarcest: on 2026-12-16 every push needed reruns of macOS jobs that
   never got one. macOS keeps a job on Rust 1.95 with the default features, which also checks the
@@ -82,75 +146,6 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
   sets, the docs, a check of the fuzz targets and `ct-asmcheck` 0.2.5 on CI's two x86-64 builds
   passed, and the stack depth's three runs report the same depths, the deepest byte that the code
   after a wipe leaves with `zeroize` lying 127 bytes deep rather than 128 in 60 of the 146 cases.
-
-## [0.5.0] - 2026-12-18
-
-`Profile::SMALL` and `Profile::FAST` have the VOLE parameters of FAEST v3, which changes every proof
-made under them while no type or signature of the API changes, and FAEST v2's stay as
-`Profile::SMALL_V2` and `Profile::FAST_V2`, under which the proofs of 0.4 still verify. A proof
-under `SMALL_V2` or `FAST_V2` is byte for byte one that 0.4.3 made under `SMALL` or `FAST`, and one
-under `SMALL` or `FAST` one that 0.4.3 made under `SMALL_V3` or `FAST_V3` (`tests/pinned_proofs.rs`).
-The signatures of FAEST and FAEST-EM are those of 0.4.3 (their known answers). Against v0.4.3,
-rounds alternated, by the median: under the defaults, the fast profile's proofs at λ = 128 take 0.88
-to 0.97 times the time on an Apple M4 and 0.92 to 0.98 on an AMD EPYC, and its verifications 0.84 to
-0.92 and 0.87 to 0.94, and at 256 0.94 to 1.00 and 0.94 to 0.98, verifications 0.93 to 0.98 and
-0.93 to 0.96. The other profiles, whose parameters change only in 256s's `T_open`, take 0.93 to 1.07
-times the time on the M4 and 0.94 to 1.03 on the EPYC, as the benchmarks' fixed seeds make other
-proofs, which try other counters in their grinding: under the same parameters both versions take
-0.97 to 1.03 times the time on the M4 (0.98 to 1.01 with every function aligned to 64 bytes) and
-0.99 to 1.02 on the EPYC. FAEST's and FAEST-EM's signing and verification take 0.990 to 1.008 times
-the time on the M4 and 0.969 to 1.006 on the EPYC. side-channel-toolkit 0.2.3 and 0.2.4 and
-quadric-uov 0.2.7, which requires the toolkit's 0.2.3, are not in the lockfiles: with the toolkit's
-new wipe, `wipe_stack` leaves its own spill of registers just below the area that it wipes, and on
-macOS 8 bytes of it fall in the window that `examples/stack_depth.rs` checks, which failed in CI.
-
-### Changed (breaking)
-
-- `Profile::SMALL` and `Profile::FAST` have the VOLE parameters of FAEST v3 (Table 3.2 of its
-  specification) at every level, and their vector commitment keys every leaf's LeafHash with the
-  same key, drawn from `iv`: those of `Profile::SMALL_V3` and `Profile::FAST_V3` since 0.4.1. At
-  λ = 128 the fast profile has 17 instances, 1 of 8 bits and 16 of 7, and `T_open = 108`, 2,304
-  leaves against 3,072, and at 256 the small profile has `T_open = 225` and the fast one 33
-  instances, 17 of 8 bits and 16 of 7, and `T_open = 229`, 6,400 leaves against 7,168. Their names,
-  which enter the hash of the statement, are "faest-v3-128s" and the like. So every proof that they
-  make differs from 0.4's, and a proof that 0.4 made with them does not verify under them, while no
-  type or signature of the API changes: a break that cargo-semver-checks cannot see. A proof under
-  `SMALL` or `FAST` is byte for byte one that 0.4.1 to 0.4.3 made under `SMALL_V3` or `FAST_V3`
-  (`tests/pinned_proofs.rs`). The signatures of FAEST and FAEST-EM already follow v3 and do not
-  change (their known answers).
-- Their proofs have the sizes of FAEST v2's at 128s, 192s and 192f, ℓ/8 + 16d + 18 bytes more at
-  128f (5.5 to 6.1 % for the statements of the benchmarks), 640 bytes fewer at 256s, and
-  ℓ/8 + 32d − 446 bytes more at 256f (1.7 to 2.6 % for those statements, 378 bytes fewer for the
-  products of degree 2 of the tests). At 256s the prover tries about 538 counters of its grinding a
-  proof where FAEST v2's tried 64, as fewer openings fit in 225 nodes than in 245 (a Monte Carlo
-  estimate, 200,000 draws), a fraction of a millisecond. The peaks of `tests/peak_heap.rs` are 0.84
-  to 1.00 times those of FAEST v2's profiles at 128f (median 0.97) and 0.92 to 1.00 at 256f (median
-  0.98), with fewer leaves, and within 0.1 % elsewhere.
-
-### Added
-
-- `Profile::SMALL_V2` and `Profile::FAST_V2` at every level: the profiles of FAEST v2, the defaults
-  until 0.4.3, under which a proof is byte for byte one that 0.4.3 and the versions before it made
-  under `SMALL` and `FAST`, so that a verifier can check those proofs and a prover make them for a
-  verifier that has not moved. Their names enter the hash of the statement as before
-  ("faest-v2-128s" and the like). `SMALL_V3` and `FAST_V3` stay, as other names of `SMALL` and
-  `FAST`.
-
-### Changed
-
-- The tests follow the defaults. `tests/pinned_proofs.rs` checks its tables of FAEST v3's profiles
-  under `SMALL` and `FAST` and those of FAEST v2's under `SMALL_V2` and `FAST_V2`, the tables
-  unchanged. `tests/peak_heap.rs` measures every statement under the defaults (132 new pins) and
-  two of them under FAEST v2's profiles, as it did FAEST v3's. The test vectors of faest-rs run
-  under FAEST v2's profiles. The tests of completeness and tampering, the stack depth, the fuzz
-  targets (eight cases) and the wiping of the VOLE commitment cover the profiles of both versions,
-  the last with the feature `parallel` only the defaults, so that the binary keeps below 63 entries
-  into rayon's pool. Memcheck's check takes FAEST v2's profiles where it took FAEST v3's.
-- The specification, `docs/design.md`, `docs/faest.md`, `docs/testing.md`, `docs/performance.md`
-  and the README give FAEST v3's parameters as the defaults, and the README's table and
-  `docs/performance.md` the times of 0.5.0 on an Apple M4 and an AMD EPYC, the latter under a load
-  that made 0.4.3's own code take 1.19 to 1.28 times its time of 2026-12-16. The README has the
-  badges of crates.io, docs.rs, CI, the MSRV and the license.
 
 ## [0.4.3] - 2026-12-17
 

@@ -129,15 +129,15 @@ Apple M4 with one thread, the median of 16 rounds of voleith 0.5.0's code (small
 
 | statement | proof | prove | verify |
 |---|---|---|---|
-| SHAKE256 preimage, degree 16 | 14.3 / 21.2 kB | 5.68 / 2.69 ms | 3.38 / 0.581 ms |
-| UOV signature on a secret message, degree 16 | 15.7 / 23.4 kB | 6.70 / 3.43 ms | 4.01 / 1.04 ms |
-| SHAKE256 preimage, degree 2 | 53.6 / 82.0 kB | 11.1 / 2.17 ms | 10.2 / 1.58 ms |
+| SHAKE256 preimage, degree 16 | 14.3 / 21.2 kB | 5.38 / 2.48 ms | 3.31 / 0.572 ms |
+| UOV signature on a secret message, degree 16 | 15.7 / 23.4 kB | 6.31 / 3.17 ms | 3.93 / 1.01 ms |
+| SHAKE256 preimage, degree 2 | 53.6 / 82.0 kB | 10.7 / 2.05 ms | 10.0 / 1.56 ms |
 
 Against FAEST v2's profiles, the defaults before, the fast profile's proofs are 5.5 to 6.1 % larger
-and take 0.88 to 0.97 times the time to prove and 0.84 to 0.92 to verify, with 2,304 leaves
-rather than 3,072, and the small profile has the same parameters and sizes.
+and, on the same code, take 0.88 to 0.98 times the time to prove and 0.84 to 0.92 to verify, with
+2,304 leaves rather than 3,072, and the small profile has the same parameters and sizes.
 At the 192- and 256-bit levels, proofs are 1.4 to 1.8 and 2.0 to 2.9 times larger, and on the M4
-take 1.8 to 2.7 and 2.5 to 4.8 times as long to prove.
+take 1.8 to 2.7 and 2.6 to 4.9 times as long to prove.
 
 With the feature `parallel` and 4 threads, `prove` proves the first two in 2.59 / 1.29 ms and
 3.11 / 1.76 ms on the desktop in use, whose runs vary by about 10 %. A proof keeps its large

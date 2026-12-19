@@ -204,8 +204,8 @@ measurements. The means of the two classes, about 1,812 ticks a call, differed b
 the processor, and CI prints it since. It was most likely an AMD EPYC 7763 (Zen 3), which we infer
 from its times alone: in each of its 16 clean tests the time per call is within 3 % of that of the
 7763 that ran the same code later that day (median ratio 1.00), while the runs of the same code on
-three other processors differ from it by 8 % to 23 % at the median. Every later run passed, as of
-this writing:
+three other processors differ from it by 8 % to 23 % at the median. The runs of the following days
+passed:
 
 | machine | runs | largest \|t\|, clean |
 |---|---|---|
@@ -218,6 +218,14 @@ fastest 29.3 %, and the other two in second-order tests. Memcheck and the assemb
 branch or address that depends on the rows. With ten times the measurements the flag came back on
 AMD processors, and operations that have no branch or address that depends on their data flag in
 the same way (below).
+
+At CI's 100,000 measurements it came back on 2026-12-19, in the run of a commit that changed a
+dependency and none of voleith's code (2366ebb): on an AMD EPYC 7763 the clean test flagged, |t|
+16.18 in the first-order test of the fastest 50.0 % of the measurements, and so did its repeat in a
+new process, 7.54 in that of the fastest 64.6 %. The means of the two classes, about 1,950 ticks a
+call in the first process and 1,845 in the second, differed by 0.68 and −4.66 ticks, inside the
+intervals of the tests, and the control passed (2.66). The job again on an AMD EPYC 9V45 passed
+(1.94).
 
 ### Flags that hold within one process, on AMD processors
 

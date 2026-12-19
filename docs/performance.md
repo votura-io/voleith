@@ -2,7 +2,7 @@
 
 The proofs, their sizes and the building blocks are those of voleith 0.5.0 with one thread, under
 its default profiles, FAEST v3's since 0.5.0 (`Profile::<L>::SMALL` and `Profile::<L>::FAST`),
-measured on 2026-12-17 and 18. Times are given as small / fast. The sections on threads and on
+measured on 2026-12-19. Times are given as small / fast. The sections on threads and on
 statements with their own products give numbers of 0.3.0 under FAEST v2's profiles, the defaults
 until 0.4.3 (`Profile::SMALL_V2` and `Profile::FAST_V2` since 0.5.0), the section on memory those of
 0.4.0 and 0.5.0, and the tables of the signatures of FAEST v3 and FAEST-EM v3 those of 0.4.1, as
@@ -26,40 +26,41 @@ Under FAEST v2's profiles the small proofs have the same sizes and the fast ones
 ## Proofs
 
 **Apple M4**, macOS 27.2.1, rustc 1.100.1, the default build, with the desktop in use (load average
-2.5 to 3.9), 2026-12-17, the median of 16 rounds:
+1.9 to 3.1), 2026-12-19, the median of 16 rounds:
 
 | statement | prove | verify |
 |---|---|---|
-| SHAKE256 preimage, degree 2 | 11.1 / 2.17 ms | 10.2 / 1.58 ms |
-| SHAKE256 preimage, degree 16 | 5.68 / 2.69 ms | 3.38 / 0.581 ms |
-| UOV signature on a secret message, degree 16 | 6.70 / 3.43 ms | 4.01 / 1.04 ms |
+| SHAKE256 preimage, degree 2 | 10.7 / 2.05 ms | 10.0 / 1.56 ms |
+| SHAKE256 preimage, degree 16 | 5.38 / 2.48 ms | 3.31 / 0.572 ms |
+| UOV signature on a secret message, degree 16 | 6.31 / 3.17 ms | 3.93 / 1.01 ms |
 
 **AMD EPYC** (Milan, Zen 3), the idlest of the cores 64 to 127 of a shared virtual machine at each
-round, whose other cores carried a load average of 69 to 126, rustc 1.100.0, the default build
-with glibc's allocator as it comes, 2026-12-17 and 18, the median of 20 rounds:
+round, whose other cores carried a load average of 64 to 126, rustc 1.100.0, the default build
+with glibc's allocator as it comes, 2026-12-19, the median of 20 rounds:
 
 | statement | prove | verify |
 |---|---|---|
-| SHAKE256 preimage, degree 2 | 25.1 / 5.89 ms | 22.4 / 3.95 ms |
-| SHAKE256 preimage, degree 16 | 14.6 / 7.59 ms | 8.08 / 1.62 ms |
-| UOV signature on a secret message, degree 16 | 16.9 / 9.59 ms | 9.65 / 2.90 ms |
+| SHAKE256 preimage, degree 2 | 25.1 / 5.86 ms | 22.5 / 3.97 ms |
+| SHAKE256 preimage, degree 16 | 14.7 / 7.68 ms | 8.20 / 1.66 ms |
+| UOV signature on a secret message, degree 16 | 17.1 / 9.70 ms | 9.80 / 2.95 ms |
 
 The EPYC was slower in these runs than on 2026-12-16, from the load of other jobs on its cores: the
-code of 0.4.3 took 1.19 to 1.28 times its time of then (median 1.23). The comparisons between
+code of 0.4.3 took 1.21 to 1.29 times its time of then (median 1.26). The comparisons between
 versions below come from the same runs, the versions alternated round by round.
 
 Against 0.4.3 in the same runs, rounds alternated, by the median: under the defaults, which were
-FAEST v2's profiles in 0.4.3, the fast profile's proofs take 0.88 to 0.97 times the time on the M4
-and 0.92 to 0.98 on the EPYC, and its verifications 0.84 to 0.92 and 0.87 to 0.94, with 2,304
-leaves rather than 3,072. The small profile's, whose parameters did not change, take 0.98 to 1.02
-times the time on the M4 and 0.99 to 1.02 on the EPYC, where the proofs try other counters in their
-grinding ([FAEST v3's profiles](#faest-v3s-profiles-against-faest-v2s)).
+FAEST v2's profiles in 0.4.3, the fast profile's proofs take 0.86 to 0.93 times the time on the M4
+and 0.90 to 0.98 on the EPYC, and its verifications 0.85 to 0.91 and 0.86 to 0.94, with 2,304 leaves
+rather than 3,072. The small profile's, whose parameters did not change, take 0.95 to 1.02 times the
+time on the M4 and 0.97 to 1.01 on the EPYC, where the proofs try other counters in their grinding
+([FAEST v3's profiles](#faest-v3s-profiles-against-faest-v2s)). Its verifications on the M4, 1.01 to
+1.02, took 1.00 with every function of both builds aligned to 64 bytes: the placement of the code.
 
 ## The levels λ = 192 and 256
 
 voleith 0.5.0, the statements of the tables above with the UOV parameters of the level (uov-III at
 192, uov-V at 256), one thread, the median of 8 rounds on the M4 and 10 on the EPYC, alternated with
-those of 0.4.3, 2026-12-17 and 18. The sizes of the proofs:
+those of 0.4.3, 2026-12-19. The sizes of the proofs:
 
 | statement | 192 | 256 |
 |---|---|---|
@@ -67,35 +68,35 @@ those of 0.4.3, 2026-12-17 and 18. The sizes of the proofs:
 | SHAKE256 preimage, degree 16 | 24,700 / 35,108 B | 39,152 / 55,230 B |
 | UOV signature on a secret message, degree 16 | 27,916 / 39,932 B | 45,026 / 64,041 B |
 
-**Apple M4**, the desktop in use (load average 3.7 to 3.9), rustc 1.100.1:
+**Apple M4**, the desktop in use (load average about 2.3), rustc 1.100.1:
 
 | statement | 192: prove | 192: verify | 256: prove | 256: verify |
 |---|---|---|---|---|
-| SHAKE256 preimage, degree 2 | 25.8 / 4.42 ms | 23.0 / 3.58 ms | 41.6 / 6.17 ms | 40.0 / 5.23 ms |
-| SHAKE256 preimage, degree 16 | 14.1 / 4.76 ms | 9.26 / 1.47 ms | 22.4 / 6.66 ms | 18.0 / 2.36 ms |
-| UOV signature on a secret message, degree 16 | 18.8 / 8.91 ms | 12.7 / 3.95 ms | 33.2 / 16.0 ms | 25.1 / 7.91 ms |
+| SHAKE256 preimage, degree 2 | 23.6 / 4.10 ms | 21.9 / 3.47 ms | 39.2 / 5.74 ms | 38.5 / 5.04 ms |
+| SHAKE256 preimage, degree 16 | 13.0 / 4.41 ms | 8.93 / 1.43 ms | 21.8 / 6.31 ms | 17.7 / 2.27 ms |
+| UOV signature on a secret message, degree 16 | 17.4 / 8.43 ms | 12.1 / 3.79 ms | 31.9 / 15.1 ms | 24.4 / 7.53 ms |
 
-**AMD EPYC**, the idlest of the cores 64 to 127 at each round (load average 126 to 135 on the
+**AMD EPYC**, the idlest of the cores 64 to 127 at each round (load average about 126 on the
 others), rustc 1.100.0:
 
 | statement | 192: prove | 192: verify | 256: prove | 256: verify |
 |---|---|---|---|---|
-| SHAKE256 preimage, degree 2 | 67.7 / 13.3 ms | 63.1 / 11.2 ms | 116 / 20.8 ms | 112 / 16.3 ms |
-| SHAKE256 preimage, degree 16 | 40.6 / 17.3 ms | 24.8 / 4.39 ms | 68.8 / 25.3 ms | 50.7 / 7.09 ms |
-| UOV signature on a secret message, degree 16 | 53.7 / 29.1 ms | 34.4 / 11.5 ms | 102 / 54.1 ms | 72.1 / 24.0 ms |
+| SHAKE256 preimage, degree 2 | 68.3 / 13.2 ms | 63.6 / 11.1 ms | 116 / 20.5 ms | 112 / 16.1 ms |
+| SHAKE256 preimage, degree 16 | 40.2 / 17.1 ms | 25.0 / 4.33 ms | 68.5 / 25.2 ms | 50.4 / 6.99 ms |
+| UOV signature on a secret message, degree 16 | 53.5 / 28.9 ms | 34.4 / 11.3 ms | 101 / 53.9 ms | 72.0 / 23.8 ms |
 
 Against 0.4.3 under the defaults, in the same runs, proofs at 192, whose parameters did not change,
-take 0.93 to 1.07 times the time on the M4 and 0.94 to 1.01 on the EPYC, the spread of the grinding,
-at 256s 0.99 to 1.03 and 0.99 to 1.00, and at 256f 0.94 to 1.00 and 0.94 to 0.98, and verifications
-at 256f 0.93 to 0.98 and 0.93 to 0.96.
+take 0.91 to 1.00 times the time on the M4 and 0.94 to 1.02 on the EPYC, the spread of the grinding,
+at 256s 0.98 to 1.00 and 0.99 to 1.00, and at 256f 0.90 to 0.97 and 0.93 to 0.97, and verifications
+at 256f 0.92 to 0.97 and 0.92 to 0.95.
 
-Since these runs, the transposition of 192 and 256 rows runs with AVX2 on x86-64 where the processor
-has it (`docs/design.md`, `docs/side-channels.md`). On the EPYC, against the code before it
-(d7fbc1d) in 10 rounds alternated on its idlest core (load average 64 to 82 on the others,
-2026-12-18), proofs at 192 and 256 take 0.986 to 0.999 times the time and verifications 0.986 to
-1.002, the fast profiles gaining 0.3 to 1.4 %, where λ = 128, whose code did not change, gave 0.985
-to 1.002. On the M4, whose code changes only in its layout, they take 0.99 to 1.01 times the time by
-the least of 6 rounds.
+The transposition of 192 and 256 rows runs with AVX2 on x86-64 where the processor has it since
+2026-12-18, as that of 128 rows (`docs/design.md`, `docs/side-channels.md`). On the EPYC, against
+the code before it (d7fbc1d) in 10 rounds alternated on its idlest core (load average 64 to 82 on
+the others, 2026-12-18), proofs at 192 and 256 take 0.986 to 0.999 times the time and verifications
+0.986 to 1.002, the fast profiles gaining 0.3 to 1.4 %, where λ = 128, whose code did not change,
+gave 0.985 to 1.002. On the M4, whose code changes only in its layout, they take 0.99 to 1.01 times
+the time by the least of 6 rounds.
 
 The vector commitments have 1.8 and 2.7 times the leaves of λ = 128 under the small profile and 2.2
 and 2.8 times under the fast one, each leaf's PRG gives 1.5 and 2 times the blocks of AES, of 12
@@ -104,7 +105,7 @@ with PMULL and 10 or 14 with PCLMULQDQ, the reduction's among them, against 6 in
 products run in vector registers on the backend that the proof chooses, in passes compiled with
 its instructions as those of GF(2¹²⁸), with kernels of their own for four products at once, for
 `ZKHash`'s absorption and, since 0.4.1, for `VOLEHash` over the rows of a proof. The EPYC took
-2.6 to 3.8 times the M4's time at 192 and 256, against 2.2 to 2.8 times at 128, in these runs under
+2.8 to 4.0 times the M4's time at 192 and 256, against 2.3 to 3.1 times at 128, in these runs under
 its load.
 
 ### FAEST v3's profiles against FAEST v2's
@@ -116,18 +117,19 @@ against 16), 640 bytes smaller at 256s (`T_open = 225` against 245), and 1.7 to 
 256f (33 instances against 32, but 229 nodes against 246, so that the proofs of small statements
 are shorter, [Specification](specification.md#the-proof-format)).
 
-In the runs above, 0.5.0 took, against 0.4.3's defaults, FAEST
-v2's, 0.84 to 0.98 times the time at 128f on the M4 and 0.86 to 0.98 on the EPYC, and 0.93 to 0.99
-and 0.93 to 0.98 at 256f, with fewer leaves (2,304 against 3,072, and 6,400 against 7,168), over
-which the vector commitment and the conversion to VOLE run: `VOLECommit` and `VOLEReconstruct` of
-rows of 2857 bytes take 0.79 to 0.80 times the time on the M4 and 0.79 on the EPYC. Under the same
-parameters both versions take the same time: 0.97 to 1.03 times on the M4 and 0.99 to 1.02 on the
-EPYC by the median, and 0.98 to 1.01 on the M4 with every function of both builds aligned to 64
-bytes, the rest being the placement of the code.
+In the runs above, 0.5.0 took, against 0.4.3's defaults, FAEST v2's, 0.84 to 0.93 times the time
+at 128f on the M4 and 0.86 to 0.98 on the EPYC, and 0.90 to 0.97 and 0.92 to 0.97 at 256f, with
+fewer leaves (2,304 against 3,072, and 6,400 against 7,168), over which the vector commitment and
+the conversion to VOLE run: on the same code, `VOLECommit` and `VOLEReconstruct` of rows of 2857
+bytes take 0.77 to 0.78 times their time under FAEST v2's fast profile on both machines. Under the
+same parameters 0.5.0's code takes 0.94 to 1.02 times the time of 0.4.3's on the M4 and 0.98 to
+1.01 on the EPYC by the median, and 0.94 to 1.00 on the M4 with every function of both builds
+aligned to 64 bytes: the fast profiles' proofs gain from side-channel-toolkit 0.2.5's wipe, which
+writes with `memset` (the building blocks below), and the rest is the placement of the code.
 
 At 128s, 192s and 192f a proof under FAEST v3's profile tries other counters in its grinding than
 under FAEST v2's, whose name enters the hash, so that the harness's fixed seeds make other proofs,
-which take 0.93 to 1.07 times the time on the M4 by the median of their rounds. At 256s the smaller
+which take 0.91 to 1.02 times the time on the M4 by the median of their rounds. At 256s the smaller
 `T_open` has the prover try about 538 counters a proof where FAEST v2's tried 64: the opening fits
 in 225 nodes for 11.9 % of the challenges and in 245 for 99.7 %, a Monte Carlo estimate over 200,000
 challenges. At 256f it tries 298 rather than 256, and at 128f 400 rather than 375. At 128s the
@@ -224,11 +226,13 @@ the M4, against 13.2 to 13.8, 35.8 to 37.8 and 66.5 to 68.6 summed in registers,
 Verifying with an f set takes 0.970 to 0.987 times the time of 0.4.2's code on the M4 and 0.981 to
 0.989 on the EPYC (6 rounds alternated, by the median).
 
-In 0.5.0 the code of FAEST and FAEST-EM is that of 0.4.3. Against 0.4.3, by the median of 6 rounds
-alternated, FAEST and FAEST-EM sign and verify in 0.990 to 1.008 times the time on the M4 and 0.969
-to 1.006 on the EPYC, under its load. In a first set of 7 rounds on the M4, three verifications of
-FAEST-EM took 1.011 to 1.020 times the time, and 0.997 to 1.005 with every function of both builds
-aligned to 64 bytes: the placement of the code.
+In 0.5.0 voleith's code of FAEST and FAEST-EM is that of 0.4.3 but for the transposition of 192 and
+256 rows on x86-64 (below), and its wipes are those of side-channel-toolkit 0.2.5. Against 0.4.3, by
+the median of rounds alternated (3 on the M4, 6 on the EPYC, 2026-12-19), FAEST and FAEST-EM sign in
+0.958 to 1.003 times the time on the M4 and 0.985 to 1.004 on the EPYC, under its load, and verify
+in 0.988 to 1.010 and 0.987 to 1.004. The three verifications above 1.005 on the M4, of FAEST-128s,
+FAEST-EM-192f and FAEST-EM-256f, took 0.999 to 1.000 times the time with every function of both
+builds aligned to 64 bytes (6 rounds): the placement of the code.
 
 With the transposition of 192 and 256 rows in AVX2 (2026-12-18, the levels above), FAEST and
 FAEST-EM sign at 192 and 256 on the EPYC in 0.996 to 1.002 times the time of the code before it
@@ -370,23 +374,25 @@ a profile applies):
 
 | operation | Apple M4 | AMD EPYC |
 |---|---|---|
-| `VOLECommit`, rows of 2857 bytes | 6.48 / 0.729 ms | 13.9 / 1.55 ms |
-| `VOLEReconstruct`, rows of 2857 bytes | 6.44 / 0.685 ms | 13.9 / 1.50 ms |
-| H1 of the leaf commitments of a small commitment: 11 instances of 2048 | 477 µs | 1.05 ms |
-| `VOLEHash` of the 129 rows of a VOLE check, rows of 1098 / 4674 bytes | 10.8 / 45.9 µs | 32.9 / 97.8 µs |
-| the transposition of the rows into 8,640 / 37,376 field elements, with its buffer | 37.4 / 96.0 µs | 56.0 / 197 µs |
-| the same, the transposition alone | 19.7 / 69.3 µs | 32.2 / 158 µs |
-| the constraints of a SHAKE256 preimage at degree 16: the prover at its 16 points | 1.98 ms | 5.91 ms |
-| the same: the verifier at Δ | 178 µs | 657 µs |
-| the same: the plain check of the witness | 172 µs | 588 µs |
-| 1024 independent products in GF(2¹²⁸) | 0.96 µs | 8.45 µs |
-| 1024 dependent products (latency) | 8.29 µs | 12.7 µs |
-| the expansion of one leaf by `prg::Prg`: a new AES key and 2857 bytes | 167 ns | 366 ns |
+| `VOLECommit`, rows of 2857 bytes | 6.30 / 0.676 ms | 14.1 / 1.55 ms |
+| `VOLEReconstruct`, rows of 2857 bytes | 6.34 / 0.667 ms | 14.2 / 1.52 ms |
+| H1 of the leaf commitments of a small commitment: 11 instances of 2048 | 473 µs | 1.06 ms |
+| `VOLEHash` of the 129 rows of a VOLE check, rows of 1098 / 4674 bytes | 10.7 / 45.5 µs | 33.3 / 100 µs |
+| the transposition of the rows into 8,640 / 37,376 field elements, with its buffer | 23.0 / 79.6 µs | 51.6 / 193 µs |
+| the same, the transposition alone | 19.7 / 69.2 µs | 32.9 / 160 µs |
+| the constraints of a SHAKE256 preimage at degree 16: the prover at its 16 points | 1.86 ms | 5.94 ms |
+| the same: the verifier at Δ | 174 µs | 675 µs |
+| the same: the plain check of the witness | 164 µs | 596 µs |
+| 1024 independent products in GF(2¹²⁸) | 0.96 µs | 8.59 µs |
+| 1024 dependent products (latency) | 8.21 µs | 12.9 µs |
+| the expansion of one leaf by `prg::Prg`: a new AES key and 2857 bytes | 167 ns | 361 ns |
 
 The transposition takes its buffer from those that the process keeps, zeroes it, and wipes it as it
-goes back. `VOLECommit` and `VOLEReconstruct` under the fast profile take 0.79 to 0.80 times their
-time under FAEST v2's profile on the M4 and 0.79 on the EPYC, with 2,304 leaves against 3,072. The
-others take 0.98 to 1.02 times the time of 0.4.3 in the same runs.
+goes back, since side-channel-toolkit 0.2.5 with `memset`: with its buffer it takes 0.62 and 0.84
+times the time of 0.4.3 on the M4 and 0.90 and 0.96 on the EPYC, the transposition alone the same.
+`VOLECommit` and `VOLEReconstruct` under the fast profile take 0.77 to 0.78 times their time under
+FAEST v2's fast profile, on the same code, with 2,304 leaves against 3,072. The others take 0.95 to
+1.02 times the time of 0.4.3 on the M4 and 0.97 to 1.01 on the EPYC in the same runs.
 
 The products on the M4 are those of PMULL, which inline there. On the EPYC they are calls of the
 backend that `field` detects at run time, which the passes of `prove` and `verify` avoid
