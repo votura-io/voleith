@@ -3,15 +3,19 @@
 //!
 //! Usage: voleith-masked-harness ELF count
 //!        voleith-masked-harness ELF tvla RUNS SEED THREADS [PROBE,PROBE,...]
-//!        voleith-masked-harness ELF check RUNS SEED THREADS
+//!        voleith-masked-harness ELF check RUNS SEED THREADS [all] [SHARD/SHARDS]
+//!
+//! `check` leaves out the slow probes unless `all` is given. `SHARD/SHARDS`, such as `1/3`, runs the
+//! tests whose place in the list of all is `SHARD` modulo `SHARDS`: each keeps its place, which
+//! seeds its draws, so that the shards together give the results of one run, in parallel.
 //!
 //! `check` runs every test of every probe and fails if an instruction of a masked probe or of the
 //! masked calibration reaches |t| 7 in any model and test, or if the plain calibration does not
 //! pass |t| 10 in every model: the simulation must see a leak where there is one. 7 rather than
-//! the usual 4.5: the probes run up to 425,000 instructions, in three models and up to 12 tests,
-//! about 12 million values of t in a run, of which chance puts one above 6 about once in 50 runs
-//! and above 7 about once in 30,000, as far as the values are independent, which those of nearby
-//! instructions are not. The leaks that the simulation found in the first version of the masked
+//! the usual 4.5: the probes run up to a million instructions, in three models and up to 21 tests,
+//! 53 million values of t in CI's check (74 million with the slow probe), of which chance puts one
+//! above 6 about once in 9 runs and above 7 about once in 7,300, as far as the values are
+//! independent, which those of nearby instructions are not. The leaks that the simulation found in the first version of the masked
 //! primitives reached |t| 35 to 277 at 5,000 runs a class, about 15 to 120 at 1,000.
 //!
 //! Every run of both classes draws fresh shares of its secrets and fresh random words, as masking
@@ -463,8 +467,22 @@ fn main() {
                 args.get(6)
                     .map(|s| s.split(',').map(str::to_string).collect())
             };
-            // `check` leaves out the slow probes unless its last argument is `all`
-            let with_slow = !check || args.get(6).is_some_and(|a| a == "all");
+            // `check` leaves out the slow probes unless an argument is `all`, and runs a shard of
+            // the tests with an argument `SHARD/SHARDS`
+            let extra = if check {
+                &args[6.min(args.len())..]
+            } else {
+                &[][..]
+            };
+            let with_slow = !check || extra.iter().any(|a| a == "all");
+            let (shard, shards) = extra
+                .iter()
+                .find_map(|a| {
+                    let (k, n) = a.split_once('/')?;
+                    Some((k.parse::<usize>().ok()?, n.parse::<usize>().ok()?))
+                })
+                .unwrap_or((0, 1));
+            assert!(shard < shards, "a shard below the number of shards");
             let mut tasks = Vec::new();
             for p in &all {
                 if only
@@ -484,10 +502,11 @@ fn main() {
                 }
                 for m in [Model::Value, Model::Transition, Model::Bus] {
                     for &t in &tests {
-                        tasks.push((p, m, t));
+                        tasks.push((tasks.len(), p, m, t));
                     }
                 }
             }
+            tasks.retain(|&(place, ..)| place % shards == shard);
             println!(
                 "# side-channel-toolkit 0.2.5 leakage, ISA {:?}, runs {runs} per class (10 times for the calibration), seed {seed}, fresh shares and words every run",
                 program.isa()
@@ -497,9 +516,9 @@ fn main() {
             std::thread::scope(|scope| {
                 for _ in 0..threads {
                     scope.spawn(|| {
-                        loop {
-                            let i = next.fetch_add(1, Ordering::Relaxed);
-                            let Some(&(p, m, test)) = tasks.get(i) else { break };
+                        while let Some(&(i, p, m, test)) =
+                            tasks.get(next.fetch_add(1, Ordering::Relaxed))
+                        {
                             let n = if p.calib { 10 * runs } else { runs };
                             let lens = p.secrets();
                             let fixed: Vec<Vec<u8>> = lens
@@ -562,7 +581,7 @@ fn main() {
                                         }
                                     }
                                     let mut per: Vec<_> = per.into_iter().collect();
-                                    per.sort_by(|x, y| y.1.0.cmp(&x.1.0));
+                                    per.sort_by_key(|x| core::cmp::Reverse(x.1.0));
                                     let top: Vec<String> = per
                                         .iter()
                                         .take(4)
@@ -593,7 +612,7 @@ fn main() {
             if check {
                 let failed = out.values().filter(|(_, ok)| !ok).count();
                 println!(
-                    "# check: {} tests, {failed} failed (masked below |t| {CHECK_MASKED}, plain above {CHECK_PLAIN})",
+                    "# check: {} tests, {failed} failed (masked below |t| {CHECK_MASKED}, plain above {CHECK_PLAIN}), shard {shard} of {shards}",
                     out.len()
                 );
                 if failed > 0 {

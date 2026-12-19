@@ -19,7 +19,9 @@ use voleith::{
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
-    loop {}
+    loop {
+        core::hint::spin_loop();
+    }
 }
 
 /// A bump allocator over a static arena, for the vectors of the masked AES. Each call of the
@@ -60,7 +62,9 @@ static ALLOCATOR: Bump = Bump;
 /// The entry that the linker asks for. The simulation calls the probes directly.
 #[unsafe(no_mangle)]
 pub extern "C" fn leakage_entry() -> ! {
-    loop {}
+    loop {
+        core::hint::spin_loop();
+    }
 }
 
 /// The random words of a call, in order.

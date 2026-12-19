@@ -403,6 +403,11 @@ jobs:
   # and with three at the first order and for each pair of shares, 1,000 runs a class. Code that a
   # compiler lets put two shares of a value through one register or bus in a row fails it.
   leakage:
+    # in three shards of the tests, run in parallel, each about a third of the check
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["0/3", "1/3", "2/3"]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -412,7 +417,7 @@ jobs:
           targets: thumbv7em-none-eabihf
       - run: cargo build --locked --release
         working-directory: embedded/leakage/probes
-      - run: cargo run --locked --release -- ../probes/target/thumbv7em-none-eabihf/release/voleith-masked-probes check 1000 1 4
+      - run: cargo run --locked --release -- ../probes/target/thumbv7em-none-eabihf/release/voleith-masked-probes check 1000 1 4 ${{ matrix.shard }}
         working-directory: embedded/leakage/harness
 
   # A whole masked signature on a Cortex-M4: embedded/sign/firmware built for thumbv7em-none-eabihf,

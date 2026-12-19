@@ -225,15 +225,17 @@ fn run(elf: &[u8], which: u32, seed: u32) -> Outcome {
         .mem_read_as_vec(STACK_TOP - STACK_SIZE, STACK_SIZE as usize)
         .expect("the stack");
     let deepest = stack_bytes
-        .chunks_exact(4)
-        .position(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]) != FILL)
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .position(|w| u32::from_le_bytes(*w) != FILL)
         .map_or(0, |i| STACK_SIZE - 4 * i as u64);
     let mut stats = [0u32; 8];
     let raw = uc
         .mem_read_as_vec(IO + OUT_BYTES as u64, 32)
         .expect("the statistics");
-    for (s, w) in stats.iter_mut().zip(raw.chunks_exact(4)) {
-        *s = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
+    for (s, w) in stats.iter_mut().zip(raw.as_chunks::<4>().0) {
+        *s = u32::from_le_bytes(*w);
     }
     let sig = uc
         .mem_read_as_vec(IO, stats[5] as usize)
