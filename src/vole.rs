@@ -29,7 +29,7 @@ use crate::{
 };
 
 /// The tweak offset of the VOLE expansion.
-const TWEAK_OFFSET: u32 = 1 << 31;
+pub(crate) const TWEAK_OFFSET: u32 = 1 << 31;
 
 /// Leaves whose key schedules are made together. It divides the leaves of every instance, and
 /// it is even, for the pairs of leaves.

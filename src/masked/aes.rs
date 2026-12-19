@@ -1108,6 +1108,57 @@ fn round_key_share<const N: usize>(w: &Schedule<N>, s: usize, r: usize, blocks: 
     bitslice(&b[..16 * blocks])
 }
 
+/// AES of `blocks` public blocks (1 or 2) side by side, `plaintext` their 16 or 32 bytes, under
+/// the expanded key `w` of `nk` words in shares: the state after the last round, bitsliced in
+/// shares, into `x`. With `states`, the state after ShiftRows of each even round
+/// $`2, \dots, R - 2`$ is appended to it share by share, `16 blocks` bytes a round, the blocks side
+/// by side. The state goes out through `x` rather than by value: a state returned by value was
+/// copied with the shares of each word side by side, which put two shares of a word on the memory
+/// bus in a row (the simulation's bus model, |t| 11.4 in the AES-128 probe with two shares).
+fn encrypt_state<const N: usize>(
+    w: &Schedule<N>,
+    nk: usize,
+    blocks: usize,
+    plaintext: &[u8],
+    rng: &mut impl FnMut() -> u64,
+    mut states: Option<&mut [Vec<u8>; N]>,
+    x: &mut [[u32; N]; 8],
+) {
+    let rounds = nk + 6;
+    let len = 16 * blocks;
+    // the plaintext, public, in the first share, plus round key 0
+    per_share::<N>(|s| {
+        let mut pt = [0u8; 32];
+        if s == 0 {
+            pt[..len].copy_from_slice(plaintext);
+        }
+        let p = bitslice(&pt[..len]);
+        let k = round_key_share(w, s, 0, blocks);
+        set_share(x, s, &core::array::from_fn(|b| p[b] ^ k[b]));
+    });
+    let perm = shift_rows(4, blocks);
+    let mut y = [[0u32; N]; 8];
+    for r in 1..=rounds {
+        sbox_words(x, rng, &mut y);
+        let last = r == rounds;
+        let record = r % 2 == 0 && r < rounds - 1;
+        per_share::<N>(|s| {
+            let mut v = share_of(&y, s).map(|v| permute_bits(v, &perm));
+            if record && let Some(states) = states.as_deref_mut() {
+                let mut bytes = [0u8; 32];
+                unbitslice(&v, &mut bytes[..len]);
+                states[s].extend_from_slice(&bytes[..len]);
+            }
+            if !last {
+                v = mix_columns(v);
+            }
+            let k = round_key_share(w, s, r, blocks);
+            set_share(x, s, &core::array::from_fn(|b| v[b] ^ k[b]));
+        });
+    }
+    wipe(&mut y);
+}
+
 /// The witness and the output of FAEST's one-way function under `layout`, for a key in shares
 /// (share `s` in `key[s]`), in shares. Once unmasked, the witness is that of
 /// `gadgets::aes::write_witness` and the output that of `gadgets::aes::owf`.
@@ -1126,7 +1177,6 @@ pub fn aes<const N: usize>(
     );
     let nk = layout.key_bytes() / 4;
     let blocks = layout.blocks();
-    let rounds = layout.rounds();
     let len = 16 * blocks;
     let mut w: Box<Schedule<N>> = Box::new([[0u8; KEY_SCHEDULE_BYTES]; N]);
     expand_key(nk, key, rng, &mut w);
@@ -1139,42 +1189,23 @@ pub fn aes<const N: usize>(
             }
         }
     });
-    // the blocks side by side, the second of the input with bit 0 flipped, public in the first
-    // share, plus round key 0
-    let mut x = [[0u32; N]; 8];
-    per_share::<N>(|s| {
-        let mut pt = [0u8; 32];
-        if s == 0 {
-            for k in 0..blocks {
-                pt[16 * k..16 * k + 16].copy_from_slice(input);
-                pt[16 * k] ^= u8::from(k == 1);
-            }
-        }
-        let p = bitslice(&pt[..len]);
-        let k = round_key_share(&w, s, 0, blocks);
-        set_share(&mut x, s, &core::array::from_fn(|b| p[b] ^ k[b]));
-    });
-    let perm = shift_rows(4, blocks);
-    let mut states: [Vec<u8>; N] = core::array::from_fn(|_| Vec::new());
-    let mut y = [[0u32; N]; 8];
-    for r in 1..=rounds {
-        sbox_words(&x, rng, &mut y);
-        let last = r == rounds;
-        let record = r % 2 == 0 && r < rounds - 1;
-        per_share::<N>(|s| {
-            let mut v = share_of(&y, s).map(|v| permute_bits(v, &perm));
-            if record {
-                let mut bytes = [0u8; 32];
-                unbitslice(&v, &mut bytes[..len]);
-                states[s].extend_from_slice(&bytes[..len]);
-            }
-            if !last {
-                v = mix_columns(v);
-            }
-            let k = round_key_share(&w, s, r, blocks);
-            set_share(&mut x, s, &core::array::from_fn(|b| v[b] ^ k[b]));
-        });
+    // the blocks side by side, the second of the input with bit 0 flipped
+    let mut plaintext = [0u8; 32];
+    for k in 0..blocks {
+        plaintext[16 * k..16 * k + 16].copy_from_slice(input);
+        plaintext[16 * k] ^= u8::from(k == 1);
     }
+    let mut states: [Vec<u8>; N] = core::array::from_fn(|_| Vec::new());
+    let mut x = [[0u32; N]; 8];
+    encrypt_state(
+        &w,
+        nk,
+        blocks,
+        &plaintext[..len],
+        rng,
+        Some(&mut states),
+        &mut x,
+    );
     // the states of the first block, then those of the second
     let mut output: [Vec<u8>; N] = core::array::from_fn(|_| Vec::new());
     per_share::<N>(|s| {
@@ -1190,8 +1221,80 @@ pub fn aes<const N: usize>(
         zeroize::Zeroize::zeroize(&mut w[s]);
     });
     wipe(&mut x);
-    wipe(&mut y);
     (witness, output)
+}
+
+/// AES in counter mode under a key in shares of 16, 24 or 32 bytes, on public counter blocks: the
+/// PRG of FAEST at each level (`crate::prg`), whose block `j` is its first block with `j` added
+/// to the first 32-bit word, little endian, wrapping. The key schedule runs once, two blocks a
+/// bitsliced encryption. Its expanded key is wiped when it is dropped.
+pub struct Ctr<const N: usize> {
+    w: Box<Schedule<N>>,
+    nk: usize,
+}
+
+impl<const N: usize> Ctr<N> {
+    /// The cipher of the key in shares (share `s` in `key[s]`).
+    ///
+    /// # Panics
+    /// If the shares are not 16, 24 or 32 bytes, all as long.
+    pub fn new(key: &[&[u8]; N], rng: &mut impl FnMut() -> u64) -> Self {
+        let len = key[0].len();
+        assert!(matches!(len, 16 | 24 | 32), "an AES key");
+        assert!(key.iter().all(|k| k.len() == len), "shares of one length");
+        let mut w: Box<Schedule<N>> = Box::new([[0u8; KEY_SCHEDULE_BYTES]; N]);
+        expand_key(len / 4, key, rng, &mut w);
+        Self { w, nk: len / 4 }
+    }
+
+    /// The first `len` bytes of the stream from the counter block `first`, in shares.
+    pub fn stream(
+        &self,
+        first: &[u8; 16],
+        len: usize,
+        rng: &mut impl FnMut() -> u64,
+    ) -> [Vec<u8>; N] {
+        let blocks = len.div_ceil(16);
+        let mut out: [Vec<u8>; N] = core::array::from_fn(|_| Vec::with_capacity(16 * blocks));
+        let base = u32::from_le_bytes([first[0], first[1], first[2], first[3]]);
+        let mut j = 0;
+        while j < blocks {
+            let two = (blocks - j).min(2);
+            let mut counters = [0u8; 32];
+            for k in 0..two {
+                let block = &mut counters[16 * k..16 * k + 16];
+                block.copy_from_slice(first);
+                let c = base.wrapping_add((j + k) as u32);
+                block[..4].copy_from_slice(&c.to_le_bytes());
+            }
+            let mut x = [[0u32; N]; 8];
+            encrypt_state(
+                &self.w,
+                self.nk,
+                two,
+                &counters[..16 * two],
+                rng,
+                None,
+                &mut x,
+            );
+            per_share::<N>(|s| {
+                let mut bytes = [0u8; 32];
+                unbitslice(&share_of(&x, s), &mut bytes[..16 * two]);
+                out[s].extend_from_slice(&bytes[..16 * two]);
+            });
+            wipe(&mut x);
+            j += two;
+        }
+        per_share::<N>(|s| out[s].truncate(len));
+        out
+    }
+}
+
+impl<const N: usize> Drop for Ctr<N> {
+    fn drop(&mut self) {
+        let w = &mut *self.w;
+        per_share::<N>(|s| zeroize::Zeroize::zeroize(&mut w[s]));
+    }
 }
 
 /// The witness and the output of FAEST-EM's one-way function under `layout`,
@@ -1387,6 +1490,44 @@ mod tests {
                 assert_eq!(unmask(&y), expect_y, "output of {layout:?}");
             }
         }
+    }
+
+    fn ctr<const N: usize>() {
+        let mut rng = test_rng(50 + N as u64);
+        for key_len in [16usize, 24, 32] {
+            for len in [1usize, 15, 16, 17, 32, 33, 64, 100, 300] {
+                let key: Vec<u8> = (0..key_len).map(|_| rng() as u8).collect();
+                let iv: [u8; 16] = core::array::from_fn(|_| rng() as u8);
+                let tweak = rng() as u32;
+                let mut expect = vec![0u8; len];
+                match key_len {
+                    16 => crate::prg::stream(&key[..].try_into().unwrap(), &iv, tweak, &mut expect),
+                    24 => crate::prg::stream_192(
+                        &key[..].try_into().unwrap(),
+                        &iv,
+                        tweak,
+                        &mut expect,
+                    ),
+                    _ => crate::prg::stream_256(
+                        &key[..].try_into().unwrap(),
+                        &iv,
+                        tweak,
+                        &mut expect,
+                    ),
+                }
+                let shares = share::<N>(&key, &mut rng);
+                let refs: [&[u8]; N] = core::array::from_fn(|s| &shares[s][..]);
+                let c = Ctr::<N>::new(&refs, &mut rng);
+                let out = c.stream(&crate::prg::first_block(&iv, tweak), len, &mut rng);
+                assert_eq!(unmask(&out), expect, "key {key_len} bytes, {len} bytes");
+            }
+        }
+    }
+
+    #[test]
+    fn ctr_unmasks_to_the_prg() {
+        ctr::<2>();
+        ctr::<3>();
     }
 
     #[test]

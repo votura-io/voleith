@@ -89,7 +89,7 @@ pub(crate) const MAX_WORDS: usize = 120;
 /// The offset of ShiftRows in row `row` of a state of `nst` columns: 0, 1, 2 and 3, or 0, 1, 3 and
 /// 4 with 8 columns.
 #[inline(always)]
-const fn shift(nst: usize, row: usize) -> usize {
+pub(crate) const fn shift(nst: usize, row: usize) -> usize {
     if nst == 8 && row >= 2 { row + 1 } else { row }
 }
 

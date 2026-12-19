@@ -28,7 +28,7 @@ use crate::{
 };
 
 /// The tweak of the PRG of the masks' upper bits, $`2^{31} - 1`$.
-const MASK_TWEAK: u32 = 0x7fff_ffff;
+pub(super) const MASK_TWEAK: u32 = 0x7fff_ffff;
 
 /// The prover's commitment: the vector commitment, the corrections, the witness's VOLE and the
 /// masks.
@@ -81,7 +81,7 @@ fn byte_bit(bytes: &[u8], i: usize) -> u64 {
 
 /// The `n` bits of a byte string from bit `start` on.
 #[inline]
-fn byte_bits(bytes: &[u8], start: usize, n: usize) -> u64 {
+pub(super) fn byte_bits(bytes: &[u8], start: usize, n: usize) -> u64 {
     let mut v = 0;
     for b in 0..n {
         v |= byte_bit(bytes, start + b) << b;
@@ -91,7 +91,7 @@ fn byte_bits(bytes: &[u8], start: usize, n: usize) -> u64 {
 
 /// The field element of the bits `v`.
 #[inline]
-fn field_of<F: Field>(v: &Bits) -> F {
+pub(super) fn field_of<F: Field>(v: &Bits) -> F {
     let mut b = [0u8; 32];
     crt::to_bytes(v, &mut b[..F::BYTES]);
     let x = F::from_le_slice(&b[..F::BYTES]);
@@ -102,7 +102,7 @@ fn field_of<F: Field>(v: &Bits) -> F {
 /// The residues of mask `m` from the rows `rows` (the prover's $`V`$ or the verifier's $`Q`$):
 /// for each instance $`i`$, $`\sum_t x^t \mathrm{row}_{\ell_m + t}`$ modulo $`M_i`$, where
 /// $`\mathrm{row}_p`$ is the $`d_i`$ bits of the instance's rows at position $`p`$.
-fn residues<L: Level>(set: &ParameterSet<L>, rows: &Rows<L::Field>, m: usize) -> Bits {
+pub(super) fn residues<L: Level>(set: &ParameterSet<L>, rows: &Rows<L::Field>, m: usize) -> Bits {
     let profile = set.profile();
     let tables = set.set().tables;
     let lm = set.ell() + m * set.d0();
@@ -135,7 +135,12 @@ fn residues<L: Level>(set: &ParameterSet<L>, rows: &Rows<L::Field>, m: usize) ->
 /// with `low-memory`, which keeps no buffer for them, and the tests' reference for
 /// [`gate_labels`].
 #[cfg(any(test, feature = "low-memory"))]
-fn gate_label<L: Level>(set: &ParameterSet<L>, rows: &Rows<L::Field>, e: usize, out: &mut [u8]) {
+pub(super) fn gate_label<L: Level>(
+    set: &ParameterSet<L>,
+    rows: &Rows<L::Field>,
+    e: usize,
+    out: &mut [u8],
+) {
     let tables = set.set().tables;
     let g = &tables.g[e * tables.g_words..(e + 1) * tables.g_words];
     let n = set.profile().delta_bits();
@@ -296,7 +301,11 @@ fn mul_rows<L: Level>(
 /// labels at the three levels and a table of 1, 1.5 or 2 KiB. A build with `low-memory` makes each
 /// label in turn with [`gate_label`] instead.
 #[cfg(not(feature = "low-memory"))]
-fn gate_labels<L: Level>(set: &ParameterSet<L>, rows: &Rows<L::Field>, secret: bool) -> Buf<u8> {
+pub(super) fn gate_labels<L: Level>(
+    set: &ParameterSet<L>,
+    rows: &Rows<L::Field>,
+    secret: bool,
+) -> Buf<u8> {
     match L::LAMBDA {
         128 => gate_labels_of::<L, 2>(set, rows, secret),
         192 => gate_labels_of::<L, 3>(set, rows, secret),
@@ -345,7 +354,7 @@ fn gate_labels_of<L: Level, const W: usize>(
 /// The rows of the first $`\ell`$ positions lifted by `W_crt`, then their columns as field
 /// elements: the tags (or keys) of the witness bits, in the lifted rows' own buffer with the
 /// feature `low-memory` where that takes less memory (`vole::in_place`).
-fn lifted_tags<L: Level>(
+pub(super) fn lifted_tags<L: Level>(
     set: &ParameterSet<L>,
     rows: &Rows<L::Field>,
     secret: bool,

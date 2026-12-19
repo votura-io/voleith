@@ -41,6 +41,9 @@ use core::marker::PhantomData;
 use rand_core::CryptoRng;
 use side_channel_toolkit::wipe::Secret;
 
+#[cfg(feature = "masked")]
+#[doc(hidden)]
+pub use super::masked::{EmMaskedSecretKey as MaskedSecretKey, em_sign_masked as sign_masked};
 use super::{Id, sign::sign_id, sign::verify_id};
 use crate::{
     gadgets::em::{self, Layout},
@@ -85,7 +88,7 @@ impl<L: Level> ParameterSet<L> {
     }
 
     /// The set as FAEST's internals take it.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "masked"))]
     pub(crate) const fn inner(&self) -> super::ParameterSet<L> {
         self.inner
     }

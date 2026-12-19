@@ -23,6 +23,23 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
   random ones (sampled, 524,288 runs a class, z below 6): it finds no value with two shares and no
   pair of values with three whose distribution depends on the secret, and it finds each flaw
   planted for it. CI runs the tests in a job of its own and builds the feature for the Cortex-M4.
+- The masked signing of FAEST and FAEST-EM at their twelve parameter sets, with the feature `masked`
+  and hidden from the documentation like the primitives: `faest::MaskedSecretKey` and
+  `faest::sign_masked`, `faest::em::MaskedSecretKey` and `faest::em::sign_masked`, a key in `N`
+  Boolean shares. H3 of the key runs on the masked SHAKE. The vector commitment's tree, its leaves
+  and their expansions run on AES in counter mode under keys in shares, and what is linear in them
+  runs the plain code on each share: LeafHash, ConvertToVOLE, the residues and the CRT lift of the
+  masks, the gate labels, the masks' tags, the lifted tags, VOLEHash, ZKHash and the interpolation.
+  H5 of the gate labels runs on the masked SHAKE, the witness on the masked AES or Rijndael, and
+  QuickSilver's products by the product of Ishai, Sahai and Wagner over vectors of all the bytes of
+  a round, one factor refreshed first, since the factors of the S-box polynomials are conjugates of
+  one byte. The bit constraints need no product: $`m (m + x) = m^2 + x m`$ is linear in characteristic
+  2. What the signature makes public is unmasked as it is made: `iv_pre`, the corrections, the hashes
+  of the VOLE check, the masked witness, the coefficients and the opened nodes. Each signature
+  refreshes the key's shares first, draws $`\rho`$ from the caller's generator as `faest::sign` does,
+  and is verified before it is returned, a new error `Error::FaultDetected` with the feature. For the
+  same generator the signature is byte for byte that of the plain signing (tests with two shares at
+  the twelve sets, and with three at FAEST-128f, FAEST-192f, FAEST-EM-128f and FAEST-EM-192f).
 - The simulation of the compiled masked code on a Cortex-M4 (`embedded/leakage`, with
   side-channel-toolkit 0.2.5's `leakage`): probes of the product in GF(2^128), the S-box, a row of
   χ, Keccak-f[1600], and the one-way functions of FAEST-128 and FAEST-EM-128 with their witnesses,

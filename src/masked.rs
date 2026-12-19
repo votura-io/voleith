@@ -109,6 +109,7 @@ pub mod gf;
 pub mod keccak;
 #[cfg(test)]
 mod probing;
+pub(crate) mod vole;
 
 /// The operations of the masked circuits (the rows of Keccak's χ, the S-box of AES) on the masking
 /// of a word, for the tests: the circuits written over it compute what the code of the crate

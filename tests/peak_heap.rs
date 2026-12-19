@@ -258,6 +258,40 @@ fn signatures_at<L: Level>(
     }
 }
 
+/// The peaks of the masked signing (feature `masked`) with `N` shares at the sets `sets` and
+/// `em_sets` of the level `L`, printed: the build with the feature is not pinned.
+#[cfg(feature = "masked")]
+fn masked_signatures_at<L: Level, const N: usize>(
+    sets: [faest::ParameterSet<L>; 2],
+    em_sets: [em::ParameterSet<L>; 2],
+    out: &mut Peaks,
+) where
+    L::Field: voleith::masked::gf::MaskField,
+{
+    let msg = b"peak heap";
+    let mut rng = ShakeRng::new("peak heap keys");
+    let (sk, pk) = faest::keygen::<L, _>(&mut rng);
+    let (em_sk, em_pk) = em::keygen::<L, _>(&mut rng);
+    let mut masked = faest::MaskedSecretKey::<L, N>::mask(&sk, &mut rng);
+    let mut em_masked = em::MaskedSecretKey::<L, N>::mask(&em_sk, &mut rng);
+    for set in sets {
+        record_signature(
+            &format!("{} masked, {N} shares", set.name()),
+            || faest::sign_masked(&set, &mut masked, msg, &mut rng).expect("a signature"),
+            |sig| faest::verify(&set, &pk, msg, sig),
+            out,
+        );
+    }
+    for set in em_sets {
+        record_signature(
+            &format!("{} masked, {N} shares", set.name()),
+            || em::sign_masked(&set, &mut em_masked, msg, &mut rng).expect("a signature"),
+            |sig| em::verify(&set, &em_pk, msg, sig),
+            out,
+        );
+    }
+}
+
 /// Whether the peaks of this build are those pinned: Linux on x86-64 with the default features,
 /// whose buffers are kept from one call to the next. The other builds print theirs.
 const PINNED_BUILD: bool = cfg!(all(
@@ -269,6 +303,7 @@ const PINNED_BUILD: bool = cfg!(all(
     not(feature = "parallel"),
     not(feature = "constant-time"),
     not(feature = "ctgrind"),
+    not(feature = "masked"),
 ));
 
 /// The pinned peaks: the case, the call and the peak in bytes, measured on an AMD EPYC (Zen 3).
@@ -526,6 +561,54 @@ fn main() {
         ],
         &mut peaks,
     );
+
+    #[cfg(feature = "masked")]
+    {
+        masked_signatures_at::<L128, 2>(
+            [
+                faest::ParameterSet::<L128>::SMALL,
+                faest::ParameterSet::<L128>::FAST,
+            ],
+            [
+                em::ParameterSet::<L128>::SMALL,
+                em::ParameterSet::<L128>::FAST,
+            ],
+            &mut peaks,
+        );
+        masked_signatures_at::<L128, 3>(
+            [
+                faest::ParameterSet::<L128>::SMALL,
+                faest::ParameterSet::<L128>::FAST,
+            ],
+            [
+                em::ParameterSet::<L128>::SMALL,
+                em::ParameterSet::<L128>::FAST,
+            ],
+            &mut peaks,
+        );
+        masked_signatures_at::<L192, 2>(
+            [
+                faest::ParameterSet::<L192>::SMALL,
+                faest::ParameterSet::<L192>::FAST,
+            ],
+            [
+                em::ParameterSet::<L192>::SMALL,
+                em::ParameterSet::<L192>::FAST,
+            ],
+            &mut peaks,
+        );
+        masked_signatures_at::<L256, 2>(
+            [
+                faest::ParameterSet::<L256>::SMALL,
+                faest::ParameterSet::<L256>::FAST,
+            ],
+            [
+                em::ParameterSet::<L256>::SMALL,
+                em::ParameterSet::<L256>::FAST,
+            ],
+            &mut peaks,
+        );
+    }
 
     let pinned = PINNED_BUILD;
     let mut table = String::new();

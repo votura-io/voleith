@@ -466,7 +466,7 @@ fn leaf_runs<L: Level>(
 }
 
 /// The universal hash keys of the leaf commitments: $`3\lambda`$ bits per instance from `H0(iv)`.
-fn uhash_keys<L: Level>(profile: &Profile<L>, iv: &Iv) -> Vec<L::LeafCom> {
+pub(crate) fn uhash_keys<L: Level>(profile: &Profile<L>, iv: &Iv) -> Vec<L::LeafCom> {
     let mut h0 = XofHasher::<L::Xof>::new(Oracle::H0);
     h0.update(iv);
     let mut reader = h0.finish();
@@ -744,7 +744,7 @@ fn revealed_nodes<L: Level, C>(
 }
 
 /// H1 of the instances' hashes: the commitment.
-fn hash_of_hashes<L: Level>(hashes: &[L::Com]) -> L::Com {
+pub(crate) fn hash_of_hashes<L: Level>(hashes: &[L::Com]) -> L::Com {
     let mut com_hasher = XofHasher::<L::Xof>::new(Oracle::H1);
     for h in hashes {
         com_hasher.update(h.as_bytes());
@@ -898,7 +898,7 @@ impl<L: Level> Leaves<L> for Plain {
 
 /// The nodes on the paths of the hidden leaves `i_delta` to the root, by position, each once
 /// (`mark_nodes`): their number decides whether the opening fits.
-fn hidden_paths<L: Level>(profile: &Profile<L>, i_delta: &[usize]) -> Vec<usize> {
+pub(crate) fn hidden_paths<L: Level>(profile: &Profile<L>, i_delta: &[usize]) -> Vec<usize> {
     let depth = leaf_depth(profile.leaves()) as usize + 2;
     let mut marked = Vec::with_capacity(i_delta.len() * depth);
     for (i, &d) in i_delta.iter().enumerate() {

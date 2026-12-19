@@ -23,7 +23,7 @@
 
 use super::{barrier, isolated, per_share};
 use crate::field::{Field, Gf128, Gf192, Gf256};
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec, vec::Vec};
 
 /// A field whose elements voleith masks: $`\mathrm{GF}(2^{128})`$, $`\mathrm{GF}(2^{192})`$ and
 /// $`\mathrm{GF}(2^{256})`$.
@@ -268,6 +268,181 @@ impl<F: MaskField, const N: usize> Drop for Shares<F, N> {
         if cfg!(feature = "zeroize") {
             let zs = &mut *self.0;
             per_share::<N>(|s| zeroize::Zeroize::zeroize(&mut zs[s]));
+        }
+    }
+}
+
+/// Many elements of `F` in `N` shares: share `s` of element `k` in `s[s][k]`, each share a vector
+/// of its own, so that an elementwise operation runs share by share over the whole vector, and a
+/// product of Ishai, Sahai and Wagner over all the elements in a few calls. Wiped when dropped with
+/// the feature `zeroize`.
+pub(crate) struct Vector<F: MaskField, const N: usize> {
+    pub(crate) s: [Vec<F>; N],
+}
+
+impl<F: MaskField, const N: usize> Vector<F, N> {
+    /// `len` zeros, their shares zero.
+    pub(crate) fn zero(len: usize) -> Self {
+        Self {
+            s: core::array::from_fn(|_| vec![F::ZERO; len]),
+        }
+    }
+
+    /// The number of elements.
+    pub(crate) fn len(&self) -> usize {
+        self.s[0].len()
+    }
+
+    /// The vector whose share `s` of element `k` is `f(s, k)`, filled share by share.
+    pub(crate) fn from_fn(len: usize, mut f: impl FnMut(usize, usize) -> F) -> Self {
+        let mut v = Self::zero(len);
+        let vs = &mut v.s;
+        per_share::<N>(|s| {
+            for (k, x) in vs[s].iter_mut().enumerate() {
+                *x = f(s, k).opaque();
+            }
+        });
+        v
+    }
+
+    /// `f`, linear with no constant, on each share of each element.
+    pub(crate) fn map(&self, f: impl Fn(F) -> F) -> Self {
+        let a = &self.s;
+        Self::from_fn(self.len(), |s, k| f(a[s][k]))
+    }
+
+    /// `f`, linear with no constant, on each share of each pair of elements.
+    pub(crate) fn zip(&self, other: &Self, f: impl Fn(F, F) -> F) -> Self {
+        debug_assert_eq!(self.len(), other.len());
+        let (a, b) = (&self.s, &other.s);
+        Self::from_fn(self.len(), |s, k| f(a[s][k], b[s][k]))
+    }
+
+    /// The elementwise sum.
+    pub(crate) fn add(&self, other: &Self) -> Self {
+        self.zip(other, |a, b| a + b)
+    }
+
+    /// Every element times the public `c`.
+    pub(crate) fn scale(&self, c: F) -> Self {
+        self.map(|a| a * c)
+    }
+
+    /// Element `k` plus the public `c[k]`, in the first share.
+    pub(crate) fn add_public(&self, c: &[F]) -> Self {
+        debug_assert_eq!(self.len(), c.len());
+        let a = &self.s;
+        Self::from_fn(
+            self.len(),
+            |s, k| if s == 0 { a[0][k] + c[k] } else { a[s][k] },
+        )
+    }
+
+    /// The elements at `idx`, in that order.
+    pub(crate) fn gather(&self, idx: &[usize]) -> Self {
+        let a = &self.s;
+        Self::from_fn(idx.len(), |s, k| a[s][idx[k]])
+    }
+
+    /// The elements of `parts` one after the other.
+    pub(crate) fn concat(parts: &[&Self]) -> Self {
+        let len = parts.iter().map(|p| p.len()).sum();
+        let mut v = Self::zero(len);
+        let vs = &mut v.s;
+        per_share::<N>(|s| {
+            let mut at = 0;
+            for p in parts {
+                vs[s][at..at + p.len()].copy_from_slice(&p.s[s]);
+                at += p.len();
+            }
+        });
+        v
+    }
+
+    /// New shares of the same elements: for each pair of shares a vector of random elements added
+    /// to both, each addition in a call of its own.
+    pub(crate) fn refresh(&self, rng: &mut impl FnMut() -> u64) -> Self {
+        let mut z = self.map(|a| a);
+        let len = self.len();
+        let zs = &mut z.s;
+        for i in 0..N {
+            for j in i + 1..N {
+                let mut r: Vec<F> = (0..len).map(|_| F::random(rng).opaque()).collect();
+                isolated(|| {
+                    zs[i]
+                        .iter_mut()
+                        .zip(&r)
+                        .for_each(|(z, r)| *z = (*z + *r).opaque())
+                });
+                isolated(|| {
+                    zs[j]
+                        .iter_mut()
+                        .zip(&r)
+                        .for_each(|(z, r)| *z = (*z + *r).opaque())
+                });
+                zeroize::Zeroize::zeroize(&mut r);
+            }
+        }
+        z
+    }
+
+    /// The elementwise product (Ishai, Sahai and Wagner): for each pair of shares `(i, j)` a
+    /// vector of random elements `r`, added to share `i` of the product and to `a_i b_j`, then
+    /// `a_j b_i`, the sum added to share `j`, each step in a call of its own over all the
+    /// elements. `other` must not be computed from `self` without a [`Vector::refresh`] between
+    /// ([`Vector::mul_refreshed`]).
+    pub(crate) fn mul(&self, other: &Self, rng: &mut impl FnMut() -> u64) -> Self {
+        debug_assert_eq!(self.len(), other.len());
+        let len = self.len();
+        let (a, b) = (&self.s, &other.s);
+        let mut z = Self::from_fn(len, |s, k| a[s][k] * b[s][k]);
+        let zs = &mut z.s;
+        for i in 0..N {
+            for j in i + 1..N {
+                let mut r: Vec<F> = (0..len).map(|_| F::random(rng).opaque()).collect();
+                let mut t = vec![F::ZERO; len];
+                isolated(|| {
+                    zs[i]
+                        .iter_mut()
+                        .zip(&r)
+                        .for_each(|(z, r)| *z = (*z + *r).opaque())
+                });
+                isolated(|| {
+                    for (k, t) in t.iter_mut().enumerate() {
+                        *t = (r[k] + (a[i][k] * b[j][k]).opaque()).opaque();
+                    }
+                });
+                isolated(|| {
+                    for (k, t) in t.iter_mut().enumerate() {
+                        *t = (*t + (a[j][k] * b[i][k]).opaque()).opaque();
+                    }
+                });
+                isolated(|| {
+                    zs[j]
+                        .iter_mut()
+                        .zip(&t)
+                        .for_each(|(z, t)| *z = (*z + *t).opaque())
+                });
+                zeroize::Zeroize::zeroize(&mut r);
+                zeroize::Zeroize::zeroize(&mut t);
+            }
+        }
+        z
+    }
+
+    /// The elementwise product with `other` refreshed first: for factors that may be computed
+    /// from one another, as the conjugates of one byte are.
+    pub(crate) fn mul_refreshed(&self, other: &Self, rng: &mut impl FnMut() -> u64) -> Self {
+        let fresh = other.refresh(rng);
+        self.mul(&fresh, rng)
+    }
+}
+
+impl<F: MaskField, const N: usize> Drop for Vector<F, N> {
+    fn drop(&mut self) {
+        if cfg!(feature = "zeroize") {
+            let vs = &mut self.s;
+            per_share::<N>(|s| zeroize::Zeroize::zeroize(&mut vs[s]));
         }
     }
 }

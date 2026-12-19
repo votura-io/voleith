@@ -29,18 +29,18 @@ const MAX_LB: usize = 32;
 const MAX_PK: usize = 2 * MAX_LB;
 
 /// The bytes of the parts of a signature, in order.
-struct Layout {
-    c: usize,
-    c_mult: usize,
-    u_tilde: usize,
-    d: usize,
-    a_tilde: usize,
-    coms: usize,
-    nodes: usize,
+pub(super) struct Layout {
+    pub(super) c: usize,
+    pub(super) c_mult: usize,
+    pub(super) u_tilde: usize,
+    pub(super) d: usize,
+    pub(super) a_tilde: usize,
+    pub(super) coms: usize,
+    pub(super) nodes: usize,
 }
 
 impl Layout {
-    fn of<L: Level>(set: &ParameterSet<L>) -> Self {
+    pub(super) fn of<L: Level>(set: &ParameterSet<L>) -> Self {
         let p = set.profile();
         let lb = L::LAMBDA / 8;
         let ell_bytes = set.ell() / 8;
@@ -100,7 +100,7 @@ impl<'a> Parts<'a> {
 }
 
 /// $`\mu = H_2^0(\mathit{pk} \Vert \mathit{msg}; 2\lambda)`$.
-fn hash_mu<L: Level>(pk: &[u8], msg: &[u8]) -> L::Com {
+pub(super) fn hash_mu<L: Level>(pk: &[u8], msg: &[u8]) -> L::Com {
     let mut h = XofHasher::<L::Xof>::new(Oracle::H2_0);
     h.update(pk);
     h.update(msg);
@@ -110,7 +110,7 @@ fn hash_mu<L: Level>(pk: &[u8], msg: &[u8]) -> L::Com {
 }
 
 /// $`iv = H_4(iv_{pre} \Vert \mu)`$.
-fn hash_iv<L: Level>(iv_pre: &[u8], mu: &L::Com) -> [u8; 16] {
+pub(super) fn hash_iv<L: Level>(iv_pre: &[u8], mu: &L::Com) -> [u8; 16] {
     let mut h = XofHasher::<L::Xof>::new(Oracle::H4);
     h.update(iv_pre);
     h.update(mu.as_bytes());
@@ -119,7 +119,7 @@ fn hash_iv<L: Level>(iv_pre: &[u8], mu: &L::Com) -> [u8; 16] {
 
 /// $`\mathit{chall}_1 = H_2^1(\mu \Vert \mathit{com} \Vert c \Vert c_{mult} \Vert iv_{pre};
 /// 8\lambda + 64)`$ into `out`.
-fn hash_chall1<L: Level>(
+pub(super) fn hash_chall1<L: Level>(
     mu: &L::Com,
     com: &L::Com,
     c: &[u8],
@@ -138,7 +138,7 @@ fn hash_chall1<L: Level>(
 
 /// $`\mathit{chall}_2 = H_2^2(\mathit{chall}_1 \Vert \tilde u \Vert \tilde V \Vert d;
 /// 3\lambda + 64)`$.
-fn hash_chall2<L: Level>(
+pub(super) fn hash_chall2<L: Level>(
     chall1: &[u8],
     u_tilde: &[u8],
     v_tilde: &[u8],
@@ -155,7 +155,7 @@ fn hash_chall2<L: Level>(
 }
 
 /// The four field elements of `v` as bytes into `out`.
-fn write_elements<F: Field>(v: &[F], out: &mut [u8]) {
+pub(super) fn write_elements<F: Field>(v: &[F], out: &mut [u8]) {
     for (x, o) in v.iter().zip(out.chunks_exact_mut(F::BYTES)) {
         x.write_le(o);
     }

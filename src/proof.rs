@@ -164,6 +164,10 @@ pub enum Error {
     /// A FAEST secret key whose AES key has bits 0 and 1 both set, outside FAEST's key space
     /// ([`crate::faest::SecretKey::from_bytes`]).
     InvalidKey,
+    /// A signature failed its own verification before it was released, from a fault, injected or
+    /// not: the masked signing (feature `masked`) checks each signature before it gives it.
+    #[cfg(feature = "masked")]
+    FaultDetected,
 }
 
 impl core::fmt::Display for Error {
@@ -742,7 +746,7 @@ impl<Lv: Level, S: Statement> WithProducts<Lv::Field> for VerifierPasses<'_, Lv,
 /// The coefficients $`A_0, \dots, A_{n-1}`$ of the polynomial of degree at most $`n - 1`$ through
 /// the $`n`$ points $`(x_j, z_j) = (j + 1, z_j)`$, $`j = 0, \dots, n - 1`$, the prover's points
 /// (Lagrange interpolation).
-fn interpolate<F: Field>(z: &[F]) -> Vec<F> {
+pub(crate) fn interpolate<F: Field>(z: &[F]) -> Vec<F> {
     let n = z.len();
     // the points x_m = m + 1
     let x = |m: usize| F::from_u64(m as u64 + 1);

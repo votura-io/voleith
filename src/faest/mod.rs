@@ -40,11 +40,16 @@
 pub mod crt;
 pub mod em;
 mod hashes;
+#[cfg(feature = "masked")]
+mod masked;
 mod owf;
 mod sign;
 mod tables;
 mod vole;
 
+#[cfg(feature = "masked")]
+#[doc(hidden)]
+pub use masked::{MaskedSecretKey, sign_masked};
 pub use sign::{sign, sign_with_randomness, verify};
 
 use core::marker::PhantomData;

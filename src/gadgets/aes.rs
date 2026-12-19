@@ -38,17 +38,17 @@ use crate::{
 pub const BLOCK_BYTES: usize = 16;
 
 /// The bits of a block.
-const BLOCK_BITS: usize = 8 * BLOCK_BYTES;
+pub(crate) const BLOCK_BITS: usize = 8 * BLOCK_BYTES;
 
 /// The words of a block, $`N_{st}`$.
 const NST: usize = 4;
 
 /// The round constants $`\mathrm{Rcon}[i] = 2^i`$ in $`\mathrm{GF}(2^8)`$.
-const RCON: [u8; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
+pub(crate) const RCON: [u8; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
 
 /// The coefficients $`\chi_0, \dots, \chi_8`$ of the affine map of the S-box over the conjugates
 /// of the inverse: $`S(x) = \chi_8 + \sum_{i<8} \chi_i (x^{254})^{2^i}`$ (specification, A.2).
-const CHI: [u8; 9] = [0x05, 0x09, 0xf9, 0x25, 0xf4, 0x01, 0xb5, 0x8f, 0x63];
+pub(crate) const CHI: [u8; 9] = [0x05, 0x09, 0xf9, 0x25, 0xf4, 0x01, 0xb5, 0x8f, 0x63];
 
 /// The witness layout of AES with a key of `nk` 32-bit words over `blocks` blocks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -132,12 +132,12 @@ impl Layout {
 
     /// The period of the round constants among the S-boxes of the key schedule: one per subword,
     /// every other subword with AES-256.
-    const fn rcon_every(&self) -> usize {
+    pub(crate) const fn rcon_every(&self) -> usize {
         if self.nk == 8 { 8 } else { 4 }
     }
 
     /// The bits of the expanded key between the words that consecutive subwords read.
-    const fn subword_step(&self) -> usize {
+    pub(crate) const fn subword_step(&self) -> usize {
         if self.nk == 6 { 192 } else { 128 }
     }
 }
@@ -280,7 +280,7 @@ fn encrypt<const NK: usize>(
 
 /// The input of block `b`: `input`, or `input` with bit 0 flipped for the second block.
 #[inline(always)]
-fn block_input(input: &[u8; 16], b: usize) -> [u8; 16] {
+pub(crate) fn block_input(input: &[u8; 16], b: usize) -> [u8; 16] {
     let mut x = *input;
     x[0] ^= u8::from(b == 1);
     x
@@ -457,7 +457,7 @@ impl<L: Lanes> Kernel<L> for Owf<'_> {
 
 /// Bit `i` of a byte string.
 #[inline(always)]
-pub(super) fn byte_bit(bytes: &[u8], i: usize) -> u8 {
+pub(crate) fn byte_bit(bytes: &[u8], i: usize) -> u8 {
     (bytes[i / 8] >> (i % 8)) & 1
 }
 
