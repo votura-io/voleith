@@ -42,9 +42,10 @@ rand_core = { version = "0.10", default-features = false }
 zeroize = { version = "1", default-features = false, features = ["alloc", "derive"] }
 # The UOV public map, for its gadget, and the arithmetic of GF(256). Its feature `std`, which
 # voleith's turns on, detects AVX-512 with GFNI, AVX2, SSSE3, AES-NI and VAES on x86-64 and the AES
-# instructions on AArch64 at run time, as voleith does. 0.2.5 at least, the first to require
-# side-channel-toolkit 0.2, so that the graph holds one version of it.
-uov = { package = "quadric-uov", version = "0.2.5", default-features = false }
+# instructions on AArch64 at run time, as voleith does. Its `PublicKey` is in voleith's API
+# (`gadgets::uov::combine`), so a new major version of it is a breaking version of voleith. 0.3
+# requires side-channel-toolkit 0.2.5, as voleith does, so that the graph holds one version of it.
+uov = { package = "quadric-uov", version = "0.3", default-features = false }
 # Arm's DIT around a proof (with the feature `constant-time`), the hooks of the constant-time check
 # under Valgrind (`ctgrind`), the wiping of secrets (`wipe`), and the selections without a branch
 # on a secret (`ct`). Its `wipe::wipe_stack_after` is inlined into `prove`, so that the area wiped

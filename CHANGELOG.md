@@ -5,6 +5,25 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- quadric-uov 0.3, where voleith required 0.2.5, and 0.3.0 in the lockfiles of the crate and of
+  `fuzz/`. `gadgets::uov::combine` takes its `PublicKey`, so the keys of a caller come from
+  quadric-uov 0.3 as well: code that passes it a key of 0.2 does not compile. 0.3.0 breaks the type
+  that its secret keys' `to_bytes` returns, now its own `SecretBytes`, which voleith does not call,
+  and requires side-channel-toolkit 0.2.5, as voleith does. What the gadget reads of a key, its
+  parameters and the rows of its public map, did not change. Against 0.2.6, rounds alternated: on an
+  Apple M4 (rustc 1.100.1) the proofs and verifications of the UOV statements of the levels harness
+  take 0.993 to 1.022 times the time by the median of 12 rounds, 0.999 to 1.006 with every function
+  aligned to 64 bytes (the placement of the code), and those of the SHAKE256 preimages, which run
+  none of its code, 0.990 to 1.002. On an AMD EPYC (rustc 1.100.0, cores 64-127, a load of 64 to
+  126) the UOV statements take 0.991 to 1.014 times the time by the median of the ratios of 10
+  rounds, each of which ran both builds on one core, and the SHAKE256 preimages 0.994 to 1.017.
+  There the whole suite in release with every known answer under CI's six sets of features (the
+  peak heap at its pins), clippy under CI's five sets, the docs, a check of the fuzz targets and
+  `ct-asmcheck` 0.2.5 on CI's two x86-64 builds (45 and 29 clean, 2 leaky, as expected) passed, and
+  the stack depth's three runs report the same bytes as with 0.2.6.
+
 ### Changed
 
 - CI runs the tests with Rust 1.95 under the five sets of features on arm64 Linux rather than on
