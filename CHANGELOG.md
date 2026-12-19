@@ -21,8 +21,11 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
   probing model runs the product on all its randomness in GF(16) with two shares and in GF(4) with
   three, and the S-box and Keccak's χ on a masking that records every value, a fixed secret against
   random ones (sampled, 524,288 runs a class, z below 6): it finds no value with two shares and no
-  pair of values with three whose distribution depends on the secret, and it finds each flaw
-  planted for it. CI runs the tests in a job of its own and builds the feature for the Cortex-M4.
+  pair of values with three whose distribution depends on the secret, and it finds each flaw planted
+  for it. The same check runs a product of an element by its square, as QuickSilver's products of
+  conjugates are: without a refresh of one factor it leaks at the first order, with one it holds at
+  the first order with two shares and at the second with three. CI runs the tests in a job of its
+  own and builds the feature for the Cortex-M4.
 - The masked signing of FAEST and FAEST-EM at their twelve parameter sets, with the feature `masked`
   and hidden from the documentation like the primitives: `faest::MaskedSecretKey` and
   `faest::sign_masked`, `faest::em::MaskedSecretKey` and `faest::em::sign_masked`, a key in `N`
@@ -33,50 +36,51 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
   H5 of the gate labels runs on the masked SHAKE, the witness on the masked AES or Rijndael, and
   QuickSilver's products by the product of Ishai, Sahai and Wagner over vectors of all the bytes of
   a round, one factor refreshed first, since the factors of the S-box polynomials are conjugates of
-  one byte. The bit constraints need no product: $`m (m + x) = m^2 + x m`$ is linear in characteristic
-  2. What the signature makes public is unmasked as it is made: `iv_pre`, the corrections, the hashes
-  of the VOLE check, the masked witness, the coefficients and the opened nodes. Each signature
-  refreshes the key's shares first, draws $`\rho`$ from the caller's generator as `faest::sign` does,
-  and is verified before it is returned, a new error `Error::FaultDetected` with the feature. For the
-  same generator the signature is byte for byte that of the plain signing (tests with two shares at
-  the twelve sets, and with three at FAEST-128f, FAEST-192f, FAEST-EM-128f and FAEST-EM-192f).
+  one byte. The bit constraints need no product: $`m (m + x) = m^2 + x m`$ is linear in
+  characteristic 2. What the signature makes public is unmasked as it is made: `iv_pre`, the
+  corrections, the hashes of the VOLE check, the masked witness, the coefficients and the opened
+  nodes. Each signature refreshes the key's shares first, draws $`\rho`$ from the caller's generator
+  as `faest::sign` does, and is verified before it is returned, a new error `Error::FaultDetected`
+  with the feature. For the same generator the signature is byte for byte that of the plain signing
+  (tests with two shares at the twelve sets, and with three at FAEST-128f, FAEST-192f, FAEST-EM-128f
+  and FAEST-EM-192f).
 - The masked signing streams its vector commitment: the tree is walked from the root so that the
-  leaves come in the order of their positions, each leaf committed and expanded as it comes, and
-  the opening expands the hidden paths again from the root, so that no tree and no leaf seeds are
-  kept. With `low-memory` as well, a signature's peak heap on x86-64 is 96,294 bytes for
-  FAEST-128f with two shares and 141,718 with three (83,646 for the plain signing), 71,166 and
-  104,558 for FAEST-EM-128f (52,548 plain), the FAEST-128s figures within 1 kB of FAEST-128f's.
-  Fault checks: every counter block of the PRG is checked before it is encrypted, the blocks of
-  every node's expansion are checked pairwise distinct on their shares (a skipped counter step
-  makes a node's two children equal, which gives the key with a valid signature, Jendral and
-  Dubrova, TCHES 2026(1)), the grinding runs twice and must stop at the same counter, and the
-  signature is verified before it is returned. Shuffling: the leaves and the gates run in windows
-  of 16 in an order drawn masked by side-channel-toolkit's `shuffle::Permutation`, each leaf's
-  expansion added to every row of its instance through a mask of its index's bit.
+  leaves come in the order of their positions, each leaf committed and expanded as it comes, and the
+  opening expands the hidden paths again from the root, so that no tree and no leaf seeds are kept.
+  With `low-memory` as well, a signature's peak heap on x86-64 is 96,294 bytes for FAEST-128f with
+  two shares and 141,718 with three (83,646 for the plain signing), 71,166 and 104,558 for
+  FAEST-EM-128f (52,548 plain), the FAEST-128s figures within 1 kB of FAEST-128f's. Fault checks:
+  every counter block of the PRG is checked before it is encrypted, the blocks of every node's
+  expansion are checked pairwise distinct on their shares (a skipped counter step makes a node's two
+  children equal, which gives the key with a valid signature, Jendral and Dubrova, TCHES 2026(1)),
+  the grinding runs twice and must stop at the same counter, and the signature is verified before it
+  is returned. Shuffling: the leaves and the gates run in windows of 16 in an order drawn masked by
+  side-channel-toolkit's `shuffle::Permutation`, each leaf's expansion added to every row of its
+  instance through a mask of its index's bit.
 - The simulation of the compiled masked code on a Cortex-M4 (`embedded/leakage`, with
   side-channel-toolkit 0.2.5's `leakage`): probes of the product in GF(2^128), the S-box, a row of
   χ, Keccak-f[1600], and the one-way functions of FAEST-128 and FAEST-EM-128 with their witnesses,
-  TVLA of a fixed secret against random ones with fresh shares and random words in every run, in
-  the value, transition and bus models, with two shares at the first order and with three at the
-  first order and for each pair of shares. A first version, which computed one share after the
-  other of each word, leaked in the transition and bus models (|t| 35 to 277 at 5,000 runs a
-  class): the compiler put two shares of a value through one register in a row, and copies of the
-  words moved two shares over the memory bus in a row. Once each share had a call of its own, the
-  next call stored its values over those of the share before, in the same slots of the stack. With
-  the calls, the separations and the shares on the heap, no instruction of any probe reaches |t| 6
-  in any model and test at 5,000 runs a class (the largest 5.16, Keccak-f[1600] with three shares),
-  where the plain calibration reaches 479. These are the simulation's models, not a measurement of
-  a board. The cost against the first version, in the simulation's instructions with two and three
-  shares: the product 1.20 and 1.15 times, the S-box 1.70 and 1.42, Keccak-f[1600] 1.03 and 1.05,
-  AES-128 with its witness 1.29 and 1.18, EM-128 1.15 and 1.13. CI runs the simulation, 1,000 runs a
-  class, |t| 7 the limit. Probes of the masked signing's pieces followed, with two and three shares:
-  the AES in counter mode, the check of a node's children, a leaf's commitment (in shares, before
-  the signing unmasks it: a public value that depends on the key differs between a fixed key and
-  random ones, which TVLA finds), a leaf's expansion into the small VOLE, the product of vectors
-  that QuickSilver runs, H5 of a gate label and the refresh of a key's shares, 240 tests in all,
-  none above the limit (the largest masked |t| 5.45, the plain calibration above 40). The probes
-  hand their shares to the library, which splits and joins them one share per call: a probe that
-  copied the shares itself in one loop leaked in its own glue.
+  TVLA of a fixed secret against random ones with fresh shares and random words in every run, in the
+  value, transition and bus models, with two shares at the first order and with three at the first
+  order and for each pair of shares. A first version, which computed one share after the other of
+  each word, leaked in the transition and bus models (|t| 35 to 277 at 5,000 runs a class): the
+  compiler put two shares of a value through one register in a row, and copies of the words moved
+  two shares over the memory bus in a row. Once each share had a call of its own, the next call
+  stored its values over those of the share before, in the same slots of the stack. With the calls,
+  the separations and the shares on the heap, no instruction of any probe reaches |t| 6 in any model
+  and test at 5,000 runs a class (the largest 5.16, Keccak-f[1600] with three shares), where the
+  plain calibration reaches 479. These are the simulation's models, not a measurement of a board.
+  The cost against the first version, in the simulation's instructions with two and three shares:
+  the product 1.20 and 1.15 times, the S-box 1.70 and 1.42, Keccak-f[1600] 1.03 and 1.05, AES-128
+  with its witness 1.29 and 1.18, EM-128 1.15 and 1.13. CI runs the simulation, 1,000 runs a class,
+  |t| 7 the limit. Probes of the masked signing's pieces followed, with two and three shares: the
+  AES in counter mode, the check of a node's children, a leaf's commitment (in shares, before the
+  signing unmasks it: a public value that depends on the key differs between a fixed key and random
+  ones, which TVLA finds), a leaf's expansion into the small VOLE, the product of vectors that
+  QuickSilver runs, H5 of a gate label and the refresh of a key's shares, 240 tests in all, none
+  above the limit (the largest masked |t| 5.45, the plain calibration above 40). The probes hand
+  their shares to the library, which splits and joins them one share per call: a probe that copied
+  the shares itself in one loop leaked in its own glue.
 - docs/masking.md: what the masked signing masks, what it unmasks and why, the fault checks, the
   shuffling, its memory, the simulation and its findings, its time against the plain signing on an
   Apple M4 and an AMD EPYC, and what the measurements on a board will decide.

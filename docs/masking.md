@@ -70,7 +70,10 @@ order in the probing model (the test `a_square_by_the_product_needs_a_refresh` f
 $`x \cdot x`$), and by its square in the same way: a cross product $`a_0 a_1^2`$ with
 $`a_1 = a_0 + x`$ is $`a_0^3 + x^2 a_0`$, whose distribution depends on $`x`$ (counted in
 $`\mathrm{GF}(2^4)`$ and $`\mathrm{GF}(2^8)`$: three to one on the nonzero values for $`x = 0`$,
-one to one for every other $`x`$). So every product refreshes one factor first. The constraints
+one to one for every other $`x`$). So every product refreshes one factor first. The test
+`a_product_by_the_square_needs_a_refresh` runs $`x \cdot x^2`$ on all its randomness: without the
+refresh a value depends on $`x`$ with two shares in $`\mathrm{GF}(2^4)`$, with it no value does, and
+no pair of values with three shares in $`\mathrm{GF}(2^2)`$. The constraints
 that the witness is made of bits need no product at all: in characteristic 2,
 $`m (m + x) = m^2 + x m`$ is linear in $`m`$.
 

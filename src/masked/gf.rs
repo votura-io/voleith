@@ -759,6 +759,35 @@ mod tests {
         );
     }
 
+    /// QuickSilver's products of conjugates, such as $`x \cdot x^2`$: the shares of $`x^2`$ are
+    /// those of $`x`$ squared, linear in them, and the product leaks as $`x \cdot x`$ does, a cross
+    /// product $`a_0 a_1^2`$ being $`a_0^3 + x^2 a_0`$. With one factor refreshed, it holds.
+    #[test]
+    fn a_product_by_the_square_needs_a_refresh() {
+        let cube4 = |x: &[u8]| small_mul::<4>(x[0], small_mul::<4>(x[0], x[0]));
+        let cube2 = |x: &[u8]| small_mul::<2>(x[0], small_mul::<2>(x[0], x[0]));
+        let bare = |m: &[[Rec<4>; 2]], mut rng: &mut dyn FnMut() -> u64| {
+            let sq = m[0].map(|s| s.mul(s));
+            mul(&m[0], &sq, &mut rng)
+        };
+        let r = runs::<4, 2>(1, pairs(2), &bare, cube4);
+        assert_eq!(probing_order::<4>(&r, 1), None);
+        let refreshed = |m: &[[Rec<4>; 2]], mut rng: &mut dyn FnMut() -> u64| {
+            let sq = m[0].map(|s| s.mul(s));
+            let fresh = refresh(&sq, &mut rng);
+            mul(&m[0], &fresh, &mut rng)
+        };
+        let r = runs::<4, 2>(1, 2 * pairs(2), &refreshed, cube4);
+        assert_eq!(probing_order::<4>(&r, 1), Some(1));
+        let refreshed = |m: &[[Rec<2>; 3]], mut rng: &mut dyn FnMut() -> u64| {
+            let sq = m[0].map(|s| s.mul(s));
+            let fresh = refresh(&sq, &mut rng);
+            mul(&m[0], &fresh, &mut rng)
+        };
+        let r = runs::<2, 3>(1, 2 * pairs(3), &refreshed, cube2);
+        assert_eq!(probing_order::<2>(&r, 2), Some(2));
+    }
+
     #[test]
     fn a_square_by_the_product_needs_a_refresh() {
         let sq4 = |x: &[u8]| small_mul::<4>(x[0], x[0]);
