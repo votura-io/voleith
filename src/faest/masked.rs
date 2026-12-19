@@ -1,13 +1,15 @@
-//! FAEST and FAEST-EM signing on a secret key in `N` Boolean shares (feature `masked`), in the
-//! making: `VOLECommit` of FAEST v3 (Fig. 6.2) on a root seed in shares.
+//! FAEST and FAEST-EM signing on a secret key in `N` Boolean shares (feature `masked`):
+//! `VOLECommit` of FAEST v3 (Fig. 6.2) on a root seed in shares here, the signing in `sign`, the
+//! API in `api`.
 //!
-//! The vector commitment and `ConvertToVOLE` run on seeds in shares (`crate::masked::vole`), and
-//! give the rows of $`V`$ and the $`u_i`$ in shares, each share laid out as the plain code lays
-//! out the whole. What comes after them and is linear in them runs the plain code of
-//! `super::vole` on each share: $`u`$, the residues and the CRT lift of the masks, their quotient
-//! by `M_tree`, the gate labels, the masks' tags and the lifted tags. The rest is not linear: the
-//! PRG of the masks' upper bits (the masked AES in counter mode) and `H5` of the gate labels (the
-//! masked SHAKE). The corrections $`c_i`$ and `c_mult`, public, are unmasked as their shares come.
+//! The vector commitment and `ConvertToVOLE` run on seeds in shares, streamed
+//! (`crate::masked::vole`), and give the rows of $`V`$ and the $`u_i`$ in shares, each share laid
+//! out as the plain code lays out the whole. What comes after them and is linear in them runs the
+//! plain code of `super::vole` on each share: $`u`$, the residues and the CRT lift of the masks,
+//! their quotient by `M_tree`, the gate labels, the masks' tags and the lifted tags. The rest is
+//! not linear: the PRG of the masks' upper bits (the masked AES in counter mode) and `H5` of the
+//! gate labels (the masked SHAKE), the gates in windows of 16 in a random order with shuffling.
+//! The corrections $`c_i`$ and `c_mult`, public, are unmasked as their shares come.
 
 mod api;
 mod quicksilver;
@@ -25,6 +27,7 @@ use crate::{
     keep::Buf,
     level::Level,
     masked::{
+        Fault,
         aes::Ctr,
         keccak::Shake,
         per_share,
@@ -32,17 +35,16 @@ use crate::{
     },
     oracle::Oracle,
     prg::{self, Iv},
-    vole::LevelRows,
 };
 use alloc::{vec, vec::Vec};
-use side_channel_toolkit::wipe::SecretVec;
+use side_channel_toolkit::{shuffle::Permutation, wipe::SecretVec};
 
-/// The prover's commitment on a root in shares: the vector commitment (its `com`, its nodes and
-/// seeds in shares for the opening), the corrections, public, and in shares the witness's VOLE
-/// and the masks.
-pub(crate) struct Commitment<L: Level, K: MaskedLeaves<L>, const N: usize> {
-    /// The vector commitment.
-    pub(crate) vc: mvole::Commitment<L, K, N>,
+/// The prover's commitment on a root in shares: the vector commitment's `com` and the
+/// corrections, public, and in shares the witness's VOLE and the masks. The opening expands the
+/// tree again from the root (`crate::masked::vole::open`).
+pub(crate) struct Commitment<L: Level, const N: usize> {
+    /// The vector commitment `h`, public.
+    pub(crate) com: L::Com,
     /// The corrections $`c_1, \dots, c_{\tau-1}`$, $`\ell`$ bits each, public.
     pub(crate) c: Vec<u8>,
     /// The gate corrections, public.
@@ -93,17 +95,17 @@ pub(crate) fn commit<L: Level, K: MaskedLeaves<L>, const N: usize>(
     set: &ParameterSet<L>,
     r: &[&[u8]; N],
     iv: &Iv,
+    shuffle: bool,
     rng: &mut impl FnMut() -> u64,
-) -> Commitment<L, K, N> {
+) -> Result<Commitment<L, N>, Fault> {
     let profile = set.profile();
     let tables = set.set().tables;
     let (ell, tau) = (set.ell(), profile.tau());
     let (lb, lambda_bytes) = (ell / 8, L::LAMBDA / 8);
     let lhat_bytes = set.lhat().div_ceil(8);
     let w_grind = profile.w_grind();
-    let vc = mvole::commit::<L, K, N>(&profile, r, iv, rng);
-    let (rows, mut us): ([LevelRows<L>; N], [Buf<u8>; N]) =
-        mvole::expand::<L, N>(&profile, &vc.seeds, iv, lhat_bytes, rng);
+    let mvole::Vole { com, rows, mut us } =
+        mvole::commit::<L, K, N>(&profile, r, iv, lhat_bytes, shuffle, rng)?;
     // u, and the corrections, public, unmasked as their shares come
     let mut u: [SecretVec<u8>; N] = core::array::from_fn(|_| SecretVec::from_vec(vec![0u8; lb]));
     let mut c = vec![0u8; (tau - 1) * lb];
@@ -121,7 +123,7 @@ pub(crate) fn commit<L: Level, K: MaskedLeaves<L>, const N: usize>(
         &prg::first_block(iv, fvole::MASK_TWEAK),
         (N_MASK * w_grind).div_ceil(8),
         rng,
-    );
+    )?;
     let mut u_bar_bits = [[[0u64; crt::LAMBDA_WORDS]; N_MASK]; N];
     per_share::<N>(|s| {
         for (m, ub) in u_bar_bits[s].iter_mut().enumerate() {
@@ -159,7 +161,17 @@ pub(crate) fn commit<L: Level, K: MaskedLeaves<L>, const N: usize>(
     };
     let mut labels = [[[0u8; 32]; N]; 2];
     let mut hashes = [[0u64; N]; 2];
-    for e in 0..tables.n_mult {
+    let mut order = Permutation::<{ mvole::WINDOW }>::identity();
+    let gates = (0..tables.n_mult.div_ceil(mvole::WINDOW))
+        .flat_map(|w| (0..mvole::WINDOW).map(move |k| (w, k)));
+    for (w, k) in gates {
+        if k == 0 && shuffle {
+            Permutation::random_into(rng, &mut order);
+        }
+        let e = w * mvole::WINDOW + order.get(k);
+        if e >= tables.n_mult {
+            continue;
+        }
         let [l0, l1] = &mut labels;
         per_share::<N>(|s| {
             #[cfg(not(feature = "low-memory"))]
@@ -215,17 +227,24 @@ pub(crate) fn commit<L: Level, K: MaskedLeaves<L>, const N: usize>(
         zeroize::Zeroize::zeroize(&mut u_bar_bits[s]);
         zeroize::Zeroize::zeroize(&mut gate_v[s]);
     });
+    // the lifted tags, each share's rows let go once its tags are made, which keeps one share's
+    // rows fewer at the peak
+    let mut rows = rows.map(Some);
     let mut tags: [Option<Buf<L::Field>>; N] = core::array::from_fn(|_| None);
-    per_share::<N>(|s| tags[s] = Some(fvole::lifted_tags(set, &rows[s], true)));
-    Commitment {
-        vc,
+    per_share::<N>(|s| {
+        tags[s] = rows[s]
+            .take()
+            .map(|rows| fvole::lifted_tags(set, &rows, true));
+    });
+    Ok(Commitment {
+        com,
         c,
         c_mult,
         u,
         tags: tags.map(|t| t.expect("the tags of a share")),
         u_bar,
         v_bar,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -271,8 +290,8 @@ mod tests {
             shares[0][k] = r.as_bytes()[k] ^ shares[1..].iter().fold(0, |acc, s| acc ^ s[k]);
         }
         let refs: [&[u8]; N] = core::array::from_fn(|s| &shares[s][..lb]);
-        let masked = commit::<L, K, N>(set, &refs, &iv, &mut rng);
-        assert!(masked.vc.com == plain.com, "com");
+        let masked = commit::<L, K, N>(set, &refs, &iv, true, &mut rng).expect("no fault");
+        assert!(masked.com == plain.com, "com");
         assert_eq!(masked.c[..], plain.c[..], "c");
         assert_eq!(masked.c_mult, plain.c_mult, "c_mult");
         assert_eq!(unmask_bytes(&masked.u)[..], plain.u[..], "u");

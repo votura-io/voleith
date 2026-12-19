@@ -291,7 +291,7 @@ fn leaf_keys<L: Level>(profile: &Profile<L>, iv: &Iv, source: &Source<'_, L>, ou
 
 /// The instance and the index of each leaf in turn, the leaves in the order of their positions
 /// from $`L - 1`$ on: `Profile::pos_in_tree` backwards, counted rather than divided.
-struct LeafCursor {
+pub(crate) struct LeafCursor {
     i: usize,
     j: usize,
     /// The instances that have the current index: $`\tau`$ while it is below the half, then
@@ -302,7 +302,7 @@ struct LeafCursor {
 }
 
 impl LeafCursor {
-    fn new<L: Level>(profile: &Profile<L>) -> Self {
+    pub(crate) fn new<L: Level>(profile: &Profile<L>) -> Self {
         Self {
             i: 0,
             j: 0,
@@ -314,7 +314,7 @@ impl LeafCursor {
 
     /// The instance and the index of the next leaf.
     #[inline]
-    fn next(&mut self) -> (usize, usize) {
+    pub(crate) fn next(&mut self) -> (usize, usize) {
         let at = (self.i, self.j);
         self.i += 1;
         if self.i == self.width {

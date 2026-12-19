@@ -19,7 +19,7 @@
 
 #[cfg(test)]
 use super::Gates;
-use super::{and_words, per_share};
+use super::{Fault, and_words, per_share};
 use crate::gadgets::{aes as plain, em as plain_em};
 use alloc::{boxed::Box, vec::Vec};
 
@@ -1248,12 +1248,18 @@ impl<const N: usize> Ctr<N> {
     }
 
     /// The first `len` bytes of the stream from the counter block `first`, in shares.
+    ///
+    /// # Errors
+    /// [`Fault`] if a counter block is not what it should be when it is encrypted: `first` with
+    /// its counter, recomputed, and two blocks encrypted together different (a fault check: a
+    /// skipped counter step gives two equal blocks, which makes the two children of a node of the
+    /// tree equal, a fault that the verification of the signature does not see).
     pub fn stream(
         &self,
         first: &[u8; 16],
         len: usize,
         rng: &mut impl FnMut() -> u64,
-    ) -> [Vec<u8>; N] {
+    ) -> Result<[Vec<u8>; N], Fault> {
         let blocks = len.div_ceil(16);
         let mut out: [Vec<u8>; N] = core::array::from_fn(|_| Vec::with_capacity(16 * blocks));
         let base = u32::from_le_bytes([first[0], first[1], first[2], first[3]]);
@@ -1266,6 +1272,16 @@ impl<const N: usize> Ctr<N> {
                 block.copy_from_slice(first);
                 let c = base.wrapping_add((j + k) as u32);
                 block[..4].copy_from_slice(&c.to_le_bytes());
+            }
+            #[cfg(test)]
+            if two == 2 && super::INJECT.with(core::cell::Cell::get) == 1 {
+                counters[16..20].copy_from_slice(&first[..4]);
+            }
+            // checked as they are, not as the compiler knows them to be
+            let counters = core::hint::black_box(counters);
+            if !counters_hold(&counters, first, base, j, two) {
+                per_share::<N>(|s| zeroize::Zeroize::zeroize(&mut out[s]));
+                return Err(Fault);
             }
             let mut x = [[0u32; N]; 8];
             encrypt_state(
@@ -1286,8 +1302,20 @@ impl<const N: usize> Ctr<N> {
             j += two;
         }
         per_share::<N>(|s| out[s].truncate(len));
-        out
+        Ok(out)
     }
+}
+
+/// Whether the `two` counter blocks of `counters` are `first` with the counters `base + j` and
+/// `base + j + 1` in their first word, little endian, and differ from each other.
+fn counters_hold(counters: &[u8; 32], first: &[u8; 16], base: u32, j: usize, two: usize) -> bool {
+    let mut ok = true;
+    for k in 0..two {
+        let block = &counters[16 * k..16 * k + 16];
+        let c = base.wrapping_add((j + k) as u32).to_le_bytes();
+        ok &= block[..4] == c && block[4..] == first[4..];
+    }
+    ok && (two == 1 || counters[..16] != counters[16..])
 }
 
 impl<const N: usize> Drop for Ctr<N> {
@@ -1518,7 +1546,9 @@ mod tests {
                 let shares = share::<N>(&key, &mut rng);
                 let refs: [&[u8]; N] = core::array::from_fn(|s| &shares[s][..]);
                 let c = Ctr::<N>::new(&refs, &mut rng);
-                let out = c.stream(&crate::prg::first_block(&iv, tweak), len, &mut rng);
+                let out = c
+                    .stream(&crate::prg::first_block(&iv, tweak), len, &mut rng)
+                    .expect("no fault");
                 assert_eq!(unmask(&out), expect, "key {key_len} bytes, {len} bytes");
             }
         }
@@ -1528,6 +1558,23 @@ mod tests {
     fn ctr_unmasks_to_the_prg() {
         ctr::<2>();
         ctr::<3>();
+    }
+
+    /// A skipped write of a counter gives two equal blocks: the check of the counters stops the
+    /// stream.
+    #[test]
+    fn a_skipped_counter_is_detected() {
+        let mut rng = test_rng(7);
+        let key: Vec<u8> = (0..16).map(|_| rng() as u8).collect();
+        let shares = share::<2>(&key, &mut rng);
+        let refs: [&[u8]; 2] = core::array::from_fn(|s| &shares[s][..]);
+        let c = Ctr::<2>::new(&refs, &mut rng);
+        let first = crate::prg::first_block(&[3; 16], 5);
+        assert!(c.stream(&first, 32, &mut rng).is_ok());
+        super::super::INJECT.with(|f| f.set(1));
+        let faulted = c.stream(&first, 32, &mut rng);
+        super::super::INJECT.with(|f| f.set(0));
+        assert_eq!(faulted.err(), Some(Fault));
     }
 
     #[test]

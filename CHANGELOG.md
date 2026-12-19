@@ -40,6 +40,19 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
   and is verified before it is returned, a new error `Error::FaultDetected` with the feature. For the
   same generator the signature is byte for byte that of the plain signing (tests with two shares at
   the twelve sets, and with three at FAEST-128f, FAEST-192f, FAEST-EM-128f and FAEST-EM-192f).
+- The masked signing streams its vector commitment: the tree is walked from the root so that the
+  leaves come in the order of their positions, each leaf committed and expanded as it comes, and
+  the opening expands the hidden paths again from the root, so that no tree and no leaf seeds are
+  kept. With `low-memory` as well, a signature's peak heap on x86-64 is 96,294 bytes for
+  FAEST-128f with two shares and 141,718 with three (83,646 for the plain signing), 71,166 and
+  104,558 for FAEST-EM-128f (52,548 plain), the FAEST-128s figures within 1 kB of FAEST-128f's.
+  Fault checks: every counter block of the PRG is checked before it is encrypted, the blocks of
+  every node's expansion are checked pairwise distinct on their shares (a skipped counter step
+  makes a node's two children equal, which gives the key with a valid signature, Jendral and
+  Dubrova, TCHES 2026(1)), the grinding runs twice and must stop at the same counter, and the
+  signature is verified before it is returned. Shuffling: the leaves and the gates run in windows
+  of 16 in an order drawn masked by side-channel-toolkit's `shuffle::Permutation`, each leaf's
+  expansion added to every row of its instance through a mask of its index's bit.
 - The simulation of the compiled masked code on a Cortex-M4 (`embedded/leakage`, with
   side-channel-toolkit 0.2.5's `leakage`): probes of the product in GF(2^128), the S-box, a row of
   χ, Keccak-f[1600], and the one-way functions of FAEST-128 and FAEST-EM-128 with their witnesses,

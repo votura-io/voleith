@@ -148,6 +148,7 @@ where
         &inner.output,
         msg,
         &rho[..lb],
+        true,
         &mut words,
     );
     zeroize::Zeroize::zeroize(&mut rho);
@@ -213,6 +214,7 @@ where
         &inner.output,
         msg,
         &rho[..lb],
+        true,
         &mut words,
     );
     zeroize::Zeroize::zeroize(&mut rho);

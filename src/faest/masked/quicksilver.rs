@@ -310,11 +310,6 @@ enum RoundKey<'a, F: MaskField, const N: usize> {
     Public(&'a [Vec<u8>; 8]),
 }
 
-/// The bytes `first .. first + count` of bit vectors.
-fn bytes_range(first: usize, count: usize) -> Vec<usize> {
-    (first..first + count).collect()
-}
-
 /// Bit `t` of each byte of the witness bits from `start`, `count` bytes: their indices.
 fn bit_indices(start: usize, count: usize, t: usize) -> Vec<usize> {
     (0..count).map(|i| start + 8 * i + t).collect()
@@ -331,30 +326,6 @@ fn aes_constraints<F: MaskField, const N: usize>(
 ) {
     let nk = layout.key_bytes() / 4;
     let words = layout.key_words();
-    // KeyExpFwd, word by word: the key, the words out of SubWord from the witness, the others the
-    // sum of the words Nk and 1 before
-    let mut key_words: Vec<Bytes8<F, N>> = Vec::with_capacity(words);
-    let mut iwd = offset + 32 * nk;
-    for j in 0..words {
-        let word = if j < nk {
-            core::array::from_fn(|t| p.bits(&bit_indices(offset + 32 * j, 4, t)))
-        } else if layout.is_subword(j) {
-            let w: Bytes8<F, N> = core::array::from_fn(|t| p.bits(&bit_indices(iwd, 4, t)));
-            iwd += 32;
-            w
-        } else {
-            core::array::from_fn(|t| p.add(&key_words[j - nk][t], &key_words[j - 1][t]))
-        };
-        key_words.push(word);
-    }
-    let k: Bytes8<F, N> = core::array::from_fn(|t| {
-        let parts: Vec<&Vector<F, N>> = key_words.iter().map(|w| &w[t].v).collect();
-        V {
-            v: Vector::concat(&parts),
-            deg: 1,
-        }
-    });
-    drop(key_words);
     // KeyExpBkwd: the inverses of the S-box inputs, every S-box of the schedule at once
     let ske = layout.key_sboxes();
     let x = offset + 32 * nk;
@@ -374,13 +345,7 @@ fn aes_constraints<F: MaskField, const N: usize>(
             iwd += layout.subword_step();
         }
     }
-    let xt: Bytes8<F, N> = core::array::from_fn(|t| {
-        let v = p.add(&p.bits(&bit_indices(x, ske, t)), &p.gather(&k[t], &kbytes));
-        p.add_bits(&v, &rcon_bits[t])
-    });
-    let wbar = p.inverse_affine(&xt);
-    drop(xt);
-    // KeyExpCstrnts: per S-box, k^2 w = k and k w^2 = w
+    // KeyExpCstrnts takes the S-box inputs: the last word before each SubWord, rotated
     let mut kidx = Vec::with_capacity(ske);
     let mut iwd = 32 * (nk - 1);
     for jj in 0..ske / 4 {
@@ -391,7 +356,42 @@ fn aes_constraints<F: MaskField, const N: usize>(
         }
         iwd += layout.subword_step();
     }
-    let kb = p.gather8(&k, &kidx);
+    // the key bytes at `kbytes` and at `kidx`, both in the order of the words, in one pass of the
+    // schedule, which keeps its last Nk words only
+    let empty = |cap: usize| -> Bytes8<F, N> {
+        core::array::from_fn(|_| V {
+            v: Vector::with_capacity(cap),
+            deg: 1,
+        })
+    };
+    let (mut xk, mut kb) = (empty(ske), empty(ske));
+    let (mut ex, mut ei) = (0, 0);
+    let mut schedule = KeyWords::new(layout, offset);
+    for _ in 0..words {
+        if ex == ske && ei == ske {
+            break;
+        }
+        let (w, word) = schedule.next(p);
+        for (list, at, out) in [(&kbytes, &mut ex, &mut xk), (&kidx, &mut ei, &mut kb)] {
+            while *at < ske && list[*at] / 4 == w {
+                let b = list[*at] % 4;
+                for (o, wt) in out.iter_mut().zip(word) {
+                    o.v.push_from(&wt.v, b);
+                }
+                *at += 1;
+            }
+        }
+    }
+    debug_assert!(ex == ske && ei == ske);
+    drop(schedule);
+    let xt: Bytes8<F, N> = core::array::from_fn(|t| {
+        let v = p.add(&p.bits(&bit_indices(x, ske, t)), &xk[t]);
+        p.add_bits(&v, &rcon_bits[t])
+    });
+    drop(xk);
+    let wbar = p.inverse_affine(&xt);
+    drop(xt);
+    // KeyExpCstrnts: per S-box, k^2 w = k and k w^2 = w
     let k_hat = p.combine(&kb);
     let k_sq = p.combine(&p.square_bits(&kb));
     let w_hat = p.combine(&wbar);
@@ -400,24 +400,29 @@ fn aes_constraints<F: MaskField, const N: usize>(
     let z1 = p.add(&p.mul(&k_hat, &w_sq, rng), &w_hat);
     p.constrain(&[&z0, &z1]);
     drop((kb, k_hat, k_sq, w_hat, w_sq, z0, z1, wbar));
-    // the blocks
+    // the blocks, each with the schedule again, its round keys as they come
     let rounds = layout.rounds();
     for b in 0..layout.blocks() {
         let w = offset + layout.key_witness_bits() + b * layout.block_witness_bits();
         let out = &output[gaes::BLOCK_BYTES * b..gaes::BLOCK_BYTES * (b + 1)];
         let block = gaes::block_input(input, b);
+        let mut schedule = KeyWords::new(layout, offset);
         // the state before round 1: input xor k_0
+        let k0 = schedule.round_key(p, 0);
         let mut bits: Bytes8<F, N> = core::array::from_fn(|t| {
             let ib: Vec<u8> = (0..16).map(|i| gaes::byte_bit(&block, 8 * i + t)).collect();
-            p.add_bits(&p.gather(&k[t], &bytes_range(0, 16)), &ib)
+            p.add_bits(&k0[t], &ib)
         });
+        drop(k0);
         for r in 0..rounds / 2 {
             let last = r == rounds / 2 - 1;
+            let rk_odd = schedule.round_key(p, 2 * r + 1);
+            let rk_even = schedule.round_key(p, 2 * r + 2);
             let forward = p.sbox_forward(&bits, rng);
             let saved: Bytes8<F, N> = if last {
                 core::array::from_fn(|t| {
                     let ob: Vec<u8> = (0..16).map(|i| gaes::byte_bit(out, 8 * i + t)).collect();
-                    p.add_bits(&p.gather(&k[t], &bytes_range(16 * rounds, 16)), &ob)
+                    p.add_bits(&rk_even[t], &ob)
                 })
             } else {
                 core::array::from_fn(|t| p.bits(&bit_indices(w + gaes::BLOCK_BITS * r, 16, t)))
@@ -442,18 +447,81 @@ fn aes_constraints<F: MaskField, const N: usize>(
                 deg: mixed[0].deg,
             };
             let order: Vec<usize> = (0..16).map(|i| 4 * (i % 4) + i / 4).collect();
-            let rk: Bytes8<F, N> =
-                core::array::from_fn(|t| p.gather(&k[t], &bytes_range(16 * (2 * r + 1), 16)));
-            let fwd = p.add(&p.gather(&all, &order), &p.combine(&rk));
+            let fwd = p.add(&p.gather(&all, &order), &p.combine(&rk_odd));
             let back = p.sbox_backward(&shifted, rng);
             let z = p.add(&back, &fwd);
             p.constrain(&[&z]);
             if !last {
-                let rk: Bytes8<F, N> =
-                    core::array::from_fn(|t| p.gather(&k[t], &bytes_range(16 * (2 * r + 2), 16)));
-                bits = p.bitwise_mix_columns(4, &saved, RoundKey::Masked(&rk));
+                bits = p.bitwise_mix_columns(4, &saved, RoundKey::Masked(&rk_even));
             }
         }
+    }
+}
+
+/// The forward key schedule (KeyExpFwd) over the witness, word by word in order, keeping only the
+/// last Nk words: the key's words and the words out of SubWord from the witness, every other word
+/// the sum of the words Nk and 1 before it.
+struct KeyWords<'l, F: MaskField, const N: usize> {
+    layout: &'l gaes::Layout,
+    offset: usize,
+    nk: usize,
+    /// The index of the next word.
+    j: usize,
+    /// The witness position of the next word out of SubWord.
+    iwd: usize,
+    /// Word `i` at `i % nk`, for the last Nk words.
+    window: Vec<Bytes8<F, N>>,
+}
+
+impl<'l, F: MaskField, const N: usize> KeyWords<'l, F, N> {
+    fn new(layout: &'l gaes::Layout, offset: usize) -> Self {
+        let nk = layout.key_bytes() / 4;
+        Self {
+            layout,
+            offset,
+            nk,
+            j: 0,
+            iwd: offset + 32 * nk,
+            window: Vec::with_capacity(nk),
+        }
+    }
+
+    /// The next word: its index, and its bytes' bits.
+    fn next(&mut self, p: &Point<'_, F, N>) -> (usize, &Bytes8<F, N>) {
+        let (j, nk) = (self.j, self.nk);
+        let word: Bytes8<F, N> = if j < nk {
+            core::array::from_fn(|t| p.bits(&bit_indices(self.offset + 32 * j, 4, t)))
+        } else if self.layout.is_subword(j) {
+            let iwd = self.iwd;
+            self.iwd += 32;
+            core::array::from_fn(|t| p.bits(&bit_indices(iwd, 4, t)))
+        } else {
+            let (a, b) = (&self.window[(j - nk) % nk], &self.window[(j - 1) % nk]);
+            core::array::from_fn(|t| p.add(&a[t], &b[t]))
+        };
+        if j < nk {
+            self.window.push(word);
+        } else {
+            self.window[j % nk] = word;
+        }
+        self.j += 1;
+        (j, &self.window[j % nk])
+    }
+
+    /// Round key `r`, the words `4 r` to `4 r + 3`, which must come next: its bytes' bits.
+    fn round_key(&mut self, p: &Point<'_, F, N>, r: usize) -> Bytes8<F, N> {
+        debug_assert_eq!(self.j, 4 * r);
+        let mut rk: Bytes8<F, N> = core::array::from_fn(|_| V {
+            v: Vector::with_capacity(16),
+            deg: 1,
+        });
+        for _ in 0..4 {
+            let (_, word) = self.next(p);
+            for (k, w) in rk.iter_mut().zip(word) {
+                k.v.append(&w.v);
+            }
+        }
+        rk
     }
 }
 
@@ -533,6 +601,10 @@ fn em_constraints<F: MaskField, const N: usize>(
     }
 }
 
+/// The witness bits whose constraints of being bits are built at a time: vectors of `CHUNK`
+/// elements in shares rather than of the whole witness.
+const CHUNK: usize = 128;
+
 /// The coefficients $`A_0, \dots, A_{d-1}`$ of FAEST's or FAEST-EM's statement (`function`, its
 /// public `input` and `output`) for the witness `w` and its `tags` in shares, combined with ZKHash
 /// under `key`, in shares: once unmasked, `proof::combined_coefficients` of the plain witness.
@@ -563,15 +635,19 @@ pub(crate) fn combined_coefficients<F: MaskField, const N: usize>(
             w,
             hashers: core::array::from_fn(|_| key.start()),
         };
-        // w_i (1 + w_i) = 0, that is m (m + x) = m^2 + x m, share by share
-        let all: Vec<usize> = (0..ell).collect();
-        let m = p.bits(&all);
-        let c = V {
-            v: m.v.map(|v| v.square() + v * x),
-            deg: 2,
-        };
-        p.constrain(&[&c]);
-        drop((m, c));
+        // w_i (1 + w_i) = 0, that is m (m + x) = m^2 + x m, share by share, in chunks of
+        // `CHUNK` bits in their order, so that the vectors stay small
+        let mut chunk = Vec::with_capacity(CHUNK);
+        for first in (0..ell).step_by(CHUNK) {
+            chunk.clear();
+            chunk.extend(first..(first + CHUNK).min(ell));
+            let m = p.bits(&chunk);
+            let c = V {
+                v: m.v.map(|v| v.square() + v * x),
+                deg: 2,
+            };
+            p.constrain(&[&c]);
+        }
         // the key space: bits 0 and 1 not both set
         let b0 = p.bits(&[0]);
         let b1 = p.bits(&[1]);

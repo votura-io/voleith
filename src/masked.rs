@@ -111,6 +111,18 @@ pub mod keccak;
 mod probing;
 pub(crate) mod vole;
 
+/// A fault that a check of the masked code found: what it was computing is not released.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fault;
+
+#[cfg(test)]
+std::thread_local! {
+    /// Faults that the tests inject, in the thread that sets them: `1` skips the write of the
+    /// counter of the second block of a pair in `aes::Ctr::stream`, `2` makes the second block of
+    /// a node's expansion in the tree equal to its first after the stream, `0` none.
+    pub(crate) static INJECT: core::cell::Cell<u8> = const { core::cell::Cell::new(0) };
+}
+
 /// The operations of the masked circuits (the rows of Keccak's χ, the S-box of AES) on the masking
 /// of a word, for the tests: the circuits written over it compute what the code of the crate
 /// computes, on side-channel-toolkit's maskings and on a type that records every value, for the

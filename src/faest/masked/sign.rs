@@ -18,7 +18,13 @@ use crate::{
     bavc,
     field::Field,
     level::{Bytes, Level},
-    masked::{aes as maes, gf::MaskField, keccak::Shake, per_share, vole::MaskedLeaves},
+    masked::{
+        aes as maes,
+        gf::MaskField,
+        keccak::Shake,
+        per_share,
+        vole::{self as mvole, MaskedLeaves},
+    },
     oracle::Oracle,
     proof::Error,
     uhash::ZkHashKey,
@@ -28,13 +34,28 @@ use alloc::{vec, vec::Vec};
 /// $`\lambda / 8`$ of the largest level.
 const MAX_LB: usize = 32;
 
+/// Bytes in shares, wiped share by share when they go.
+struct Wiped<const N: usize>([Vec<u8>; N]);
+
+impl<const N: usize> Drop for Wiped<N> {
+    fn drop(&mut self) {
+        let shares = &mut self.0;
+        per_share::<N>(|s| zeroize::Zeroize::zeroize(&mut shares[s]));
+    }
+}
+
 /// A signature of `msg` with the set `set` by the key in shares `key` (share `s` in `key[s]`), of
 /// the public key `input ‖ output`, with the randomness `rho`; `rng` gives the random words of the
-/// masking. The same signature as the plain signing of the key for the same `rho`.
+/// masking, and with `shuffle` the leaves and the gates run in windows of a random order. The
+/// same signature as the plain signing of the key for the same `rho`.
+///
+/// Fault checks: the counter blocks of every PRG call and the children of every node of the tree
+/// (`crate::masked::vole`), the grinding run twice to the same counter, and the signature verified
+/// before it is returned.
 ///
 /// # Errors
-/// [`Error::GrindingFailed`] as the plain signing, [`Error::FaultDetected`] if the signature fails
-/// its verification.
+/// [`Error::GrindingFailed`] as the plain signing, [`Error::FaultDetected`] if a check fails.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn sign<L: Level, K: MaskedLeaves<L>, const N: usize>(
     set: &ParameterSet<L>,
     key: &[&[u8]; N],
@@ -42,6 +63,7 @@ pub(crate) fn sign<L: Level, K: MaskedLeaves<L>, const N: usize>(
     output: &[u8],
     msg: &[u8],
     rho: &[u8],
+    shuffle: bool,
     rng: &mut impl FnMut() -> u64,
 ) -> Result<Vec<u8>, Error>
 where
@@ -64,36 +86,44 @@ where
     h3.absorb_public(mu.as_bytes(), rng);
     h3.absorb_public(rho, rng);
     h3.absorb_public(&[Oracle::H3 as u8], rng);
-    let mut r = h3.squeeze_masked(lb, rng);
+    let r = Wiped(h3.squeeze_masked(lb, rng));
     let mut iv_pre = [0u8; 16];
     h3.squeeze_public(&mut iv_pre, rng);
     drop(h3);
     let iv = plain::hash_iv::<L>(&iv_pre, &mu);
-    let rr: [&[u8]; N] = core::array::from_fn(|s| &r[s][..]);
-    let vc = commit::<L, K, N>(set, &rr, &iv, rng);
-    per_share::<N>(|s| zeroize::Zeroize::zeroize(&mut r[s]));
+    let rr: [&[u8]; N] = core::array::from_fn(|s| &r.0[s][..]);
+    let vc = commit::<L, K, N>(set, &rr, &iv, shuffle, rng).map_err(|_| Error::FaultDetected)?;
     let mut chall1 = vec![0u8; 8 * lb + 8];
-    plain::hash_chall1::<L>(&mu, &vc.vc.com, &vc.c, &vc.c_mult, &iv_pre, &mut chall1);
+    plain::hash_chall1::<L>(&mu, &vc.com, &vc.c, &vc.c_mult, &iv_pre, &mut chall1);
+    // the secret parts let go as soon as they are used, so that the peak of memory stays low
+    let super::Commitment {
+        c,
+        c_mult,
+        u,
+        tags: vtags,
+        u_bar,
+        v_bar,
+        ..
+    } = vc;
     // the VOLE check, share by share: u~ and v~, public, unmasked as their shares come
     let zero = <L::Field as Field>::ZERO;
     let (mut u_tilde, mut v_tilde) = ([zero; 4], [zero; 4]);
     per_share::<N>(|s| {
-        let u_bits =
-            (0..ell).map(|j| <L::Field as Field>::from_bit((vc.u[s][j / 8] >> (j % 8)) & 1));
-        let x1: [L::Field; 4] = core::array::from_fn(|i| vc.u_bar[s][D_ZK - 1 + i]);
+        let u_bits = (0..ell).map(|j| <L::Field as Field>::from_bit((u[s][j / 8] >> (j % 8)) & 1));
+        let x1: [L::Field; 4] = core::array::from_fn(|i| u_bar[s][D_ZK - 1 + i]);
         let h = vole_hash(
             &chall1,
-            u_bits.chain(vc.u_bar[s][..D_ZK - 1].iter().copied()),
+            u_bits.chain(u_bar[s][..D_ZK - 1].iter().copied()),
             &x1,
         );
         for (a, b) in u_tilde.iter_mut().zip(h) {
             *a += b;
         }
-        let x1: [L::Field; 4] = core::array::from_fn(|i| vc.v_bar[s][D_ZK - 1 + i]);
-        let tags = vc.tags[s][..ell].iter().copied();
+        let x1: [L::Field; 4] = core::array::from_fn(|i| v_bar[s][D_ZK - 1 + i]);
+        let tags = vtags[s][..ell].iter().copied();
         let h = vole_hash(
             &chall1,
-            tags.chain(vc.v_bar[s][..D_ZK - 1].iter().copied()),
+            tags.chain(v_bar[s][..D_ZK - 1].iter().copied()),
             &x1,
         );
         for (a, b) in v_tilde.iter_mut().zip(h) {
@@ -112,10 +142,11 @@ where
     per_share::<N>(|s| zeroize::Zeroize::zeroize(&mut y[s]));
     let mut d = vec![0u8; ell / 8];
     per_share::<N>(|s| {
-        for ((x, a), b) in d.iter_mut().zip(&w[s]).zip(vc.u[s].iter()) {
+        for ((x, a), b) in d.iter_mut().zip(&w[s]).zip(u[s].iter()) {
             *x ^= a ^ b;
         }
     });
+    drop(u);
     let chall2 = plain::hash_chall2::<L>(
         &chall1,
         &u_tilde_bytes[..4 * lb],
@@ -124,87 +155,73 @@ where
     );
     // QuickSilver, masked by the masks, a~ public
     let zk = ZkHashKey::<L::Field>::new(chall2.as_bytes());
-    let tags: [&[L::Field]; N] = core::array::from_fn(|s| &vc.tags[s][..ell]);
+    let tags: [&[L::Field]; N] = core::array::from_fn(|s| &vtags[s][..ell]);
     let ws: [&[u8]; N] = core::array::from_fn(|s| &w[s][..]);
     let mut a = quicksilver::combined_coefficients::<L::Field, N>(
         &function, input, output, tags, ws, &zk, rng,
     );
     per_share::<N>(|s| zeroize::Zeroize::zeroize(&mut w[s]));
+    drop((w, vtags));
     let mut a_tilde = [zero; D_ZK];
     per_share::<N>(|s| {
         for (j, at) in a_tilde.iter_mut().enumerate() {
             let mask = match j {
-                0 => vc.v_bar[s][0],
-                j if j == D_ZK - 1 => vc.u_bar[s][D_ZK - 2],
-                j => vc.u_bar[s][j - 1] + vc.v_bar[s][j],
+                0 => v_bar[s][0],
+                j if j == D_ZK - 1 => u_bar[s][D_ZK - 2],
+                j => u_bar[s][j - 1] + v_bar[s][j],
             };
             *at += a[s][j] + mask;
         }
         zeroize::Zeroize::zeroize(&mut a[s]);
     });
+    drop((u_bar, v_bar));
     let mut a_bytes = [0u8; D_ZK * MAX_LB];
     plain::write_elements(&a_tilde, &mut a_bytes);
     // chall3 by grinding, public: the last w_grind bits zero and an opening within T_open nodes
+    let grind = |i_delta: &mut Vec<usize>| {
+        L::grind(
+            &[chall2.as_bytes(), &a_bytes[..D_ZK * lb]],
+            Oracle::H2_3 as u8,
+            |ctr, h| {
+                let mut chall3 = [0u8; MAX_LB];
+                chall3[..lb].copy_from_slice(h);
+                if !profile.challenge_is_ground(&chall3[..lb]) {
+                    return None;
+                }
+                profile.decode_challenge_into(&chall3[..lb], i_delta);
+                bavc::opening_fits(&profile, i_delta).then_some((ctr, chall3))
+            },
+        )
+    };
     let mut i_delta = Vec::with_capacity(profile.tau());
-    let found = L::grind(
-        &[chall2.as_bytes(), &a_bytes[..D_ZK * lb]],
-        Oracle::H2_3 as u8,
-        |ctr, h| {
-            let mut chall3 = [0u8; MAX_LB];
-            chall3[..lb].copy_from_slice(h);
-            if !profile.challenge_is_ground(&chall3[..lb]) {
-                return None;
-            }
-            profile.decode_challenge_into(&chall3[..lb], &mut i_delta);
-            bavc::opening_fits(&profile, &i_delta).then_some((ctr, chall3))
-        },
-    );
-    let Some((ctr, chall3)) = found else {
+    let Some((ctr, chall3)) = grind(&mut i_delta) else {
         return Err(Error::GrindingFailed);
     };
-    // the opening: the hidden leaves' commitments, and the revealed nodes of the tree in the order
-    // of the encoding, unmasked
-    let marked = bavc::hidden_paths(&profile, &i_delta);
-    let l = profile.leaves();
-    let mut revealed: Vec<usize> = Vec::new();
-    for &p in marked.iter().filter(|&&p| p < l - 1) {
-        for child in [2 * p + 1, 2 * p + 2] {
-            if marked.binary_search(&child).is_err() {
-                revealed.push(child);
-            }
-        }
+    // a fault check: the grinding again, which must stop at the same counter, so that a fault that
+    // skipped an admissible counter (which with a repeated rho opens one tree twice) shows
+    let mut again = Vec::with_capacity(profile.tau());
+    if grind(&mut again) != Some((ctr, chall3)) || again != i_delta {
+        return Err(Error::FaultDetected);
     }
-    revealed.sort_unstable_by_key(|&p| core::cmp::Reverse(p));
-    let nodes: Vec<L::Seed> = revealed
-        .iter()
-        .map(|&p| {
-            let mut x = L::Seed::ZERO;
-            per_share::<N>(|s| {
-                for (a, b) in x
-                    .as_bytes_mut()
-                    .iter_mut()
-                    .zip(vc.vc.nodes[s][p].as_bytes())
-                {
-                    *a ^= b;
-                }
-            });
-            x
-        })
-        .collect();
+    // the opening from the root again: the hidden leaves' commitments, and the revealed nodes in
+    // the order of the encoding, unmasked
+    let opened = mvole::open::<L, K, N>(&profile, &rr, &iv, &i_delta, rng)
+        .map_err(|_| Error::FaultDetected)?;
+    drop(r);
     // the signature
     let mut sig = Vec::with_capacity(set.signature_bytes());
-    sig.extend_from_slice(&vc.c);
-    sig.extend_from_slice(&vc.c_mult);
+    sig.extend_from_slice(&c);
+    sig.extend_from_slice(&c_mult);
     sig.extend_from_slice(&u_tilde_bytes[..layout.u_tilde]);
     sig.extend_from_slice(&d);
     sig.extend_from_slice(&a_bytes[lb..D_ZK * lb]);
-    for (i, &dl) in i_delta.iter().enumerate() {
-        sig.extend_from_slice(vc.vc.coms[profile.leaf_offset(i) + dl].as_bytes());
+    for com in &opened.coms {
+        sig.extend_from_slice(com.as_bytes());
     }
-    for node in &nodes {
+    for node in &opened.nodes {
         sig.extend_from_slice(node.as_bytes());
     }
-    sig.resize(sig.len() + (layout.nodes - nodes.len() * lb), 0);
+    sig.resize(sig.len() + (layout.nodes - opened.nodes.len() * lb), 0);
     sig.extend_from_slice(&chall3[..lb]);
     sig.extend_from_slice(&iv_pre);
     sig.extend_from_slice(&ctr.to_le_bytes());
@@ -249,8 +266,8 @@ mod tests {
             shares[0][k] = key[k] ^ shares[1..].iter().fold(0, |acc, s| acc ^ s[k]);
         }
         let refs: [&[u8]; N] = core::array::from_fn(|s| &shares[s][..]);
-        let sig =
-            sign::<L, K, N>(set, &refs, &input, &output, msg, &rho, &mut rng).expect("a signature");
+        let sig = sign::<L, K, N>(set, &refs, &input, &output, msg, &rho, true, &mut rng)
+            .expect("a signature");
         assert_eq!(sig, expect, "{}", set.name());
     }
 

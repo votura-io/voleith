@@ -344,6 +344,25 @@ impl<F: MaskField, const N: usize> Vector<F, N> {
         Self::from_fn(idx.len(), |s, k| a[s][idx[k]])
     }
 
+    /// An empty vector with room for `capacity` elements in each share.
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        Self {
+            s: core::array::from_fn(|_| Vec::with_capacity(capacity)),
+        }
+    }
+
+    /// Element `k` of `other` after those of this vector, share by share.
+    pub(crate) fn push_from(&mut self, other: &Self, k: usize) {
+        let (a, b) = (&mut self.s, &other.s);
+        per_share::<N>(|s| a[s].push(b[s][k]));
+    }
+
+    /// The elements of `other` after those of this vector, share by share.
+    pub(crate) fn append(&mut self, other: &Self) {
+        let (a, b) = (&mut self.s, &other.s);
+        per_share::<N>(|s| a[s].extend_from_slice(&b[s]));
+    }
+
     /// The elements of `parts` one after the other.
     pub(crate) fn concat(parts: &[&Self]) -> Self {
         let len = parts.iter().map(|p| p.len()).sum();
