@@ -336,3 +336,57 @@ pub extern "C" fn m_refresh_2(key: &[u8; 32], r: &[u64; 4], out: &mut [u8; 32]) 
 pub extern "C" fn m_refresh_3(key: &[u8; 48], r: &[u64; 8], out: &mut [u8; 48]) {
     probes::refresh::<3>(key, &mut words(r), out);
 }
+
+// More of the masked signing: QuickSilver's S-box constraints on one byte, H3 of the key, the
+// VOLE check's hashes, the gate labels of the build with `low-memory` and its transposition of the
+// rows into tags. The last three are the plain code run one share per call.
+
+#[unsafe(no_mangle)]
+pub extern "C" fn m_qsbox_2(w: &[u8; 8], tags: &[u8; 256], r: &[u64; 100], out: &mut [u8; 64]) {
+    probes::sbox_constraints::<2>(w, tags, &mut words(r), out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn m_qsbox_3(w: &[u8; 12], tags: &[u8; 384], r: &[u64; 300], out: &mut [u8; 96]) {
+    probes::sbox_constraints::<3>(w, tags, &mut words(r), out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn m_h3_2(key: &[u8; 32], public: &[u8; 48], r: &[u64; 1300], out: &mut [u8; 32]) {
+    probes::h3_128::<2>(key, public, &mut words(r), out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn m_h3_3(key: &[u8; 48], public: &[u8; 48], r: &[u64; 3900], out: &mut [u8; 48]) {
+    probes::h3_128::<3>(key, public, &mut words(r), out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn m_volecheck_2(secret: &[u8; 1156], chall1: &[u8; 136], out: &mut [u8; 256]) {
+    probes::vole_check_128::<2>(secret, chall1, out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn m_volecheck_3(secret: &[u8; 1734], chall1: &[u8; 136], out: &mut [u8; 384]) {
+    probes::vole_check_128::<3>(secret, chall1, out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn m_gatelabel_2(rows: &[u8; 4096], out: &mut [u8; 128]) {
+    probes::gate_labels_128::<2>(rows, out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn m_gatelabel_3(rows: &[u8; 6144], out: &mut [u8; 192]) {
+    probes::gate_labels_128::<3>(rows, out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn m_transpose_2(rows: &[u8; 10240], out: &mut [u8; 10240]) {
+    probes::transpose_128::<2>(rows, out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn m_transpose_3(rows: &[u8; 15360], out: &mut [u8; 15360]) {
+    probes::transpose_128::<3>(rows, out);
+}

@@ -10,10 +10,10 @@ simulation of this page does not replace.
 
 | What | Where it stands |
 |---|---|
-| The masked signing, FAEST and FAEST-EM, the twelve sets | done, the same signatures as the plain signing |
+| The masked signing, FAEST and FAEST-EM, the twelve sets | done, the same signatures as the plain signing, tested on 64-bit and 32-bit hosts |
 | Fault checks, shuffling, a fresh $`\rho`$ | done, described below |
-| Memory for a Cortex-M4 | the streamed commitment, about 96 kB at FAEST-128f with two shares |
-| The simulation of the compiled code on a Cortex-M4 | 26 probes, 240 tests, none above the limit |
+| A whole signature as Cortex-M4 code | run in an emulator: 3.5 billion instructions, 95 kB of heap and 22 kB of stack at FAEST-128f with two shares, 0.98 MB of flash |
+| The simulation of the compiled code on a Cortex-M4 | 36 probes, 324 tests, none above the limit |
 | Measurements on a board (TVLA on traces, the order `N`, glitches) | to do, January 2027 |
 
 ## The API
@@ -164,6 +164,45 @@ FAEST-128f with two shares (348,894 for the plain signing), 553,676 for FAEST-12
 version, which kept the tree, took 583,404 bytes for FAEST-128f with two shares in the default
 build.
 
+## A whole signature on a Cortex-M4
+
+`embedded/sign` builds the masked signing for the Cortex-M4 (`thumbv7em-none-eabihf`, with
+`masked` and `low-memory`) and runs it in the Unicorn emulator's Cortex-M4 (QEMU's CPU as a
+library): a key from a seeded generator, the key masked, a signature, its verification. The image's
+heap is a first-fit list over a static arena that counts its peak, the runner counts the
+instructions of each translated block by the lengths of its Thumb instructions, measures the stack
+by a pattern filled before the run, and checks the signature byte for byte against the same
+signature made on the host and verifies it there. CI runs FAEST-128f and FAEST-EM-128f with two
+shares. The run on 2026-12-19 (seed 1):
+
+| Set | Instructions | Against the plain signing | Stack | Heap while signing |
+|---|---|---|---|---|
+| FAEST-128f, two shares | 3,497,918,085 | 6.95x | 22,000 | 94,488 |
+| FAEST-128f, three shares | 5,512,211,265 | 10.95x | 23,496 | 139,544 |
+| FAEST-EM-128f, two shares | 2,576,781,693 | 6.22x | 22,504 | 70,576 |
+| FAEST-EM-128f, three shares | 4,094,357,923 | 9.89x | 23,920 | 103,984 |
+| FAEST-128s, two shares | 27,830,279,530 | | 22,000 | 93,768 |
+| FAEST-EM-128s, two shares | 19,720,799,100 | | 22,504 | 70,096 |
+| FAEST-128f, plain | 503,229,428 | 1 | 16,128 | 67,640 |
+| FAEST-EM-128f, plain | 414,053,285 | 1 | 16,128 | 52,552 |
+
+The deep separation below adds 0.4 to 0.6% to each count. Every signature was the host's. The
+emulator executes the instructions, it does not time them: at 168 MHz and one instruction a cycle a
+FAEST-128f signature with two shares takes 20.8 seconds, and a board takes longer, loads, stores and
+branches taking more than a cycle.
+
+Flash, one configuration in the image (signing only, with the verification before release): 975,881
+bytes for FAEST-128f with two shares, 997,289 with three, 982,893 and 1,004,329 for FAEST-EM-128f,
+of which 408 kB are read-only data. A part with 1 MB of flash holds one configuration. The signing
+links the verifier of its own level only, where the plain `verify` links all three: 0.86 MB less.
+The read-only data still holds the CRT tables of every level, which the sets look up by their
+identifier at run time: a lookup by level at compile time would save some 300 kB, a change of the
+plain code left for now.
+
+RAM: the heap's peak and the stack add up to 117 kB for FAEST-128f with two shares, 93 kB for
+FAEST-EM-128f, 128 kB for FAEST-EM-128f with three shares and 163 kB for FAEST-128f with three,
+whose heap alone needs 140 kB of contiguous memory.
+
 ## The simulation
 
 `embedded/leakage` runs the compiled code for the Cortex-M4 (`thumbv7em-none-eabihf`) in
@@ -173,26 +212,35 @@ registers and memory, and of the buses. With two shares it tests the first order
 first order and each pair of shares. The probes: the product in $`\mathrm{GF}(2^{128})`$, the S-box,
 a row of χ, Keccak-f\[1600\], the one-way functions of FAEST-128 and FAEST-EM-128 with their
 witnesses, the AES in counter mode, the check of a node's children, a leaf's commitment and its
-expansion into the small VOLE, the product of vectors that QuickSilver runs, H5 of a gate label and
-the refresh of a key's shares. A test fails above $`|t| = 7`$, and the plain calibration must exceed
-10. CI runs it at 1,000 runs a class.
+expansion into the small VOLE, the product of vectors that QuickSilver runs, QuickSilver's S-box
+constraints on a byte, H3 of the key, H5 of a gate label, the VOLE check's hashes, the gate labels
+and the transposition into tags of the build with `low-memory`, and the refresh of a key's shares.
+A test fails above $`|t| = 7`$, and the plain calibration must exceed 10. CI runs it at 1,000 runs a
+class, all but QuickSilver's S-box with three shares, a million instructions a run.
 
-At 1,000 runs a class, seed 4, all 240 tests pass. The largest masked $`|t|`$ is 5.45 (the one-way
-function of FAEST-128 with three shares, bus model, shares 0 and 1), where the plain calibration
-exceeds 40. What the simulation found on the way, each fixed:
+At 1,000 runs a class, seed 6, all 324 tests pass. The largest masked $`|t|`$ is 5.80
+(QuickSilver's S-box with three shares, bus model, shares 0 and 1), where the plain calibration
+exceeds 143. What the simulation found on the way, each fixed:
 
 * Two shares of a value through one register in a row, when the code computed one share after the
   other of each word. Now every linear step runs a call per share, with a separation between calls
   that clears the registers, overwrites the stack below the stack pointer and puts zeros on the
   buses (on 32-bit Arm).
 * The next share's call storing over the previous share's values in the same stack slots, which the
-  transition model counts. The separation's wipe of the stack.
+  transition model counts. The separation's wipe of the stack, 616 bytes. Then the same in the VOLE
+  check (|t| 86): its share calls go 2,328 bytes deep into the plain code, below the wipe. The
+  calls that go deep, into the VOLE check, ZKHash, the interpolation, the residues, the lifted tags
+  (3,440 bytes, through the transposition's buffers) and LeafHash, now take a separation that wipes
+  4,160 bytes, and `embedded/sign/stackcheck.py` checks the image: the deepest path of direct
+  calls of each share's call against the wipe of its separation. CI runs the check.
 * Copies of shares side by side: memcpy of words with their shares interleaved, and a bitsliced AES
   state returned by value, which the compiler copied with the two shares of each word in a row (|t|
   11.4 on the bus). Shares are kept apart and the state goes out through a reference.
 * The probes' own glue, which copied the input shares in one loop: it leaked in the probes, not in
   the signing. The probes now hand their shares to the library, which splits them one share per
-  call.
+  call. And a secret of one byte, whose two shares the harness lays out in one word, which the bus
+  model sees whole (|t| 8.8): the signing keeps each share in a buffer of its own, and the probe
+  now gives each share a word.
 * A public value, a leaf's commitment, which differs between a fixed key and random ones. A test of
   fixed against random finds every value that depends on the key, public or not: the leaf's probe
   measures the commitment in shares, before the signing unmasks it.
@@ -222,14 +270,10 @@ core, 5 rounds (3 for the small sets). The plain signing on these hosts uses the
 carry-less multiplication instructions, which a Cortex-M4 does not have, so the ratios there will be
 smaller.
 
-On the Cortex-M4 the simulation counts, with two shares: 150,711 instructions for a node of the tree
-(the AES in counter mode, two blocks), 2,898 for the check of its children, 272,650 for a leaf's
-commitment, 165,039 for a leaf's expansion into 32 bytes, 240,621 for H5. FAEST-128f has 2,304
-leaves, so about 2,520 expansions of nodes with the opening's, and 624 calls of H5. With an
-expansion into the 130 bytes of FAEST-128f extrapolated to about 500,000 instructions (five
-encryptions of two blocks), and QuickSilver not counted, a signature with two shares runs about
-$`2.3 \cdot 10^9`$ instructions, some 15 to 20 seconds at 168 MHz at one to one and a half cycles an
-instruction. That is an estimate from parts, to be measured on the board.
+On the Cortex-M4, which has neither AES nor carry-less multiplication instructions, the ratio is
+another: the emulated signing runs 6.95 times the plain signing's instructions at FAEST-128f with
+two shares and 10.95 times with three (above). An earlier estimate here, from the probes' counts of
+the parts, said $`2.3 \cdot 10^9`$ instructions: the emulator counts 3.5 billion.
 
 ## What the board will decide
 

@@ -22,7 +22,7 @@ use crate::{
         aes as maes,
         gf::MaskField,
         keccak::Shake,
-        per_share,
+        per_share, per_share_deep,
         vole::{self as mvole, MaskedLeaves},
     },
     oracle::Oracle,
@@ -77,16 +77,8 @@ where
     let pk: Vec<u8> = input.iter().chain(output).copied().collect();
     let mu = plain::hash_mu::<L>(&pk, msg);
     // (r, iv_pre) = H3(k || mu || rho): r in shares, iv_pre public
-    let mut h3 = if L::LAMBDA == 128 {
-        Shake::<N>::shake128()
-    } else {
-        Shake::<N>::shake256()
-    };
-    h3.absorb_masked(key, rng);
-    h3.absorb_public(mu.as_bytes(), rng);
-    h3.absorb_public(rho, rng);
-    h3.absorb_public(&[Oracle::H3 as u8], rng);
-    let r = Wiped(h3.squeeze_masked(lb, rng));
+    let (r, mut h3) = h3::<L, N>(key, mu.as_bytes(), rho, rng);
+    let r = Wiped(r);
     let mut iv_pre = [0u8; 16];
     h3.squeeze_public(&mut iv_pre, rng);
     drop(h3);
@@ -105,30 +97,29 @@ where
         v_bar,
         ..
     } = vc;
-    // the VOLE check, share by share: u~ and v~, public, unmasked as their shares come
+    // the VOLE check, share by share, then u~ and v~ unmasked, being public
     let zero = <L::Field as Field>::ZERO;
+    let (mut u_shares, mut v_shares) = ([[zero; 4]; N], [[zero; 4]; N]);
+    vole_check_shares::<L::Field, N>(
+        &chall1,
+        ell,
+        core::array::from_fn(|s| &u[s][..]),
+        core::array::from_fn(|s| &u_bar[s][..]),
+        core::array::from_fn(|s| &v_bar[s][..]),
+        core::array::from_fn(|s| &vtags[s][..]),
+        &mut u_shares,
+        &mut v_shares,
+    );
     let (mut u_tilde, mut v_tilde) = ([zero; 4], [zero; 4]);
     per_share::<N>(|s| {
-        let u_bits = (0..ell).map(|j| <L::Field as Field>::from_bit((u[s][j / 8] >> (j % 8)) & 1));
-        let x1: [L::Field; 4] = core::array::from_fn(|i| u_bar[s][D_ZK - 1 + i]);
-        let h = vole_hash(
-            &chall1,
-            u_bits.chain(u_bar[s][..D_ZK - 1].iter().copied()),
-            &x1,
-        );
-        for (a, b) in u_tilde.iter_mut().zip(h) {
-            *a += b;
+        for (a, b) in u_tilde.iter_mut().zip(&u_shares[s]) {
+            *a += *b;
         }
-        let x1: [L::Field; 4] = core::array::from_fn(|i| v_bar[s][D_ZK - 1 + i]);
-        let tags = vtags[s][..ell].iter().copied();
-        let h = vole_hash(
-            &chall1,
-            tags.chain(v_bar[s][..D_ZK - 1].iter().copied()),
-            &x1,
-        );
-        for (a, b) in v_tilde.iter_mut().zip(h) {
-            *a += b;
+        for (a, b) in v_tilde.iter_mut().zip(&v_shares[s]) {
+            *a += *b;
         }
+        u_shares[s] = [zero; 4];
+        v_shares[s] = [zero; 4];
     });
     let mut u_tilde_bytes = [0u8; 4 * MAX_LB];
     let mut v_tilde_bytes = [0u8; 4 * MAX_LB];
@@ -227,10 +218,60 @@ where
     sig.extend_from_slice(&ctr.to_le_bytes());
     debug_assert_eq!(sig.len(), set.signature_bytes());
     // verify before release
-    if plain::verify_id(set.id(), &pk, msg, &sig).is_err() {
+    if plain::verify_level::<L, K>(set.id(), &pk, msg, &sig).is_err() {
         return Err(Error::FaultDetected);
     }
     Ok(sig)
+}
+
+/// `H3(key || mu || rho)` of the key in shares (share `s` in `key[s]`): `r` ($`\lambda / 8`$
+/// bytes) in shares, and the sponge, from which `iv_pre` is squeezed next, public.
+pub(crate) fn h3<L: Level, const N: usize>(
+    key: &[&[u8]; N],
+    mu: &[u8],
+    rho: &[u8],
+    rng: &mut impl FnMut() -> u64,
+) -> ([Vec<u8>; N], Shake<N>) {
+    let mut sponge = if L::LAMBDA == 128 {
+        Shake::<N>::shake128()
+    } else {
+        Shake::<N>::shake256()
+    };
+    sponge.absorb_masked(key, rng);
+    sponge.absorb_public(mu, rng);
+    sponge.absorb_public(rho, rng);
+    sponge.absorb_public(&[Oracle::H3 as u8], rng);
+    let r = sponge.squeeze_masked(L::LAMBDA / 8, rng);
+    (r, sponge)
+}
+
+/// The hashes of the VOLE check share by share: VOLEHash under `chall1` of the first `ell` bits
+/// of $`u`$ and the masks $`\bar u`$ into `u_tilde[s]`, of the tags and the masks' tags $`\bar v`$
+/// into `v_tilde[s]`, for each share `s`. The hashes are linear: their shares add up to $`\tilde
+/// u`$ and $`\tilde v`$, which the signing then unmasks.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn vole_check_shares<F: Field, const N: usize>(
+    chall1: &[u8],
+    ell: usize,
+    u: [&[u8]; N],
+    u_bar: [&[F]; N],
+    v_bar: [&[F]; N],
+    tags: [&[F]; N],
+    u_tilde: &mut [[F; 4]; N],
+    v_tilde: &mut [[F; 4]; N],
+) {
+    per_share_deep::<N>(|s| {
+        let u_bits = (0..ell).map(|j| F::from_bit((u[s][j / 8] >> (j % 8)) & 1));
+        let x1: [F; 4] = core::array::from_fn(|i| u_bar[s][D_ZK - 1 + i]);
+        u_tilde[s] = vole_hash(
+            chall1,
+            u_bits.chain(u_bar[s][..D_ZK - 1].iter().copied()),
+            &x1,
+        );
+        let x1: [F; 4] = core::array::from_fn(|i| v_bar[s][D_ZK - 1 + i]);
+        let t = tags[s][..ell].iter().copied();
+        v_tilde[s] = vole_hash(chall1, t.chain(v_bar[s][..D_ZK - 1].iter().copied()), &x1);
+    });
 }
 
 #[cfg(test)]

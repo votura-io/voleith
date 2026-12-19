@@ -1,2 +1,3 @@
 /target
 /embedded/leakage/*/target
+/embedded/sign/*/target

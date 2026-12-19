@@ -94,6 +94,8 @@ struct Probe {
     parts: Vec<Part>,
     /// The calibration, whose runs the tests need more of.
     calib: bool,
+    /// Too long for CI's check: `check` runs it only when asked (`all`).
+    slow: bool,
 }
 
 impl Probe {
@@ -120,6 +122,7 @@ fn probes() -> Vec<Probe> {
         layout,
         parts,
         calib: false,
+        slow: false,
     };
     let mut v = vec![
         Probe {
@@ -128,6 +131,7 @@ fn probes() -> Vec<Probe> {
             layout: ShareMajor,
             parts: vec![Secret(0, 4), Secret(1, 4), Words(1), Output(8)],
             calib: true,
+            slow: false,
         },
         Probe {
             name: "calib_mask_and_u32_3",
@@ -135,6 +139,7 @@ fn probes() -> Vec<Probe> {
             layout: ShareMajor,
             parts: vec![Secret(0, 4), Secret(1, 4), Words(3), Output(12)],
             calib: true,
+            slow: false,
         },
         Probe {
             name: "calib_plain_and_u32",
@@ -142,6 +147,7 @@ fn probes() -> Vec<Probe> {
             layout: ShareMajor,
             parts: vec![Secret(0, 4), Secret(1, 4), Output(4)],
             calib: true,
+            slow: false,
         },
     ];
     v.extend([
@@ -265,7 +271,41 @@ fn probes() -> Vec<Probe> {
                 ShareMajor,
                 vec![Secret(0, 16), Words(4 * (n - 1)), Output(16 * n)],
             ),
+            p(
+                name("m_qsbox"),
+                n,
+                ShareMajor,
+                vec![Secret(0, 4), Secret(1, 128), Words(100 * w), Output(32 * n)],
+            ),
+            p(
+                name("m_h3"),
+                n,
+                ShareMajor,
+                vec![Secret(0, 16), Public(48), Words(1300 * w), Output(16 * n)],
+            ),
+            p(
+                name("m_volecheck"),
+                n,
+                ShareMajor,
+                vec![Secret(0, 578), Public(136), Output(128 * n)],
+            ),
+            p(
+                name("m_gatelabel"),
+                n,
+                ShareMajor,
+                vec![Secret(0, 2048), Output(64 * n)],
+            ),
+            p(
+                name("m_transpose"),
+                n,
+                ShareMajor,
+                vec![Secret(0, 5120), Output(5120 * n)],
+            ),
         ]);
+    }
+    // QuickSilver's S-box with three shares: about a million instructions a run, 21 tests
+    for probe in v.iter_mut().filter(|p| p.name == "m_qsbox_3") {
+        probe.slow = true;
     }
     v
 }
@@ -423,11 +463,14 @@ fn main() {
                 args.get(6)
                     .map(|s| s.split(',').map(str::to_string).collect())
             };
+            // `check` leaves out the slow probes unless its last argument is `all`
+            let with_slow = !check || args.get(6).is_some_and(|a| a == "all");
             let mut tasks = Vec::new();
             for p in &all {
                 if only
                     .as_ref()
                     .is_some_and(|o| !o.iter().any(|n| n == p.name))
+                    || (p.slow && !with_slow)
                 {
                     continue;
                 }

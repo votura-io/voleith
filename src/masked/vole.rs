@@ -22,7 +22,7 @@
 //! which gives the key with a valid signature (Jendral and Dubrova, TCHES 2026(1)), so that the
 //! verification of the signature cannot see it.
 
-use super::{Fault, aes::Ctr, and_words, per_share};
+use super::{Fault, aes::Ctr, and_words, per_share, per_share_deep};
 use crate::{
     bavc::{self, Hashed, LeafCursor, Leaves, Plain},
     keep::Buf,
@@ -91,7 +91,7 @@ impl Hashed {
         let lb = L::LAMBDA / 8;
         let tweak = (inst + profile.leaves() - 1) as u32;
         let mut bits = Ctr::new(key, rng).stream(&prg::first_block(iv, tweak), 4 * lb, rng)?;
-        per_share::<N>(|s| {
+        per_share_deep::<N>(|s| {
             seed[s].as_bytes_mut().copy_from_slice(&bits[s][..lb]);
             com[s].as_bytes_mut().copy_from_slice(&bits[s][lb..4 * lb]);
             L::leaf_hashes(

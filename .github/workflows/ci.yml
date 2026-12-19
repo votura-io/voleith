@@ -151,6 +151,8 @@ jobs:
           targets: i686-unknown-linux-gnu
       - run: sudo apt-get update && sudo apt-get install -y gcc-multilib
       - run: cargo test --locked --target i686-unknown-linux-gnu
+      # the masked signing on 32-bit words, as on the Cortex-M4 that it is for
+      - run: "cargo test --locked --target i686-unknown-linux-gnu --lib --features masked masked::"
 
   # The constant-time check of the prover (tests/ctgrind.rs): with the features `constant-time` and
   # `ctgrind` the witness and the prover's randomness are undefined to Valgrind's Memcheck, which
@@ -412,6 +414,31 @@ jobs:
         working-directory: embedded/leakage/probes
       - run: cargo run --locked --release -- ../probes/target/thumbv7em-none-eabihf/release/voleith-masked-probes check 1000 1 4
         working-directory: embedded/leakage/harness
+
+  # A whole masked signature on a Cortex-M4: embedded/sign/firmware built for thumbv7em-none-eabihf,
+  # the depth of the stack of each share's call checked against the separation that follows it
+  # (embedded/sign/stackcheck.py), then FAEST-128f and FAEST-EM-128f with two shares run in the
+  # Unicorn emulator, which counts their instructions, measures their stack and checks their
+  # signatures against those of the host.
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          targets: thumbv7em-none-eabihf
+          components: llvm-tools
+      - run: cargo build --locked --release
+        working-directory: embedded/sign/firmware
+      - run: |
+          "$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-objdump" -d --no-show-raw-insn target/thumbv7em-none-eabihf/release/voleith-sign-firmware > image.dis
+          python3 ../stackcheck.py image.dis
+        working-directory: embedded/sign/firmware
+      - run: cargo run --locked --release -- ../firmware/target/thumbv7em-none-eabihf/release/voleith-sign-firmware 0
+        working-directory: embedded/sign/runner
+      - run: cargo run --locked --release -- ../firmware/target/thumbv7em-none-eabihf/release/voleith-sign-firmware 2
+        working-directory: embedded/sign/runner
 
   # The library without the standard library, for processors without an operating system: built
   # for a Cortex-M4, checked for a 32-bit RISC-V core and for x86-64 without SSE.

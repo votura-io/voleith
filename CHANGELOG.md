@@ -16,16 +16,17 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
   FAEST's and FAEST-EM's one-way functions in shares. Every AND is side-channel-toolkit's gadget, in
   assembly with two and three shares on 32-bit Arm, and everything linear runs one share at a time,
   a call for each share, with a separation between two calls that on 32-bit Arm clears the
-  registers, overwrites the 528 bytes of stack below the stack pointer and puts zeros on the buses.
-  Unmasked, every result is that of the plain code (tests with 2, 3 and 4 shares). A check of the
-  probing model runs the product on all its randomness in GF(16) with two shares and in GF(4) with
-  three, and the S-box and Keccak's χ on a masking that records every value, a fixed secret against
-  random ones (sampled, 524,288 runs a class, z below 6): it finds no value with two shares and no
-  pair of values with three whose distribution depends on the secret, and it finds each flaw planted
-  for it. The same check runs a product of an element by its square, as QuickSilver's products of
-  conjugates are: without a refresh of one factor it leaks at the first order, with one it holds at
-  the first order with two shares and at the second with three. CI runs the tests in a job of its
-  own and builds the feature for the Cortex-M4.
+  registers, overwrites the 616 bytes of stack below the stack pointer (4,160 after the calls that
+  go deep, below) and puts zeros on the buses. Unmasked, every result is that of the plain code
+  (tests with 2, 3 and 4 shares). A check of the probing model runs the product on all its
+  randomness in GF(16) with two shares and in GF(4) with three, and the S-box and Keccak's χ on a
+  masking that records every value, a fixed secret against random ones (sampled, 524,288 runs a
+  class, z below 6): it finds no value with two shares and no pair of values with three whose
+  distribution depends on the secret, and it finds each flaw planted for it. The same check runs a
+  product of an element by its square, as QuickSilver's products of conjugates are: without a
+  refresh of one factor it leaks at the first order, with one it holds at the first order with two
+  shares and at the second with three. CI runs the tests in a job of its own and builds the feature
+  for the Cortex-M4.
 - The masked signing of FAEST and FAEST-EM at their twelve parameter sets, with the feature `masked`
   and hidden from the documentation like the primitives: `faest::MaskedSecretKey` and
   `faest::sign_masked`, `faest::em::MaskedSecretKey` and `faest::em::sign_masked`, a key in `N`
@@ -81,6 +82,29 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
   above the limit (the largest masked |t| 5.45, the plain calibration above 40). The probes hand
   their shares to the library, which splits and joins them one share per call: a probe that copied
   the shares itself in one loop leaked in its own glue.
+- A whole masked signature as Cortex-M4 code (`embedded/sign`, new, each part a workspace of its
+  own): the firmware builds the masked signing for thumbv7em-none-eabihf with `low-memory`, with a
+  first-fit heap that counts its peak, and the runner runs it in the Unicorn emulator's Cortex-M4
+  (QEMU's CPU as a library, GPL 2.0, a dependency of the runner only), counts its instructions,
+  measures its stack and checks the signature byte for byte against the host's. FAEST-128f with two
+  shares: 3,497,918,085 instructions, 6.95 times the plain signing's 503,229,428 on the same
+  processor, 22,000 bytes of stack and 94,488 of heap, 975,881 bytes of flash for one configuration
+  (docs/masking.md has the other sets). The signing's verification before release links the verifier
+  of its own level only (`verify_level`), where `verify_id` linked all three, 0.86 MB of flash less.
+  CI builds the firmware, checks its stack and runs FAEST-128f and FAEST-EM-128f with two shares (a
+  job `firmware`), and its i686 job runs the masked tests on 32-bit words.
+- The share calls that go deep into the plain code take a separation that wipes 4,160 bytes of stack
+  (`masked::per_share_deep`), the others 616 (528 before): the new probes of the VOLE check's hashes
+  found its share calls leaking in the transition model (|t| 86 with two shares), 2,328 bytes deep
+  where the separation wiped 528, so that the next share's call stored over the values of the one
+  before. The VOLE check, ZKHash, the interpolation, the residues, the lifted tags (3,440 bytes
+  deep) and LeafHash take the deep separation, which adds 0.4 to 0.6% to a signature's instructions.
+  `embedded/sign/stackcheck.py` checks the image: the deepest path of direct calls of each share's
+  call against the wipe of the separation after it, and CI runs it. New probes, with two and three
+  shares: QuickSilver's S-box constraints on a byte, H3 of the key, the VOLE check's hashes, the
+  gate labels and the transposition into tags, the probes built with `low-memory` as a board's image
+  would be. All 324 tests pass at 1,000 runs a class (the largest masked |t| 5.80), CI's check all
+  but QuickSilver's S-box with three shares, a million instructions a run.
 - docs/masking.md: what the masked signing masks, what it unmasks and why, the fault checks, the
   shuffling, its memory, the simulation and its findings, its time against the plain signing on an
   Apple M4 and an AMD EPYC, and what the measurements on a board will decide.

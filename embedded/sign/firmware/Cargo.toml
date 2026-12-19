@@ -1,0 +1,47 @@
+# A whole masked FAEST or FAEST-EM signature (voleith's feature `masked`, with `low-memory`) built for
+# a Cortex-M4 (thumbv7em-none-eabihf), which ../runner runs in the Unicorn emulator:
+#
+#     cd embedded/sign/firmware && cargo build --release
+#     cd ../runner && cargo run --release -- \
+#         ../firmware/target/thumbv7em-none-eabihf/release/voleith-sign-firmware all
+#
+# A workspace of its own, not part of the published crate.
+[package]
+name = "voleith-sign-firmware"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "voleith-sign-firmware"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+voleith = { path = "../../..", default-features = false, features = ["masked", "low-memory"] }
+linked_list_allocator = { version = "0.10.6", default-features = false }
+
+[features]
+default = ["all"]
+# Each run of `sign_entry`, which one alone builds for the size of one configuration on a board:
+# FAEST-128f with two and three shares, FAEST-EM-128f likewise, FAEST-128s and FAEST-EM-128s with
+# two.
+faest-f2 = []
+faest-f3 = []
+em-f2 = []
+em-f3 = []
+faest-s2 = []
+em-s2 = []
+# The plain signing of FAEST-128f and FAEST-EM-128f, to compare with on the same processor.
+plain-f = []
+# The plain verification of each signature once more, after the one that the masked signing runs.
+check = []
+all = ["faest-f2", "faest-f3", "em-f2", "em-f3", "faest-s2", "em-s2", "plain-f", "check"]
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+codegen-units = 1

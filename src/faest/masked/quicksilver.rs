@@ -18,7 +18,7 @@ use crate::{
     gadgets::{aes as gaes, em as gem},
     masked::{
         gf::{MaskField, Vector},
-        per_share,
+        per_share, per_share_deep,
     },
     uhash::{ZkHashKey, ZkHasher},
 };
@@ -132,7 +132,7 @@ impl<F: MaskField, const N: usize> Point<'_, F, N> {
         let lifted: Vec<V<F, N>> = zs.iter().map(|z| self.lift(z, self.degree)).collect();
         let len = lifted[0].v.len();
         let hashers = &mut self.hashers;
-        per_share::<N>(|s| {
+        per_share_deep::<N>(|s| {
             for k in 0..len {
                 for z in &lifted {
                     hashers[s].update(z.v.s[s][k]);
@@ -601,6 +601,43 @@ fn em_constraints<F: MaskField, const N: usize>(
     }
 }
 
+/// QuickSilver's S-box constraints on one byte at the point `point`, for the simulation's probes
+/// (`crate::masked::probes`): the evaluation of `sbox_forward` and of `sbox_backward` on witness
+/// bits 0 to 7 and their tags, in shares, into `fwd` and `back`.
+pub(crate) fn probe_sbox<F: MaskField, const N: usize>(
+    tags: [&[F]; N],
+    w: [&[u8]; N],
+    point: u64,
+    rng: &mut impl FnMut() -> u64,
+    fwd: &mut [F; N],
+    back: &mut [F; N],
+) {
+    let d = D_ZK;
+    let x = F::from_u64(point);
+    let mut x_pows = Vec::with_capacity(d + 1);
+    let mut acc = F::ONE;
+    for _ in 0..=d {
+        x_pows.push(acc);
+        acc *= x;
+    }
+    let seed = alloc::vec![0u8; crate::uhash::wide::zk_hash_seed_bytes::<F>()];
+    let key = ZkHashKey::<F>::new(&seed);
+    let p = Point {
+        x_pows,
+        degree: d as u32,
+        tags,
+        w,
+        hashers: core::array::from_fn(|_| key.start()),
+    };
+    let bits: Bytes8<F, N> = core::array::from_fn(|t| p.bits(&[t]));
+    let f = p.sbox_forward(&bits, rng);
+    let b = p.sbox_backward(&bits, rng);
+    per_share::<N>(|s| {
+        fwd[s] = f.v.s[s][0];
+        back[s] = b.v.s[s][0];
+    });
+}
+
 /// The witness bits whose constraints of being bits are built at a time: vectors of `CHUNK`
 /// elements in shares rather than of the whole witness.
 const CHUNK: usize = 128;
@@ -662,10 +699,10 @@ pub(crate) fn combined_coefficients<F: MaskField, const N: usize>(
             Function::Em(layout) => em_constraints(&mut p, layout, 0, input, output, rng),
         }
         let hashers = &p.hashers;
-        per_share::<N>(|s| z[s].push(hashers[s].linear()));
+        per_share_deep::<N>(|s| z[s].push(hashers[s].linear()));
     }
     let mut coeffs: [Vec<F>; N] = core::array::from_fn(|_| Vec::new());
-    per_share::<N>(|s| {
+    per_share_deep::<N>(|s| {
         coeffs[s] = crate::proof::interpolate(&z[s]);
         zeroize::Zeroize::zeroize(&mut z[s]);
     });

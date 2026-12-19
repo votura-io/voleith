@@ -12,8 +12,8 @@
 //! The corrections $`c_i`$ and `c_mult`, public, are unmasked as their shares come.
 
 pub(crate) mod api;
-mod quicksilver;
-mod sign;
+pub(crate) mod quicksilver;
+pub(crate) mod sign;
 
 pub use api::{EmMaskedSecretKey, MaskedSecretKey, em_sign_masked, sign_masked};
 
@@ -30,7 +30,7 @@ use crate::{
         Fault,
         aes::Ctr,
         keccak::Shake,
-        per_share,
+        per_share, per_share_deep,
         vole::{self as mvole, MaskedLeaves},
     },
     oracle::Oracle,
@@ -125,7 +125,7 @@ pub(crate) fn commit<L: Level, K: MaskedLeaves<L>, const N: usize>(
         rng,
     )?;
     let mut u_bar_bits = [[[0u64; crt::LAMBDA_WORDS]; N_MASK]; N];
-    per_share::<N>(|s| {
+    per_share_deep::<N>(|s| {
         for (m, ub) in u_bar_bits[s].iter_mut().enumerate() {
             let lm = ell + m * set.d0();
             let mut low = [0u64; crt::LAMBDA_WORDS];
@@ -156,7 +156,7 @@ pub(crate) fn commit<L: Level, K: MaskedLeaves<L>, const N: usize>(
     #[cfg(not(feature = "low-memory"))]
     let all: [Buf<u8>; N] = {
         let mut all: [Option<Buf<u8>>; N] = core::array::from_fn(|_| None);
-        per_share::<N>(|s| all[s] = Some(fvole::gate_labels(set, &rows[s], true)));
+        per_share_deep::<N>(|s| all[s] = Some(fvole::gate_labels(set, &rows[s], true)));
         all.map(|a| a.expect("the labels of a share"))
     };
     let mut labels = [[[0u8; 32]; N]; 2];
@@ -173,7 +173,7 @@ pub(crate) fn commit<L: Level, K: MaskedLeaves<L>, const N: usize>(
             continue;
         }
         let [l0, l1] = &mut labels;
-        per_share::<N>(|s| {
+        per_share_deep::<N>(|s| {
             #[cfg(not(feature = "low-memory"))]
             l0[s][..lambda_bytes]
                 .copy_from_slice(&all[s][e * lambda_bytes..(e + 1) * lambda_bytes]);
@@ -212,7 +212,7 @@ pub(crate) fn commit<L: Level, K: MaskedLeaves<L>, const N: usize>(
         core::array::from_fn(|_| SecretVec::from_vec(vec![<L::Field as Field>::ZERO; N_MASK]));
     let mut v_bar: [SecretVec<L::Field>; N] =
         core::array::from_fn(|_| SecretVec::from_vec(vec![<L::Field as Field>::ZERO; N_MASK]));
-    per_share::<N>(|s| {
+    per_share_deep::<N>(|s| {
         for m in 0..N_MASK {
             u_bar[s][m] = fvole::field_of(&u_bar_bits[s][m]);
             let mut rt = fvole::residues(set, &rows[s], m);
@@ -231,7 +231,7 @@ pub(crate) fn commit<L: Level, K: MaskedLeaves<L>, const N: usize>(
     // rows fewer at the peak
     let mut rows = rows.map(Some);
     let mut tags: [Option<Buf<L::Field>>; N] = core::array::from_fn(|_| None);
-    per_share::<N>(|s| {
+    per_share_deep::<N>(|s| {
         tags[s] = rows[s]
             .take()
             .map(|rows| fvole::lifted_tags(set, &rows, true));
@@ -245,6 +245,26 @@ pub(crate) fn commit<L: Level, K: MaskedLeaves<L>, const N: usize>(
         u_bar,
         v_bar,
     })
+}
+
+/// The labels of gates 0 to 3 of FAEST-128f from the rows of $`V`$ in shares, as the low-memory
+/// build computes them, one share per call: for the simulation's probes (`crate::masked::probes`).
+/// `rows[s]` holds share `s` of the first $`\lambda`$ bytes of 128 rows, `out[s]` gets share `s`
+/// of the four labels.
+#[cfg(feature = "low-memory")]
+pub(crate) fn probe_gate_labels<const N: usize>(rows: [&[u8]; N], out: [&mut [u8]; N]) {
+    use crate::{level::L128, vole::Rows};
+    let set = ParameterSet::<L128>::FAST;
+    let mut out = out;
+    per_share_deep::<N>(|s| {
+        let mut r = Rows::<crate::Gf128>::zero(16, 128, true);
+        for j in 0..128 {
+            r.row_mut(j).copy_from_slice(&rows[s][16 * j..16 * (j + 1)]);
+        }
+        for e in 0..4 {
+            fvole::gate_label(&set, &r, e, &mut out[s][16 * e..16 * (e + 1)]);
+        }
+    });
 }
 
 #[cfg(test)]

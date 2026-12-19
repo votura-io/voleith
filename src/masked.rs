@@ -51,7 +51,9 @@ pub(crate) fn and_words<const N: usize>(
 }
 
 /// Runs `f` on each share `s` in turn, from 0 to `N - 1`, each in a call of its own, with a
-/// [`separate`] after each. `f` must touch share `s` of its maskings only, and public values.
+/// [`separate`] after each. `f` must touch share `s` of its maskings only, and public values, and
+/// its call must keep within [`SEPARATION_STACK`] bytes of stack: deeper calls take
+/// [`per_share_deep`].
 #[inline(always)]
 pub(crate) fn per_share<const N: usize>(mut f: impl FnMut(usize)) {
     separate();
@@ -64,6 +66,27 @@ pub(crate) fn per_share<const N: usize>(mut f: impl FnMut(usize)) {
 /// One share's call of [`per_share`]: never inlined, so that its registers are its own.
 #[inline(never)]
 fn pass<F: FnMut(usize)>(f: &mut F, s: usize) {
+    f(s);
+}
+
+/// [`per_share`] for a call that goes deeper than [`SEPARATION_STACK`] bytes of stack, into the
+/// plain code of the crate (the VOLE check, ZKHash, the interpolation, the lifted tags, the
+/// residues, LeafHash): the separations wipe [`DEEP_SEPARATION_STACK`] bytes below the stack
+/// pointer, so that the next share's call does not store over the values that this one left
+/// there. The simulation found the VOLE check's share calls doing so, 2,328 bytes deep.
+#[inline(always)]
+pub(crate) fn per_share_deep<const N: usize>(mut f: impl FnMut(usize)) {
+    separate_deep();
+    for s in 0..N {
+        pass_deep(&mut f, s);
+        separate_deep();
+    }
+}
+
+/// One share's call of [`per_share_deep`]: never inlined, and named apart from [`pass`], so that
+/// the check of the stack's depth (`embedded/sign/stackcheck.py`) holds it to the deeper limit.
+#[inline(never)]
+fn pass_deep<F: FnMut(usize)>(f: &mut F, s: usize) {
     f(s);
 }
 
@@ -97,12 +120,24 @@ pub(crate) fn separate() {
     barrier::separate();
 }
 
-/// The bytes of stack that [`separate`] wipes: twelve stores of eleven registers. The deepest call
-/// of [`per_share`] or [`isolated`] in the simulation's probes used 416 bytes (on 2026-12-19, the
-/// product in GF(2^128) with the portable carry-less product, by their pushes and stack adjustments
-/// along their direct calls).
+/// The bytes of stack that [`separate`] wipes: fourteen stores of eleven registers. The deepest
+/// call of [`per_share`] or [`isolated`] in the masked signing uses 524 bytes (on 2026-12-19,
+/// LeafHash's, before it moved to [`per_share_deep`], then 508, the AES's rounds, by their pushes
+/// and stack adjustments along their direct calls, `embedded/sign/stackcheck.py`).
 #[cfg_attr(any(miri, not(target_arch = "arm")), allow(dead_code))]
-pub(crate) const SEPARATION_STACK: usize = 528;
+pub(crate) const SEPARATION_STACK: usize = 616;
+
+/// The bytes of stack that [`separate_deep`] wipes: thirteen rounds of eight stores of ten
+/// registers. The deepest call of [`per_share_deep`] in the masked signing uses 3,440 bytes (the
+/// lifted tags, through the transposition's buffers).
+#[cfg_attr(any(miri, not(target_arch = "arm")), allow(dead_code))]
+pub(crate) const DEEP_SEPARATION_STACK: usize = 4160;
+
+/// [`separate`], wiping [`DEEP_SEPARATION_STACK`] bytes of stack, for [`per_share_deep`].
+#[inline(always)]
+pub(crate) fn separate_deep() {
+    barrier::separate_deep();
+}
 
 pub mod aes;
 pub mod gf;
@@ -119,7 +154,7 @@ pub(crate) mod vole;
 /// finds in the probe rather than in the code it measures.
 #[doc(hidden)]
 pub mod probes {
-    use super::{Fault, gf::Vector, per_share};
+    use super::{Fault, gf::Vector, per_share, per_share_deep};
     use crate::{
         Gf128, L128,
         bavc::{self, Hashed},
@@ -246,6 +281,144 @@ pub mod probes {
         per_share::<N>(|s| l[s] = [0; 32]);
     }
 
+    /// QuickSilver's S-box constraints, forward and backward, on one byte at the point 3: the
+    /// byte's shares in `w` (`N` shares of 4 bytes, the byte the first of each, so that no word
+    /// holds two shares, as none does in the signing), its eight bits' tags in `tags` (`N` shares
+    /// of 128 bytes), the two results' shares into `out` (32 bytes a share, forward then
+    /// backward).
+    pub fn sbox_constraints<const N: usize>(
+        w: &[u8],
+        tags: &[u8],
+        rng: &mut impl FnMut() -> u64,
+        out: &mut [u8],
+    ) {
+        use crate::field::Field;
+        // each share's byte in a word of its own, as the signing keeps each share's witness in a
+        // buffer of its own
+        let mut wb = [[0u8; 4]; N];
+        let mut t: [Vec<Gf128>; N] = core::array::from_fn(|_| Vec::new());
+        per_share::<N>(|s| {
+            wb[s][0] = w[4 * s];
+            t[s] = (0..8)
+                .map(|k| Gf128::from_le_slice(&tags[128 * s + 16 * k..128 * s + 16 * (k + 1)]))
+                .collect();
+        });
+        let (mut f, mut b) = ([Gf128::ZERO; N], [Gf128::ZERO; N]);
+        crate::faest::masked::quicksilver::probe_sbox::<Gf128, N>(
+            core::array::from_fn(|s| &t[s][..]),
+            core::array::from_fn(|s| &wb[s][..]),
+            3,
+            rng,
+            &mut f,
+            &mut b,
+        );
+        per_share::<N>(|s| {
+            f[s].write_le(&mut out[32 * s..32 * s + 16]);
+            b[s].write_le(&mut out[32 * s + 16..32 * (s + 1)]);
+            f[s] = Gf128::ZERO;
+            b[s] = Gf128::ZERO;
+        });
+    }
+
+    /// H3 of a key (`N` shares of 16 bytes) and the public $`\mu \| \rho`$ (48 bytes) at
+    /// λ = 128, as the signing runs it: `r`'s shares into `out` (16 bytes a share). The signing
+    /// then squeezes `iv_pre` in the clear, left out here: public, it differs between a fixed key
+    /// and random ones, which a test of fixed against random would find.
+    pub fn h3_128<const N: usize>(
+        key: &[u8],
+        public: &[u8],
+        rng: &mut impl FnMut() -> u64,
+        out: &mut [u8],
+    ) {
+        let k: [&[u8]; N] = core::array::from_fn(|s| &key[16 * s..16 * (s + 1)]);
+        let (mut r, sponge) =
+            crate::faest::masked::sign::h3::<L128, N>(&k, &public[..32], &public[32..48], rng);
+        drop(sponge);
+        per_share::<N>(|s| {
+            out[16 * s..16 * (s + 1)].copy_from_slice(&r[s]);
+            zeroize::Zeroize::zeroize(&mut r[s]);
+        });
+    }
+
+    /// The bytes of a share of the VOLE check's secrets in [`vole_check_128`]: $`u`$'s 16 bits,
+    /// the 10 masks $`\bar u`$, their 10 tags $`\bar v`$ and the 16 bits' tags.
+    pub const VOLE_CHECK_SHARE: usize = 2 + 16 * (10 + 10 + 16);
+
+    /// The VOLE check's hashes share by share at λ = 128 for 16 witness bits (the loop of the
+    /// signing's 960 or more, shorter), as the signing runs them: the secrets in `secret` (`N` shares of [`VOLE_CHECK_SHARE`] bytes), `chall1` public
+    /// (136 bytes), the shares of $`\tilde u`$ then $`\tilde v`$ into `out` (128 bytes a share).
+    pub fn vole_check_128<const N: usize>(secret: &[u8], chall1: &[u8], out: &mut [u8]) {
+        use crate::field::Field;
+        const PER: usize = VOLE_CHECK_SHARE;
+        let elements = |b: &[u8], from: usize, n: usize| -> Vec<Gf128> {
+            (0..n)
+                .map(|k| Gf128::from_le_slice(&b[from + 16 * k..from + 16 * (k + 1)]))
+                .collect()
+        };
+        let mut u = [[0u8; 2]; N];
+        let mut ub: [Vec<Gf128>; N] = core::array::from_fn(|_| Vec::new());
+        let mut vb: [Vec<Gf128>; N] = core::array::from_fn(|_| Vec::new());
+        let mut tg: [Vec<Gf128>; N] = core::array::from_fn(|_| Vec::new());
+        per_share::<N>(|s| {
+            let b = &secret[PER * s..PER * (s + 1)];
+            u[s].copy_from_slice(&b[..2]);
+            ub[s] = elements(b, 2, 10);
+            vb[s] = elements(b, 2 + 160, 10);
+            tg[s] = elements(b, 2 + 320, 16);
+        });
+        let (mut ut, mut vt) = ([[Gf128::ZERO; 4]; N], [[Gf128::ZERO; 4]; N]);
+        crate::faest::masked::sign::vole_check_shares::<Gf128, N>(
+            chall1,
+            16,
+            core::array::from_fn(|s| &u[s][..]),
+            core::array::from_fn(|s| &ub[s][..]),
+            core::array::from_fn(|s| &vb[s][..]),
+            core::array::from_fn(|s| &tg[s][..]),
+            &mut ut,
+            &mut vt,
+        );
+        per_share::<N>(|s| {
+            for i in 0..4 {
+                ut[s][i].write_le(&mut out[128 * s + 16 * i..128 * s + 16 * (i + 1)]);
+                vt[s][i].write_le(&mut out[128 * s + 64 + 16 * i..128 * s + 64 + 16 * (i + 1)]);
+            }
+            ut[s] = [Gf128::ZERO; 4];
+            vt[s] = [Gf128::ZERO; 4];
+        });
+    }
+
+    /// The labels of gates 0 to 3 of FAEST-128f from rows of $`V`$ in shares (`N` shares of 128
+    /// rows of 16 bytes), as the build with `low-memory` makes them, into `out` (64 bytes a share).
+    #[cfg(feature = "low-memory")]
+    pub fn gate_labels_128<const N: usize>(rows: &[u8], out: &mut [u8]) {
+        let r: [&[u8]; N] = core::array::from_fn(|s| &rows[2048 * s..2048 * (s + 1)]);
+        let mut chunks = out.chunks_mut(64);
+        let o: [&mut [u8]; N] = core::array::from_fn(|_| chunks.next().expect("a share's labels"));
+        crate::faest::masked::probe_gate_labels::<N>(r, o);
+    }
+
+    /// The transposition of 128 rows of 40 bytes in shares (`N` shares of 5,120 bytes) into the
+    /// 320 tags of their columns, share by share, as the lifted tags are made: in place with
+    /// `low-memory`, the board's build (one cell of 32 bytes and 8 bytes put aside), else into a
+    /// buffer of its own. The tags' shares into `out` (5,120 bytes a share).
+    pub fn transpose_128<const N: usize>(rows: &[u8], out: &mut [u8]) {
+        use crate::{field::Field, level::Level};
+        per_share_deep::<N>(|s| {
+            let mut r = Rows::<Gf128>::zero(40, 128, true);
+            for j in 0..128 {
+                r.row_mut(j)
+                    .copy_from_slice(&rows[5120 * s + 40 * j..5120 * s + 40 * (j + 1)]);
+            }
+            #[cfg(feature = "low-memory")]
+            let t = <L128 as Level>::transpose_in_place(true, r, 320);
+            #[cfg(not(feature = "low-memory"))]
+            let t = <L128 as Level>::transpose(true, &r, 0, 320);
+            for (k, e) in t.iter().enumerate() {
+                e.write_le(&mut out[5120 * s + 16 * k..5120 * s + 16 * (k + 1)]);
+            }
+        });
+    }
+
     /// The refresh of a masked key's shares before each signature (`N` shares of 16 bytes), into
     /// `out`.
     pub fn refresh<const N: usize>(key: &[u8], rng: &mut impl FnMut() -> u64, out: &mut [u8]) {
@@ -316,10 +489,10 @@ mod barrier {
     #[cfg(all(not(miri), target_arch = "arm"))]
     #[inline(always)]
     pub(crate) fn separate() {
-        const _: () = assert!(super::SEPARATION_STACK == 12 * 44);
+        const _: () = assert!(super::SEPARATION_STACK == 14 * 44);
         // SAFETY: the block reads the static zero word through a valid pointer, then writes zero
         // to the registers that it declares as outputs (late: the pointer may lie in one of them,
-        // read first) and to the 528 bytes of stack below the stack pointer, which hold nothing
+        // read first) and to the 616 bytes of stack below the stack pointer, which hold nothing
         // live: without `nostack` an asm block may use the stack below the stack pointer. It moves
         // neither the stack pointer nor anything else, and sets the flags, which it does not
         // declare preserved.
@@ -337,7 +510,9 @@ mod barrier {
                 "mov r10, r0",
                 "mov r11, r0",
                 "mov r12, r0",
-                "subw lr, sp, #528",
+                "subw lr, sp, #616",
+                "stm lr!, {{r0, r1, r2, r3, r4, r5, r8, r9, r10, r11, r12}}",
+                "stm lr!, {{r0, r1, r2, r3, r4, r5, r8, r9, r10, r11, r12}}",
                 "stm lr!, {{r0, r1, r2, r3, r4, r5, r8, r9, r10, r11, r12}}",
                 "stm lr!, {{r0, r1, r2, r3, r4, r5, r8, r9, r10, r11, r12}}",
                 "stm lr!, {{r0, r1, r2, r3, r4, r5, r8, r9, r10, r11, r12}}",
@@ -370,10 +545,72 @@ mod barrier {
         }
     }
 
+    /// [`super::separate_deep`] on 32-bit Arm: as [`separate`], but the stack below the stack
+    /// pointer wiped to [`super::DEEP_SEPARATION_STACK`] bytes by a loop of eight stores of ten
+    /// zero registers, `r12` counting the rounds, a public count.
+    #[cfg(all(not(miri), target_arch = "arm"))]
+    #[inline(always)]
+    pub(crate) fn separate_deep() {
+        const _: () = assert!(super::DEEP_SEPARATION_STACK == 13 * 8 * 40);
+        // SAFETY: as in `separate`: the block reads the static zero word, writes zero to the
+        // registers it declares as outputs, and writes the stack below the stack pointer, which
+        // holds nothing live, to 4,160 bytes. It moves neither the stack pointer nor anything else.
+        unsafe {
+            core::arch::asm!(
+                "ldr r1, [{zero}]",
+                "movs r0, #0",
+                "movs r1, #0",
+                "movs r2, #0",
+                "movs r3, #0",
+                "movs r4, #0",
+                "movs r5, #0",
+                "mov r8, r0",
+                "mov r9, r0",
+                "mov r10, r0",
+                "mov r11, r0",
+                "movs r12, #13",
+                "sub lr, sp, #4160",
+                "2:",
+                "stm lr!, {{r0, r1, r2, r3, r4, r5, r8, r9, r10, r11}}",
+                "stm lr!, {{r0, r1, r2, r3, r4, r5, r8, r9, r10, r11}}",
+                "stm lr!, {{r0, r1, r2, r3, r4, r5, r8, r9, r10, r11}}",
+                "stm lr!, {{r0, r1, r2, r3, r4, r5, r8, r9, r10, r11}}",
+                "stm lr!, {{r0, r1, r2, r3, r4, r5, r8, r9, r10, r11}}",
+                "stm lr!, {{r0, r1, r2, r3, r4, r5, r8, r9, r10, r11}}",
+                "stm lr!, {{r0, r1, r2, r3, r4, r5, r8, r9, r10, r11}}",
+                "stm lr!, {{r0, r1, r2, r3, r4, r5, r8, r9, r10, r11}}",
+                "subs r12, r12, #1",
+                "bne 2b",
+                "movs r0, #0",
+                "mov lr, r0",
+                "mov r12, r0",
+                "cmp r0, r0",
+                zero = in(reg) core::ptr::addr_of!(ZERO),
+                lateout("r0") _,
+                lateout("r1") _,
+                lateout("r2") _,
+                lateout("r3") _,
+                lateout("r4") _,
+                lateout("r5") _,
+                lateout("r8") _,
+                lateout("r9") _,
+                lateout("r10") _,
+                lateout("r11") _,
+                lateout("r12") _,
+                lateout("lr") _,
+            );
+        }
+    }
+
     /// Elsewhere: nothing.
     #[cfg(any(miri, not(target_arch = "arm")))]
     #[inline(always)]
     pub(crate) fn separate() {}
+
+    /// Elsewhere: nothing.
+    #[cfg(any(miri, not(target_arch = "arm")))]
+    #[inline(always)]
+    pub(crate) fn separate_deep() {}
 
     /// `x`, opaque to the compiler, in one register.
     #[cfg(all(

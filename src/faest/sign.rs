@@ -449,6 +449,19 @@ pub(crate) fn verify_id(id: Id, pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<(),
     })
 }
 
+/// [`verify_id`] at a level known when compiling: for the masked signing's verification before
+/// release, which so links the verifier of its own level only, where `verify_id` links all three,
+/// whose code a Cortex-M4's flash would have to hold.
+#[cfg(feature = "masked")]
+pub(super) fn verify_level<L: Level, K: Leaves<L>>(
+    id: Id,
+    pk: &[u8],
+    msg: &[u8],
+    sig: &[u8],
+) -> Result<(), Error> {
+    par::whole(par::Data::Public, || verify_body::<L, K>(id, pk, msg, sig))
+}
+
 /// The work of [`verify_id`].
 fn verify_body<L: Level, K: Leaves<L>>(
     id: Id,

@@ -21,7 +21,8 @@ test = false
 bench = false
 
 [dependencies]
-voleith = { path = "../../..", default-features = false, features = ["masked"] }
+# with `low-memory`, as on a board: the gate labels and the transposition of its build
+voleith = { path = "../../..", default-features = false, features = ["masked", "low-memory"] }
 side-channel-toolkit = { version = "0.2.5", default-features = false }
 
 [profile.release]

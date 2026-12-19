@@ -1,0 +1,16 @@
+# Runs ../firmware's image, a whole masked signature built for a Cortex-M4, in the Unicorn emulator's
+# Cortex-M4 (QEMU's CPU, as a library), counts its instructions, measures its stack, and checks its
+# signature against the same signature made on the host. Unicorn is under the GPL 2.0: this tool
+# is a workspace of its own, not part of the published crate, and voleith does not depend on it.
+[package]
+name = "voleith-sign-runner"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+unicorn-engine = { version = "2.1.5", default-features = false, features = ["arch_arm"] }
+object = "0.41.1"
+voleith = { path = "../../..", features = ["masked"] }

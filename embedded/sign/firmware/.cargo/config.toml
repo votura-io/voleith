@@ -1,0 +1,7 @@
+# The image for a Cortex-M4, linked by link.x. Unlike the leakage probes, unused sections are
+# collected, as on a board, so that the size of the code is that of the signing.
+[build]
+target = "thumbv7em-none-eabihf"
+
+[target.thumbv7em-none-eabihf]
+rustflags = ["-C", "link-arg=-Tlink.x"]
