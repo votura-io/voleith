@@ -70,9 +70,43 @@ pub(crate) trait MaskedLeaves<L: Level>: Leaves<L> {
     ) -> Result<Self::Com, Fault>;
 }
 
+impl Hashed {
+    /// The leaf of instance `inst` whose key is `key`, in shares: `PRG(key, iv, tweak)` of
+    /// $`4\lambda`$ bits, the seed into `seed` and LeafHash of the seed and the next $`3\lambda`$
+    /// bits under the instance's key into `com`, share by share. The commitment stays in shares.
+    ///
+    /// # Errors
+    /// [`Fault`] from the PRG's check of its counters.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn leaf_shares<L: Level, const N: usize>(
+        profile: &Profile<L>,
+        iv: &Iv,
+        ukey: &L::LeafCom,
+        inst: usize,
+        key: &[&[u8]; N],
+        seed: &mut Seed<L, N>,
+        com: &mut [L::LeafCom; N],
+        rng: &mut impl FnMut() -> u64,
+    ) -> Result<(), Fault> {
+        let lb = L::LAMBDA / 8;
+        let tweak = (inst + profile.leaves() - 1) as u32;
+        let mut bits = Ctr::new(key, rng).stream(&prg::first_block(iv, tweak), 4 * lb, rng)?;
+        per_share::<N>(|s| {
+            seed[s].as_bytes_mut().copy_from_slice(&bits[s][..lb]);
+            com[s].as_bytes_mut().copy_from_slice(&bits[s][lb..4 * lb]);
+            L::leaf_hashes(
+                ukey,
+                core::slice::from_ref(&seed[s]),
+                core::slice::from_mut(&mut com[s]),
+            );
+            zeroize::Zeroize::zeroize(&mut bits[s]);
+        });
+        Ok(())
+    }
+}
+
 impl<L: Level> MaskedLeaves<L> for Hashed {
-    /// `PRG(key, iv, tweak)` of $`4\lambda`$ bits: the seed, then the $`3\lambda`$ bits that
-    /// LeafHash adds to its product under the instance's key, share by share.
+    /// [`Hashed::leaf_shares`], the commitment then unmasked, being public.
     fn leaf<const N: usize>(
         profile: &Profile<L>,
         iv: &Iv,
@@ -82,21 +116,14 @@ impl<L: Level> MaskedLeaves<L> for Hashed {
         seed: &mut Seed<L, N>,
         rng: &mut impl FnMut() -> u64,
     ) -> Result<L::LeafCom, Fault> {
-        let lb = L::LAMBDA / 8;
-        let tweak = (inst + profile.leaves() - 1) as u32;
-        let mut bits = Ctr::new(key, rng).stream(&prg::first_block(iv, tweak), 4 * lb, rng)?;
+        let mut shares = [L::LeafCom::ZERO; N];
+        Self::leaf_shares::<L, N>(profile, iv, ukey, inst, key, seed, &mut shares, rng)?;
         let mut com = L::LeafCom::ZERO;
         per_share::<N>(|s| {
-            seed[s].as_bytes_mut().copy_from_slice(&bits[s][..lb]);
-            let mut coms = [L::LeafCom::ZERO];
-            coms[0].as_bytes_mut().copy_from_slice(&bits[s][lb..4 * lb]);
-            L::leaf_hashes(ukey, &[seed[s]], &mut coms);
-            // the commitment, public, unmasked as its shares come
-            for (c, x) in com.as_bytes_mut().iter_mut().zip(coms[0].as_bytes()) {
+            for (c, x) in com.as_bytes_mut().iter_mut().zip(shares[s].as_bytes()) {
                 *c ^= x;
             }
-            zeroize::Zeroize::zeroize(&mut bits[s]);
-            zeroize::Zeroize::zeroize(coms[0].as_bytes_mut());
+            zeroize::Zeroize::zeroize(shares[s].as_bytes_mut());
         });
         Ok(com)
     }
@@ -373,7 +400,7 @@ fn xor_into(acc: &mut [u8], x: &[u8]) {
 /// $`u_i`$ and to each row of its instance, through a mask of the bit of `j` (the plain code adds
 /// it to the rows of the set bits only): `PRG(seed, iv, i + 2^31)` of `lhat` bytes.
 #[allow(clippy::too_many_arguments)]
-fn expand_leaf<L: Level, const N: usize>(
+pub(crate) fn expand_leaf<L: Level, const N: usize>(
     profile: &Profile<L>,
     seed: &Seed<L, N>,
     iv: &Iv,

@@ -41,7 +41,7 @@ pub mod crt;
 pub mod em;
 mod hashes;
 #[cfg(feature = "masked")]
-mod masked;
+pub(crate) mod masked;
 mod owf;
 mod sign;
 mod tables;

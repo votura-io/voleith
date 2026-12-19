@@ -111,6 +111,153 @@ pub mod keccak;
 mod probing;
 pub(crate) mod vole;
 
+/// Entry points of the simulation's probes (`embedded/leakage/probes`) into parts of the masked
+/// signing that are not public otherwise, at FAEST-128f's parameters. Not an API. Each takes its
+/// shares one after the other as the probe receives them and gives its result the same way,
+/// converting one share per call as the signing does: a probe that copied the shares itself, in
+/// one loop, would put word `k` of two shares through one register in a row, which the simulation
+/// finds in the probe rather than in the code it measures.
+#[doc(hidden)]
+pub mod probes {
+    use super::{Fault, gf::Vector, per_share};
+    use crate::{
+        Gf128, L128,
+        bavc::{self, Hashed},
+        keep::Buf,
+        level::Bytes,
+        profile::Profile,
+        vole::{LevelRows, Rows},
+    };
+    use alloc::vec::Vec;
+
+    /// The `N` shares of `len` bytes each in `bytes`, each in a vector of its own.
+    fn split<const N: usize>(bytes: &[u8], len: usize) -> [Vec<u8>; N] {
+        let mut out: [Vec<u8>; N] = core::array::from_fn(|_| Vec::new());
+        per_share::<N>(|s| out[s] = bytes[len * s..len * (s + 1)].to_vec());
+        out
+    }
+
+    /// The check of the tree's nodes on a stream of 32 bytes in shares, and its unmasked result.
+    pub fn check_distinct<const N: usize>(stream: &[u8], rng: &mut impl FnMut() -> u64) -> bool {
+        let s = split::<N>(stream, 32);
+        let mut check = super::vole::Check::<N>::new();
+        check.distinct(&s, rng);
+        check.passed()
+    }
+
+    /// The leaf of instance 0 of FAEST-128f whose key is `key` (`N` shares of 16 bytes), its
+    /// commitment in shares before the signing unmasks it (being public, it differs between a
+    /// fixed key and random ones, which a test of fixed against random would find): share by
+    /// share into `out`, the seed (16 bytes) then the commitment (48 bytes).
+    ///
+    /// # Errors
+    /// [`Fault`] from the check of the counters.
+    pub fn leaf128<const N: usize>(
+        key: &[u8],
+        iv: &[u8; 16],
+        rng: &mut impl FnMut() -> u64,
+        out: &mut [u8],
+    ) -> Result<(), Fault> {
+        let profile = Profile::<L128>::FAST;
+        let ukey = bavc::uhash_keys::<L128>(&profile, iv)[0];
+        let k: [&[u8]; N] = core::array::from_fn(|s| &key[16 * s..16 * (s + 1)]);
+        let mut seed = [[0u8; 16]; N];
+        let mut com = [<L128 as crate::level::Level>::LeafCom::ZERO; N];
+        Hashed::leaf_shares::<L128, N>(&profile, iv, &ukey, 0, &k, &mut seed, &mut com, rng)?;
+        per_share::<N>(|s| {
+            out[64 * s..64 * s + 16].copy_from_slice(&seed[s]);
+            out[64 * s + 16..64 * (s + 1)].copy_from_slice(com[s].as_bytes());
+            seed[s] = [0; 16];
+        });
+        Ok(())
+    }
+
+    /// Leaf `j` of instance 0 of FAEST-128f whose seed is `seed` (`N` shares of 16 bytes),
+    /// expanded into `lhat` bytes: share by share into `out`, $`u_0`$ then the instance's rows.
+    ///
+    /// # Errors
+    /// [`Fault`] from the check of the counters.
+    pub fn expand128<const N: usize>(
+        seed: &[u8],
+        iv: &[u8; 16],
+        j: usize,
+        lhat: usize,
+        rng: &mut impl FnMut() -> u64,
+        out: &mut [u8],
+    ) -> Result<(), Fault> {
+        let profile = Profile::<L128>::FAST;
+        let depth = profile.depth(0);
+        let mut sd = [[0u8; 16]; N];
+        per_share::<N>(|s| sd[s].copy_from_slice(&seed[16 * s..16 * (s + 1)]));
+        let mut rows: [LevelRows<L128>; N] = core::array::from_fn(|_| Rows::zero(lhat, 128, true));
+        let mut us: [Buf<u8>; N] =
+            core::array::from_fn(|_| Buf::zeroed(profile.tau() * lhat, true));
+        super::vole::expand_leaf::<L128, N>(
+            &profile, &sd, iv, 0, j, lhat, &mut rows, &mut us, rng,
+        )?;
+        let per = lhat * (1 + depth);
+        per_share::<N>(|s| {
+            sd[s] = [0; 16];
+            let o = &mut out[s * per..(s + 1) * per];
+            o[..lhat].copy_from_slice(&us[s][..lhat]);
+            for d in 0..depth {
+                o[lhat * (1 + d)..lhat * (2 + d)].copy_from_slice(rows[s].row(d));
+            }
+        });
+        Ok(())
+    }
+
+    /// The elementwise product of two vectors of two elements in shares (`a` and `b`: each share
+    /// four words, an element its low then its high word), `b` refreshed first, as QuickSilver's
+    /// products run, into `out` the same way.
+    pub fn vector_mul<const N: usize>(
+        a: &[u64],
+        b: &[u64],
+        rng: &mut impl FnMut() -> u64,
+        out: &mut [u64],
+    ) {
+        let element = |w: &[u64], s: usize, k: usize| {
+            Gf128(u128::from(w[4 * s + 2 * k]) | (u128::from(w[4 * s + 2 * k + 1]) << 64))
+        };
+        let va = Vector::<Gf128, N>::from_fn(2, |s, k| element(a, s, k));
+        let vb = Vector::<Gf128, N>::from_fn(2, |s, k| element(b, s, k));
+        let z = va.mul_refreshed(&vb, rng);
+        per_share::<N>(|s| {
+            for (k, v) in z.s[s].iter().enumerate() {
+                // the halves of the element, cut on purpose
+                out[4 * s + 2 * k] = v.0 as u64;
+                out[4 * s + 2 * k + 1] = (v.0 >> 64) as u64;
+            }
+        });
+    }
+
+    /// `H5(iv, e, label)` at λ = 128 of a label in shares (`N` shares of 16 bytes), in shares
+    /// into `out`.
+    pub fn h5_128<const N: usize>(
+        label: &[u8],
+        iv: &[u8; 16],
+        e: u32,
+        rng: &mut impl FnMut() -> u64,
+        out: &mut [u64; N],
+    ) {
+        let mut l = [[0u8; 32]; N];
+        per_share::<N>(|s| l[s][..16].copy_from_slice(&label[16 * s..16 * (s + 1)]));
+        crate::faest::masked::h5::<L128, N>(iv, e, &l, 16, rng, out);
+        per_share::<N>(|s| l[s] = [0; 32]);
+    }
+
+    /// The refresh of a masked key's shares before each signature (`N` shares of 16 bytes), into
+    /// `out`.
+    pub fn refresh<const N: usize>(key: &[u8], rng: &mut impl FnMut() -> u64, out: &mut [u8]) {
+        let mut shares = split::<N>(key, 16);
+        crate::faest::masked::api::refresh(&mut shares, rng);
+        per_share::<N>(|s| {
+            out[16 * s..16 * (s + 1)].copy_from_slice(&shares[s]);
+            zeroize::Zeroize::zeroize(&mut shares[s]);
+        });
+    }
+}
+
 /// A fault that a check of the masked code found: what it was computing is not released.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fault;

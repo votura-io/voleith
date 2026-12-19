@@ -216,3 +216,123 @@ pub extern "C" fn m_em128_3(key: &[u8; 48], x: &[u8; 16], r: &[u64; 960], out: &
     let (w, o) = aes::em(&EmLayout::EM128, &k, x, &mut words(r));
     owf_out(&w, &o, out);
 }
+
+// The pieces of the masked signing at FAEST-128f's parameters (voleith::masked::probes): the
+// masked AES in counter mode, the check of a node's children, a leaf's commitment and its
+// expansion into the small VOLE, the product of vectors that QuickSilver runs, H5 of a gate label
+// and the refresh of a key's shares. Their shares one after the other, which the library splits
+// and joins one share per call.
+
+use voleith::masked::probes;
+
+fn ctr<const N: usize>(key: &[u8], first: &[u8; 16], r: &[u64], out: &mut [u8]) {
+    let mut rng = words(r);
+    let k: [&[u8]; N] = core::array::from_fn(|s| &key[16 * s..16 * s + 16]);
+    let c = aes::Ctr::<N>::new(&k, &mut rng);
+    if let Ok(stream) = c.stream(first, 32, &mut rng) {
+        for (s, v) in stream.iter().enumerate() {
+            out[32 * s..32 * s + 32].copy_from_slice(v);
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn m_ctr128_2(key: &[u8; 32], first: &[u8; 16], r: &[u64; 700], out: &mut [u8; 64]) {
+    ctr::<2>(key, first, r, out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn m_ctr128_3(
+    key: &[u8; 48],
+    first: &[u8; 16],
+    r: &[u64; 2100],
+    out: &mut [u8; 96],
+) {
+    ctr::<3>(key, first, r, out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn m_check_2(stream: &[u8; 64], r: &[u64; 16], out: &mut [u8; 1]) {
+    out[0] = u8::from(probes::check_distinct::<2>(stream, &mut words(r)));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn m_check_3(stream: &[u8; 96], r: &[u64; 48], out: &mut [u8; 1]) {
+    out[0] = u8::from(probes::check_distinct::<3>(stream, &mut words(r)));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn m_leaf128_2(key: &[u8; 32], iv: &[u8; 16], r: &[u64; 1000], out: &mut [u8; 128]) {
+    let _ = probes::leaf128::<2>(key, iv, &mut words(r), out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn m_leaf128_3(key: &[u8; 48], iv: &[u8; 16], r: &[u64; 3000], out: &mut [u8; 192]) {
+    let _ = probes::leaf128::<3>(key, iv, &mut words(r), out);
+}
+
+/// The bytes of each leaf's expansion in the probe: $`u_0`$ and the 8 rows of instance 0, 32 bytes
+/// each.
+const LHAT: usize = 32;
+
+fn expand<const N: usize>(seed: &[u8], public: &[u8; 17], r: &[u64], out: &mut [u8]) {
+    let iv: &[u8; 16] = public[..16].try_into().expect("16 bytes");
+    let j = usize::from(public[16]);
+    let _ = probes::expand128::<N>(seed, iv, j, LHAT, &mut words(r), out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn m_expand_2(
+    seed: &[u8; 32],
+    public: &[u8; 17],
+    r: &[u64; 700],
+    out: &mut [u8; 576],
+) {
+    expand::<2>(seed, public, r, out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn m_expand_3(
+    seed: &[u8; 48],
+    public: &[u8; 17],
+    r: &[u64; 2100],
+    out: &mut [u8; 864],
+) {
+    expand::<3>(seed, public, r, out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn m_vecmul_2(a: &[u64; 8], b: &[u64; 8], r: &[u64; 16], out: &mut [u64; 8]) {
+    probes::vector_mul::<2>(a, b, &mut words(r), out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn m_vecmul_3(a: &[u64; 12], b: &[u64; 12], r: &[u64; 48], out: &mut [u64; 12]) {
+    probes::vector_mul::<3>(a, b, &mut words(r), out);
+}
+
+fn h5<const N: usize>(label: &[u8], public: &[u8; 20], r: &[u64], out: &mut [u64; N]) {
+    let iv: &[u8; 16] = public[..16].try_into().expect("16 bytes");
+    let e = u32::from_le_bytes(public[16..20].try_into().expect("4 bytes"));
+    probes::h5_128::<N>(label, iv, e, &mut words(r), out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn m_h5_2(label: &[u8; 32], public: &[u8; 20], r: &[u64; 1300], out: &mut [u64; 2]) {
+    h5::<2>(label, public, r, out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn m_h5_3(label: &[u8; 48], public: &[u8; 20], r: &[u64; 3900], out: &mut [u64; 3]) {
+    h5::<3>(label, public, r, out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn m_refresh_2(key: &[u8; 32], r: &[u64; 4], out: &mut [u8; 32]) {
+    probes::refresh::<2>(key, &mut words(r), out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn m_refresh_3(key: &[u8; 48], r: &[u64; 8], out: &mut [u8; 48]) {
+    probes::refresh::<3>(key, &mut words(r), out);
+}

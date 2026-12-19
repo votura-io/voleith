@@ -69,7 +69,17 @@ versioning](https://semver.org). Before 1.0, a minor version may break the API.
   a board. The cost against the first version, in the simulation's instructions with two and three
   shares: the product 1.20 and 1.15 times, the S-box 1.70 and 1.42, Keccak-f[1600] 1.03 and 1.05,
   AES-128 with its witness 1.29 and 1.18, EM-128 1.15 and 1.13. CI runs the simulation, 1,000 runs a
-  class, |t| 7 the limit.
+  class, |t| 7 the limit. Probes of the masked signing's pieces followed, with two and three shares:
+  the AES in counter mode, the check of a node's children, a leaf's commitment (in shares, before
+  the signing unmasks it: a public value that depends on the key differs between a fixed key and
+  random ones, which TVLA finds), a leaf's expansion into the small VOLE, the product of vectors
+  that QuickSilver runs, H5 of a gate label and the refresh of a key's shares, 240 tests in all,
+  none above the limit (the largest masked |t| 5.45, the plain calibration above 40). The probes
+  hand their shares to the library, which splits and joins them one share per call: a probe that
+  copied the shares itself in one loop leaked in its own glue.
+- docs/masking.md: what the masked signing masks, what it unmasks and why, the fault checks, the
+  shuffling, its memory, the simulation and its findings, its time against the plain signing on an
+  Apple M4 and an AMD EPYC, and what the measurements on a board will decide.
 
 ## [0.5.0] - 2026-12-19
 

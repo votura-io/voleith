@@ -55,17 +55,7 @@ impl<const N: usize> Inner<N> {
     /// New shares of the key: a random string added to both shares of each pair, each addition in
     /// a call of its own.
     fn refresh(&mut self, rng: &mut impl FnMut() -> u64) {
-        let len = self.shares[0].len();
-        for i in 0..N {
-            for j in i + 1..N {
-                let mut r = vec![0u8; len];
-                fill(&mut r, rng);
-                let shares = &mut self.shares;
-                isolated(|| shares[i].iter_mut().zip(&r).for_each(|(a, b)| *a ^= b));
-                isolated(|| shares[j].iter_mut().zip(&r).for_each(|(a, b)| *a ^= b));
-                zeroize::Zeroize::zeroize(&mut r);
-            }
-        }
+        refresh(&mut self.shares, rng);
     }
 
     fn shares(&self) -> [&[u8]; N] {
@@ -77,6 +67,21 @@ impl<const N: usize> Drop for Inner<N> {
     fn drop(&mut self) {
         let shares = &mut self.shares;
         per_share::<N>(|s| zeroize::Zeroize::zeroize(&mut shares[s]));
+    }
+}
+
+/// New shares of the same bytes: a random string added to both shares of each pair, each addition
+/// in a call of its own.
+pub(crate) fn refresh<const N: usize>(shares: &mut [Vec<u8>; N], rng: &mut impl FnMut() -> u64) {
+    let len = shares[0].len();
+    for i in 0..N {
+        for j in i + 1..N {
+            let mut r = vec![0u8; len];
+            fill(&mut r, rng);
+            isolated(|| shares[i].iter_mut().zip(&r).for_each(|(a, b)| *a ^= b));
+            isolated(|| shares[j].iter_mut().zip(&r).for_each(|(a, b)| *a ^= b));
+            zeroize::Zeroize::zeroize(&mut r);
+        }
     }
 }
 

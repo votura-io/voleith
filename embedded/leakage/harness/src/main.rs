@@ -218,6 +218,55 @@ fn probes() -> Vec<Probe> {
             vec![Secret(0, 16), Public(16), Words(960), Output(288)],
         ),
     ]);
+    // the pieces of the masked signing at FAEST-128f's parameters
+    for (n, w) in [(2usize, 1usize), (3, 3)] {
+        let name =
+            |base: &str| -> &'static str { Box::leak(format!("{base}_{n}").into_boxed_str()) };
+        v.extend([
+            p(
+                name("m_ctr128"),
+                n,
+                ShareMajor,
+                vec![Secret(0, 16), Public(16), Words(700 * w), Output(32 * n)],
+            ),
+            p(
+                name("m_check"),
+                n,
+                ShareMajor,
+                vec![Secret(0, 32), Words(16 * w), Output(1)],
+            ),
+            p(
+                name("m_leaf128"),
+                n,
+                ShareMajor,
+                vec![Secret(0, 16), Public(16), Words(1000 * w), Output(64 * n)],
+            ),
+            p(
+                name("m_expand"),
+                n,
+                ShareMajor,
+                vec![Secret(0, 16), Public(17), Words(700 * w), Output(288 * n)],
+            ),
+            p(
+                name("m_vecmul"),
+                n,
+                ShareMajor,
+                vec![Secret(0, 32), Secret(1, 32), Words(16 * w), Output(32 * n)],
+            ),
+            p(
+                name("m_h5"),
+                n,
+                ShareMajor,
+                vec![Secret(0, 16), Public(20), Words(1300 * w), Output(8 * n)],
+            ),
+            p(
+                name("m_refresh"),
+                n,
+                ShareMajor,
+                vec![Secret(0, 16), Words(4 * (n - 1)), Output(16 * n)],
+            ),
+        ]);
+    }
     v
 }
 

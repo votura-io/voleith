@@ -11,7 +11,7 @@
 //! gate labels (the masked SHAKE), the gates in windows of 16 in a random order with shuffling.
 //! The corrections $`c_i`$ and `c_mult`, public, are unmasked as their shares come.
 
-mod api;
+pub(crate) mod api;
 mod quicksilver;
 mod sign;
 
@@ -62,7 +62,7 @@ pub(crate) struct Commitment<L: Level, const N: usize> {
 /// `H5(iv, e, label)` of a label in shares (`label[s][..lb]`), in shares into `out`, each share in
 /// a word of its own: the level's XOF over $`\mathit{iv} \Vert e \Vert \mathit{label}`$ and the
 /// separator, its first two bytes, the low [`N_MASK`] bits.
-fn h5<L: Level, const N: usize>(
+pub(crate) fn h5<L: Level, const N: usize>(
     iv: &Iv,
     e: u32,
     label: &[[u8; 32]; N],
