@@ -73,9 +73,9 @@ $`\mathrm{GF}(2^4)`$ and $`\mathrm{GF}(2^8)`$: three to one on the nonzero value
 one to one for every other $`x`$). So every product refreshes one factor first. The test
 `a_product_by_the_square_needs_a_refresh` runs $`x \cdot x^2`$ on all its randomness: without the
 refresh a value depends on $`x`$ with two shares in $`\mathrm{GF}(2^4)`$, with it no value does, and
-no pair of values with three shares in $`\mathrm{GF}(2^2)`$. The constraints
-that the witness is made of bits need no product at all: in characteristic 2,
-$`m (m + x) = m^2 + x m`$ is linear in $`m`$.
+no pair of values with three shares in $`\mathrm{GF}(2^2)`$. The constraints that the witness is
+made of bits need no product at all: in characteristic 2, $`m (m + x) = m^2 + x m`$ is linear in
+$`m`$.
 
 ## What is unmasked, and why
 
@@ -92,15 +92,15 @@ independent of the secrets. The values:
   earlier, it only shortens the masked part of the signing.
 * The challenges and the grinding, hashes of the above.
 
-The CRT masks of FAEST v3 ([verified in the code]): the masks $`\bar u_m`$ come from residues of the
-$`u_i`$, lifted by the public matrix `W_crt`, plus the product of public `M_tree` with top bits from
-the PRG of $`r`$. Their tags $`\bar v_m`$ come from residues of the rows of $`V`$ and the bits of H5
-of the gate labels, through the public `W_tree` and `W_gate`. Each gate's correction `c_mult` is a
-bit of H5 of the label $`L_0`$, one of $`L_1 = L_0 \oplus u_{[0, \lambda)}`$, and the parity of the
-public row $`f_e`$ with the bits of $`\bar u_m`$: a linear form, not a product (the design's table
-called it a product, wrongly). Everything in them is linear in the shares except the PRG and H5,
-which are masked. That the values the signature reveals say nothing about the key is FAEST's zero
-knowledge, a property of the scheme, not of this code.
+The CRT masks of FAEST v3, as the code computes them: the masks $`\bar u_m`$ come from residues of
+the $`u_i`$, lifted by the public matrix `W_crt`, plus the product of public `M_tree` with top bits
+from the PRG of $`r`$. Their tags $`\bar v_m`$ come from residues of the rows of $`V`$ and the bits
+of H5 of the gate labels, through the public `W_tree` and `W_gate`. Each gate's correction `c_mult`
+is a bit of H5 of the label $`L_0`$, one of $`L_1 = L_0 \oplus u_{[0, \lambda)}`$, and the parity of
+the public row $`f_e`$ with the bits of $`\bar u_m`$: a linear form, not a product (the design's
+table called it a product, wrongly). Everything in them is linear in the shares except the PRG and
+H5, which are masked. That the values the signature reveals say nothing about the key is FAEST's
+zero knowledge, a property of the scheme, not of this code.
 
 A limit: values are unmasked as the signing computes them, before the verification at the end. A run
 whose signature fails that verification, because of a fault, has handled them in the clear anyway.
@@ -109,13 +109,14 @@ and power are outside what this page claims.
 
 ## Fault checks
 
-Masking does not stop faults (Abdelmonem and Raddum, ePrint 2026/3064, p. 30). The masked signing
-checks:
+Masking leaves most fault attacks intact: a fault on public data, or one that adds a known error,
+acts on masked code as on plain code (Abdelmonem and Raddum, ePrint 2026/3064, pp. 29 to 30). The
+masked signing checks:
 
 * Every counter block of the PRG before it is encrypted: its counter recomputed, the rest that of
   the first block, and the two blocks encrypted together different. A skipped counter step makes a
   node's two children equal, which gives the key with a valid signature (Jendral and Dubrova, TCHES
-  2026(1), p. 243), so that the verification of the signature cannot see it.
+  2026(1), pp. 236 and 243), so that the verification of the signature cannot see it.
 * The blocks of every node's expansion pairwise distinct, on their shares: nine ANDs of a pair, one
   bit unmasked at the end, 1 unless a fault struck. This catches equal children from any cause.
 * The grinding, twice: it must stop at the same counter and challenge. With a repeated $`\rho`$, a

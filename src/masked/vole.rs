@@ -504,6 +504,18 @@ impl<L: Level, const N: usize> Window<L, N> {
     }
 }
 
+impl<L: Level, const N: usize> Drop for Window<L, N> {
+    /// The keys wiped, share by share: a fault check that stops the walk leaves the window full.
+    fn drop(&mut self) {
+        let keys = &mut self.keys;
+        per_share::<N>(|s| {
+            for key in keys[s].iter_mut() {
+                zeroize::Zeroize::zeroize(key.as_bytes_mut());
+            }
+        });
+    }
+}
+
 /// The vector commitment and the small VOLEs of a root in shares: `com`, public, and share by
 /// share the rows of $`V`$ and the $`u_i`$ (`tau` of $`\hat\ell / 8`$ bytes), laid out as
 /// `crate::vole::expand` lays out the whole.
